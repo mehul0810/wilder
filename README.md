@@ -12,6 +12,10 @@ See the [four-phase implementation review](docs/ROADMAP.md) for the status of al
 
 Open [Cedar Court](reality.html) for a 100 m × 100 m WebGL2 reference scene. Compare a local photo or offline render, save frames and export a fixed-resolution frame pacing report. See the [test protocol and realism roadmap](docs/REALITY.md).
 
+### Animated glTF imports
+
+Open the [3D study](3d-demo.html) and load a self-contained glTF 2.0 or GLB. The first transform clip plays automatically. Choose **Rest pose** or another clip under **Animation**. The loader supports one JOINTS_0 and WEIGHTS_0 set per primitive, inverse bind matrices, STEP, LINEAR and CUBICSPLINE transform channels. Skinning runs on the CPU. Morph weight tracks are skipped.
+
 ## Glass Tarn
 
 Open [showcase.html](showcase.html) on the same server for a one-minute WebGL2 flight over an alpine lake. Select a shot to jump between morning light, mist, overcast skies and sunset. Drag the timeline to pause and inspect a frame. Playback starts paused when reduced motion is enabled.

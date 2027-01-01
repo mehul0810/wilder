@@ -1,3 +1,4 @@
+import {decodeMotion,poseModel} from './gltf-motion.js'
 import { openTexture } from './texture-source.js';
 import { createPbrMaterial } from './material.js';
 import { multiplyMat4, nodeMatrix, normalMatrix3 } from './math3d.js';
@@ -20,7 +21,7 @@ const TYPES = {
   MAT4: 16,
 };
 function bytesOf(value) {
-  return value instanceof Uint8Array ? value : new Uint8Array(value);
+  return ArrayBuffer.isView(value) ? new Uint8Array(value.buffer,value.byteOffset,value.byteLength) : new Uint8Array(value);
 }
 function decodeBase64(text) {
   const raw = atob(text);
@@ -302,7 +303,7 @@ export class GltfLoader {
           .filter(
             (i) => !(json.nodes ?? []).some((n) => n.children?.includes(i)),
           ),
-      entities = [];
+      entities = [], bindings=[];
     const visit = (index, parent, stack) => {
       if (stack.has(index)) throw new Error('Cyclic glTF node hierarchy');
       const node = json.nodes?.[index];
@@ -389,6 +390,7 @@ export class GltfLoader {
             throw new Error(`Missing glTF material ${primitive.material}`);
           if (!uvs && Object.keys(material.textures).length)
             throw new Error('Missing TEXCOORD_0');
+          bindings.push({node:index,skin:node.skin,attributes:primitive.attributes})
           entities.push({
             name: `${node.name ?? source.name ?? 'Mesh'}:${primitiveIndex}`,
             mesh: {
@@ -410,6 +412,9 @@ export class GltfLoader {
       1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1,
     ]);
     for (const root of roots) visit(root, identity, new Set());
-    return { entities, materials, asset: json.asset };
+    const motion=decodeMotion(json,i=>accessorData(json,buffers,i),bindings,entities)
+    const model={entities,materials,asset:json.asset,motion}
+    poseModel(model)
+    return model
   }
 }

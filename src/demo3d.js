@@ -1,3 +1,4 @@
+import {poseModel} from './gltf-motion.js'
 import { createPropArchetypes } from './props.js';
 import { decodeRadiance } from './radiance.js';
 import { GameEngine, Scene, Canvas2DRenderer } from './engine.js';
@@ -19,11 +20,32 @@ const camera = new CinematicCamera(
   { loop: true },
 ).play();
 const animate = document.querySelector('#animate');
-let phase = 0;
+let phase = 0, activeModel, clipTime=0
+const clips=document.querySelector('#clips')
+function sampleClip(index){
+ try {poseModel(activeModel,clipTime,index)}
+ catch(error){
+   // A singular keyframe must not stop the rest of the scene.
+   clips.value='-1'
+   poseModel(activeModel)
+   stats.textContent='Clip stopped. '+error.message
+ }
+}
+clips.onchange=()=>{
+ clipTime=0
+ sampleClip(Number(clips.value))
+ renderer.post.invalidateHistory()
+}
 scene.addSystem({
   update(_scene, dt) {
     camera.update(dt);
     phase += dt;
+    const index=Number(clips.value)
+    const clip=activeModel?.motion?.clips[index]
+    if(clip?.duration){
+      clipTime=(clipTime+dt)%clip.duration
+      sampleClip(index)
+    }
     _scene.entities.get('copper').position[1] = animate.checked ? 1.4 + .4*Math.sin(phase*2) : 1;
   },
   dispose() {
@@ -113,8 +135,15 @@ assetInput.addEventListener('change', async () => {
     release?.();
     release = next;
     for (const id of imported) scene.remove(id);
+    activeModel=model
+    clipTime=0
+    clips.replaceChildren(new Option('Rest pose','-1'))
+    model.motion?.clips.forEach((clip,i)=>clips.add(new Option(clip.name,String(i))))
+    clips.disabled=clips.length===1
+    if(!clips.disabled)clips.value='0'
     imported = model.entities.map((entity) => scene.add(entity));
     stats.textContent = `Loaded ${imported.length} mesh primitives from ${file.name} · ${model.images.size} texture images`;
+    if(!clips.disabled)sampleClip(0)
   } catch (error) {
     stats.textContent = `Could not load ${file.name}: ${error.message}`;
   } finally {

@@ -1,6 +1,6 @@
 # Wilder Reality Lab
 
-## Cedar Court v6
+## Cedar Court v7
 
 Serve the repository over HTTP and open [reality.html](../reality.html). One scene unit is one metre. The site spans −50 to +50 on X and Z, with Y up. It is an original synthetic scene for testing scale, materials, motion and browser performance. It has no surveyed counterpart.
 
@@ -9,6 +9,13 @@ The street is 8 m wide with two 2 m sidewalks. The pavilion has an 18 × 12 m ro
 Use **Play** to advance weather, traffic and the resident. **Save world** stores a snapshot in this browser for this origin. **Restore world** restores simulation and weather while keeping the current camera and render settings. **Reset time** restarts the simulation. Change **District** to compare scene load with and without the modular buildings. The displayed budget estimates district resources only.
 
 On WebGL2, compare **FXAA**, **Temporal AA** and **Temporal 1.5×** in **Walking camera** during playback. Read the actual internal and output dimensions in the status line. See the [20-priority review](ROADMAP.md) for current limitations.
+
+### Inspect virtual detail and lighting
+
+1. Select **District drive**, enable **District**, reset time and switch **Virtual detail** off and on. Look at the window sills, jambs, lintels and brickwork. The base lot stays drawable. Use playback to cross lot boundaries.
+2. The CPU projects a 25 cm error using vertical FOV, output height and bay distance. A sill becomes eligible at 1.25 pixels and a full frame above four pixels. Each cluster has up to 48 triangles. The renderer shares one indexed batch per refined lot. The 144 KiB estimate covers vertex and index streams, including WebGPU fallback UVs. CPU copies and transient replacements cost extra.
+3. Visible lots request 64, 128 and 256 pixel material detail levels by projected density. A 272 × 279 RGBA8 atlas holds the page table and 64 physical 32 × 32 tiles with one-texel gutters. Playback admits up to eight new tiles per draw. Paused views can populate all slots. The shaders use derivatives to choose a level, walk to coarser pages on misses and finally retain the base facade. The atlas adds procedural color variation and roughness. Its 303,552 bytes are separate from the lot budget.
+4. Choose **Gallery**, switch between Afternoon and Sunset and toggle **Indirect light**. A 4 × 2 × 3 grid collects light from floor, ceiling, wall and fixture patches. The solver caches static patch visibility, tests direct sun against building boxes and a metre-quantized vehicle box, and interpolates irradiance across the room. WebGL2 omits the first solar bounce from the grid when its flux map is active. Occlusion uses proxies, and interpolation may leak light across partitions.
 
 ### Reproduce a comparison
 
@@ -46,7 +53,7 @@ Start with material, lighting, nature, urban, character and performance checks a
 
 ### Check a frame-time regression
 
-Run `node tools/compare-reality.js baseline.json candidate.json 10` on two exported reports from the same device. Reports retain their original scene version. The v6 comparison adds sample count, device label, pixel ratio and streaming results to the v5 checks for weather, district settings and bytes, resolve mode and effective renderer settings. The tool recalculates p95 from the raw intervals. Exit code 1 flags a p95 increase above the supplied percentage (default 10). Exit code 2 indicates invalid input or mismatched recorded context. The threshold is a starting point for investigation. Confirm any regression across repeated runs. Browser identification strings may mask hardware differences.
+Run `node tools/compare-reality.js baseline.json candidate.json 10` on two exported reports from the same device. Reports retain their original scene version. The v7 comparison also checks detail settings, probe count, cluster and tile peaks, payload estimates and uploads. The v6 comparison adds sample count, device label, pixel ratio and streaming results to the v5 checks for weather, district settings and bytes, resolve mode and effective renderer settings. The tool recalculates p95 from the raw intervals. Exit code 1 flags a p95 increase above the supplied percentage (default 10). Exit code 2 indicates invalid input or mismatched recorded context. The threshold is a starting point for investigation. Confirm any regression across repeated runs. Browser identification strings may mask hardware differences.
 
 ## Pool rendering study
 
@@ -54,7 +61,7 @@ Run `node tools/compare-reality.js baseline.json candidate.json 10` on two expor
 | --- | --- |
 | ![Pool reflecting only the sky](images/cedar-sky.jpg) | ![The pavilion and trees reflected in the pool](images/cedar-planar.jpg) |
 
-These v2 captures predate the v3 shadow changes. For a similar comparison, disable Sun bounce and Soft shadows, select **Pool**, **Afternoon**, **Reset time** and toggle **Pool reflections**. Both images use the same timber, lighting and camera. The reflection pass also changes ripple scale and water Fresnel response. These compressed screenshots document the visual difference. Use PNG exports for numerical comparison.
+These v2 captures predate the v3 shadow changes. For a similar comparison, disable Indirect light and Soft shadows, select **Pool**, **Afternoon**, **Reset time** and toggle **Pool reflections**. Both images use the same timber, lighting and camera. The reflection pass also changes ripple scale and water Fresnel response. These compressed screenshots document the visual difference. Use PNG exports for numerical comparison.
 
 Linux headless Chromium with ANGLE Vulkan SwiftShader at 628 × 353 submitted 40,683 triangles for the main view and 22,751 for the reflection. Before instance filtering the same views submitted 111,475 and 54,413 respectively. The pool screenshot encoded identically before and after culling at JPEG quality 88. These counts include sky draws and exclude shadow and post-processing passes. They describe geometry workload only. Physical GPU timings and sustained mobile memory use remain unverified.
 
@@ -67,7 +74,7 @@ Linux headless Chromium with ANGLE Vulkan SwiftShader at 628 × 353 submitted 40
 
 ## Sun bounce and soft shadows
 
-Open [Reality Lab](../reality.html), select **Street**, **Afternoon** and **Reset time**. Keep the camera, resolution and reflection settings fixed. Switch **Sun bounce** off and on to inspect illumination below the roof and beside the facade. Switch **Soft shadows** independently and inspect the lamp posts and vehicle. Save a PNG for each setting. Use **Measure 120 frames** for separate device runs. The comparison tool checks the effective bounce sample count and soft shadow mode so a change in quality cannot silently pass as a speedup.
+Open [Reality Lab](../reality.html), select **Street**, **Afternoon** and **Reset time**. Keep the camera, resolution and reflection settings fixed. Switch **Indirect light** off and on to inspect illumination below the roof and beside the facade. Switch **Soft shadows** independently and inspect the lamp posts and vehicle. Save a PNG for each setting. Use **Measure 120 frames** for separate device runs. The comparison tool checks the effective bounce sample count and soft shadow mode so a change in quality cannot silently pass as a speedup.
 
 ### Rendering scope
 

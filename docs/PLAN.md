@@ -91,3 +91,7 @@ The [four-phase review](ROADMAP.md) tracks rendering, GPU scaling, environment a
 ### Cedar Court v6
 
 District drive exercises continuous streaming. WebGL2 and WebGPU recovery preserve the CPU world. Long-run reports add frame tails, drift, streaming counts and device labels. See [test instructions](REALITY.md) for reproducible checks.
+
+### Cedar Court v7
+
+[Virtual detail and spatial lighting](REALITY.md) now run on both backends. The 3D study plays imported transform clips and skins. The [priority review](ROADMAP.md) separates these scoped implementations from remaining work on generic assets, physical-device performance and photographic comparisons.

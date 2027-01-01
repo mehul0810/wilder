@@ -23,7 +23,7 @@ export function jointPalette(joints, a, b = a, weight = 0) {
     return inverseBind ? multiplyMat4(world[i], inverseBind) : world[i];
   });
 }
-export function skin(mesh, bind, indices, weights, palette) {
+export function skin(mesh, bind, indices, weights, palette, normalPalette) {
   for (let i = 0; i < bind.positions.length / 3; i++) {
     const j = i * 3;
     let x = 0,
@@ -41,9 +41,15 @@ export function skin(mesh, bind, indices, weights, palette) {
       x += w * (p[j] * m[0] + p[j + 1] * m[4] + p[j + 2] * m[8] + m[12]);
       y += w * (p[j] * m[1] + p[j + 1] * m[5] + p[j + 2] * m[9] + m[13]);
       z += w * (p[j] * m[2] + p[j + 1] * m[6] + p[j + 2] * m[10] + m[14]);
-      nx += w * (n[j] * m[0] + n[j + 1] * m[4] + n[j + 2] * m[8]);
-      ny += w * (n[j] * m[1] + n[j + 1] * m[5] + n[j + 2] * m[9]);
-      nz += w * (n[j] * m[2] + n[j + 1] * m[6] + n[j + 2] * m[10]);
+      const r = normalPalette?.[indices[k]] ?? m;
+      const stride = normalPalette ? 3 : 4;
+      for (let axis = 0; axis < 3; axis++) {
+        const f = w * n[j + axis],
+          base = axis * stride;
+        nx += f * r[base];
+        ny += f * r[base + 1];
+        nz += f * r[base + 2];
+      }
     }
     const l = Math.hypot(nx, ny, nz) || 1;
     mesh.positions[j] = x;
