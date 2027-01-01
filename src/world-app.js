@@ -143,6 +143,7 @@ const streamer = new WorldStreamer({
 
 let lastHmCenter = [Infinity, Infinity];
 function refreshHeightmap(force = false) {
+  if (!glRenderer.gl) return;
   const px = camera.position[0];
   const pz = camera.position[2];
   if (!force && Math.hypot(px - lastHmCenter[0], pz - lastHmCenter[1]) < 48) return;
@@ -412,10 +413,10 @@ seedBtn.addEventListener('click', () => regenerateWorld(Math.floor(1000 + Math.r
 
 placeGltfInput.addEventListener('change', async () => {
   const file = placeGltfInput.files?.[0];
-  if (!file || selected !== 'webgl2') return;
+  if (!file || selected === 'canvas2d') return;
   try {
     const model = await new GltfLoader().loadFile(file);
-    const release = await glRenderer.prepareModel(model);
+    const release = await engine.renderer.prepareModel(model);
     placedReleases.push(release);
     const dir = camera.forwardVector();
     const hit = physics.raycastTerrain(camera.position, dir, { maxDistance: 120 });

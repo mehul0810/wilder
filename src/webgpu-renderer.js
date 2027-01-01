@@ -1,3 +1,5 @@
+import { gpuSky } from './gpu-sky.js';
+import { GpuMaterials } from './gpu-materials.js';
 import { PropBatch, cullShader } from './gpu-props.js';
 /**
  * Experimental WebGPU renderer backend satisfying Wilder's renderer contract:
@@ -24,11 +26,19 @@ struct ModelUniforms {
   model : mat4x4<f32>,
   baseColor : vec4<f32>,
   surface : vec4f,
+  pbr : vec4f,
+  emission : vec4f,
 };
 @group(0) @binding(0) var<uniform> frame : FrameUniforms;
 @group(1) @binding(0) var<uniform> obj : ModelUniforms;
 
+@group(2) @binding(0) var materialSampler: sampler;
+@group(2) @binding(1) var colorMap: texture_2d<f32>;
+@group(2) @binding(2) var mrMap: texture_2d<f32>;
+@group(2) @binding(3) var normalMap: texture_2d<f32>;
+@group(2) @binding(4) var emissiveMap: texture_2d<f32>;
 struct VSOut {
+  @location(3) uv: vec2f,
   @builtin(position) pos : vec4<f32>,
   @location(0) worldPos : vec3<f32>,
   @location(1) worldNorm : vec3<f32>,
@@ -36,8 +46,9 @@ struct VSOut {
 };
 
 @vertex
-fn vs(@location(0) position : vec3<f32>, @location(1) normal : vec3<f32>, @location(2) pose: vec4f, @location(3) tint: vec4f, @location(4) color: vec3f) -> VSOut {
+fn vs(@location(0) position : vec3<f32>, @location(1) normal : vec3<f32>, @location(2) pose: vec4f, @location(3) tint: vec4f, @location(4) color: vec3f, @location(5) uv: vec2f) -> VSOut {
   var out : VSOut;
+  out.uv = uv;
   let c = cos(tint.x);
   let s = sin(tint.x);
   let rot = mat3x3f(vec3f(c,0,s),vec3f(0,1,0),vec3f(-s,0,c));
@@ -49,18 +60,51 @@ fn vs(@location(0) position : vec3<f32>, @location(1) normal : vec3<f32>, @locat
   out.pos = frame.vp * wp;
   out.pos.z = (out.pos.z + out.pos.w)*0.5;
   out.worldPos = wp.xyz;
-  out.worldNorm = normalize((obj.model * vec4<f32>(rot * normal, 0.0)).xyz);
+  let a=obj.model[0].xyz;
+  let b=obj.model[1].xyz;
+  let d=obj.model[2].xyz;
+  let cof=mat3x3f(cross(b,d),cross(d,a),cross(a,b));
+  out.worldNorm = normalize(cof*(rot*normal))*sign(dot(a,cross(b,d)));
   return out;
 }
 
 @fragment
 fn fs(in : VSOut) -> @location(0) vec4<f32> {
-  let N = normalize(in.worldNorm);
+  var N = normalize(in.worldNorm);
+  let base = textureSample(colorMap,materialSampler,in.uv)*obj.baseColor;
+  let mr = textureSample(mrMap,materialSampler,in.uv).gb*obj.pbr.xy;
+  let emission = textureSample(emissiveMap,materialSampler,in.uv).rgb*obj.emission.rgb;
+  if (obj.pbr.z > 0.) {
+    let dx=dpdx(in.worldPos);
+    let dy=dpdy(in.worldPos);
+    let u=dpdx(in.uv);
+    let v=dpdy(in.uv);
+    let handed=sign(u.x*v.y-u.y*v.x);
+    let t=(dx*v.y-dy*u.y)*handed;
+    let b=(dy*u.x-dx*v.x)*handed;
+    let n=textureSample(normalMap,materialSampler,in.uv).xyz*2.-1.;
+    if(length(t)>1e-7 && length(b)>1e-7){
+      N=normalize(N*n.z+obj.pbr.z*(normalize(t)*n.x+normalize(b)*n.y));
+    }
+  }
+  if (base.a < obj.pbr.w) { discard; }
   let L = normalize(frame.lightDir.xyz);
   let ndl = max(dot(N, L), 0.0);
   let skyMix = N.y * 0.5 + 0.5;
   let amb = mix(frame.skyHorizon.rgb, frame.skyZenith.rgb, skyMix) * 0.55;
-  var col = in.tint * obj.baseColor.rgb * (frame.lightColor.rgb * ndl + amb);
+  let albedo=in.tint*base.rgb;
+  let V=normalize(frame.eye.xyz-in.worldPos);
+  let H=normalize(V+L);
+  let nv=max(dot(N,V),.001);
+  let nh=clamp(dot(N,H),0.,1.);
+  let a2=pow(clamp(mr.x,.06,1.),4.);
+  let d=nh*nh*(a2-1.)+1.;
+  let D=a2/(3.14159*d*d);
+  let G=.5/max(ndl*sqrt(nv*nv*(1.-a2)+a2)+nv*sqrt(ndl*ndl*(1.-a2)+a2),1e-6);
+  let f0=mix(vec3f(.04),albedo,mr.y);
+  let F=f0+(1.-f0)*pow(1.-clamp(dot(V,H),0.,1.),5.);
+  let diffuse=(1.-F)*albedo*(1.-mr.y);
+  var col=diffuse*amb+f0*amb*(1.-.6*mr.x)+(diffuse/3.14159+D*G*F)*frame.lightColor.rgb*ndl+emission;
   if (obj.surface.z > .5) {
     let grass = mix(vec3f(.09,.18,.04),vec3f(.3,.26,.22),smoothstep(.1,.55,1.-N.y));
     col *= mix(grass,vec3f(.89,.93,.98),smoothstep(56.,85.,in.worldPos.y)*smoothstep(.5,.95,N.y));
@@ -114,6 +158,11 @@ export class WebGPURenderer {
     if (!adapter) {
       throw new Error('No WebGPU adapter available');
     }
+    this.renderStats.gpu =
+      adapter.info?.description || adapter.info?.vendor || 'WebGPU';
+    this.renderStats.software =
+      !!adapter.info?.isFallbackAdapter ||
+      /swiftshader|llvmpipe/i.test(this.renderStats.gpu);
     this.canvas = canvas;
     this.device = await adapter.requestDevice();
     this.compute = await this.device.createComputePipelineAsync({
@@ -141,7 +190,7 @@ export class WebGPURenderer {
       alphaMode: 'opaque',
     });
 
-    const module = this.device.createShaderModule({ code: WGSL_MESH });
+    const module = this.device.createShaderModule({ code: WGSL_MESH + gpuSky });
     this.pipeline = await this.device.createRenderPipelineAsync({
       layout: 'auto',
       vertex: {
@@ -168,6 +217,10 @@ export class WebGPURenderer {
             arrayStride: 12,
             attributes: [{ shaderLocation: 4, offset: 0, format: 'float32x3' }],
           },
+          {
+            arrayStride: 8,
+            attributes: [{ shaderLocation: 5, offset: 0, format: 'float32x2' }],
+          },
         ],
       },
       fragment: {
@@ -183,9 +236,31 @@ export class WebGPURenderer {
       },
     });
 
+    this.skyPipeline = await this.device.createRenderPipelineAsync({
+      layout: 'auto',
+      vertex: { module, entryPoint: 'skyVS' },
+      fragment: {
+        module,
+        entryPoint: 'skyFS',
+        targets: [{ format: this.format }],
+      },
+      depthStencil: {
+        format: 'depth24plus',
+        depthWriteEnabled: false,
+        depthCompare: 'less-equal',
+      },
+    });
+    this.materials = new GpuMaterials(
+      this.device,
+      this.pipeline.getBindGroupLayout(2),
+    );
     this.frameBuffer = this.device.createBuffer({
       size: 16 * 4 + 6 * 16,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this.skyBind = this.device.createBindGroup({
+      layout: this.skyPipeline.getBindGroupLayout(0),
+      entries: [{ binding: 0, resource: { buffer: this.frameBuffer } }],
     });
     this.frameBind = this.device.createBindGroup({
       layout: this.pipeline.getBindGroupLayout(0),
@@ -215,10 +290,24 @@ export class WebGPURenderer {
     }
   }
 
+  async prepareModel(model) {
+    const release = await this.materials.prepare(model);
+    return () => {
+      release();
+      for (const { mesh } of model.entities) this.releaseMesh(mesh);
+    };
+  }
+
   releaseMesh(mesh) {
     const buffers = this.meshCache.get(mesh);
     if (!buffers) return;
-    for (const b of [buffers.pos, buffers.norm, buffers.idx, buffers.color])
+    for (const b of [
+      buffers.pos,
+      buffers.norm,
+      buffers.idx,
+      buffers.uv,
+      buffers.color,
+    ])
       b.destroy();
     this.meshCache.delete(mesh);
   }
@@ -246,6 +335,13 @@ export class WebGPURenderer {
       0,
       mesh.colors ?? new Float32Array(mesh.positions.length).fill(1),
     );
+    const coords =
+      mesh.uvs ?? new Float32Array((mesh.positions.length / 3) * 2);
+    const uv = dev.createBuffer({
+      size: coords.byteLength,
+      usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+    });
+    dev.queue.writeBuffer(uv, 0, coords);
     let indices = mesh.indices;
     if (indices instanceof Uint8Array || indices.byteLength % 4) {
       indices = new Uint16Array(indices.length + (indices.length % 2));
@@ -258,6 +354,7 @@ export class WebGPURenderer {
     dev.queue.writeBuffer(idx, 0, indices);
     data = {
       pos,
+      uv,
       color,
       norm,
       idx,
@@ -292,7 +389,7 @@ export class WebGPURenderer {
         this.atmosphere.time ?? 0,
         this.atmosphere.windSpeed ?? 0,
         this.atmosphere.fogDensity ?? 0,
-        0,
+        this.atmosphere.cloudCover ?? 0.4,
       ],
       36,
     );
@@ -381,14 +478,14 @@ export class WebGPURenderer {
         : (e.modelMatrix ?? transform(e.position, e.scale));
       if (!this.objects.has(e)) {
         const buffer = dev.createBuffer({
-          size: 96,
+          size: 128,
           usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
         });
         const bind = dev.createBindGroup({
           layout: this.pipeline.getBindGroupLayout(1),
           entries: [{ binding: 0, resource: { buffer } }],
         });
-        this.objects.set(e, { buffer, bind, data: new Float32Array(24) });
+        this.objects.set(e, { buffer, bind, data: new Float32Array(32) });
       }
       const obj = this.objects.get(e);
       obj.data.set(model);
@@ -396,6 +493,17 @@ export class WebGPURenderer {
       obj.data[20] = e.material.water ? 1 : 0;
       obj.data[22] = e.material.terrain ? 1 : 0;
       obj.data[21] = e.material.windAmp ?? 0;
+      const mat = e.material;
+      obj.data[24] = mat.roughnessFactor ?? 0.85;
+      obj.data[25] = mat.metallicFactor ?? 0;
+      obj.data[26] = mat.textures?.normal ? (mat.normalScale ?? 1) : 0;
+      obj.data[27] = mat.alphaMode === 'MASK' ? (mat.alphaCutoff ?? 0.5) : 0;
+      obj.data.set(mat.emissiveFactor ?? [0, 0, 0], 28);
+      pass.setBindGroup(
+        2,
+        this.materials.bindings.get(mat) ?? this.materials.fallback,
+      );
+      pass.setVertexBuffer(4, m.uv);
       dev.queue.writeBuffer(obj.buffer, 0, obj.data);
       pass.setBindGroup(1, obj.bind);
       pass.setVertexBuffer(2, batch?.output ?? this.identity);
@@ -408,10 +516,13 @@ export class WebGPURenderer {
       draws++;
       if (!batch) tris += m.count / 3;
     }
+    pass.setPipeline(this.skyPipeline);
+    pass.setBindGroup(0, this.skyBind);
+    pass.draw(3);
     pass.end();
     dev.queue.submit([enc.finish()]);
     this.renderStats.instances = candidates;
-    this.renderStats.drawCalls = draws;
+    this.renderStats.drawCalls = draws + 1;
     this.renderStats.triangles = Math.round(tris);
   }
 
