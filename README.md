@@ -11,3 +11,9 @@ Serve this folder with any static HTTP server and open `index.html`. The referen
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for runtime boundaries and design rules. See [docs/PLAN.md](docs/PLAN.md) for capability status and milestones.
 
 The first gameplay APIs are in `src/input.js` and `src/camera.js`. The reference scene uses them through the scene system loop. Open [3d-demo.html](3d-demo.html) to see the early WebGL2 material study and renderer fallback.
+
+### 3D checks
+
+- [World explorer](world.html) streams terrain and supports local glTF placement on WebGPU and WebGL2.
+- [Material study](3d-demo.html) lets you compare temporal AA on the animated copper sphere and wind-blown grass.
+- [Terrain benchmark](terrain-benchmark.html) runs a fixed scene at 1080p, 1440p or 2160p. Select a backend, keep the tab visible and download the JSON report. Use the five-frame option only as a wiring check.

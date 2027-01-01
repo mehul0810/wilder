@@ -105,13 +105,13 @@ The world HUD reports browser animation callback cadence over the latest 120 int
 
 In 3d-demo.html enable Temporal AA to replace FXAA on WebGL2 with HDR and float filtering. Eight centered subpixel offsets repeat across frames. The resolve reconstructs positions from depth, reprojects opaque rigid meshes using the previous frame’s per-entity model-view-projection, rejects sky, offscreen samples and depth mismatches, then clamps history to the current 3×3 color range before bloom. Two RGBA16F history buffers and one previous-clip buffer add 24 bytes per pixel (about 190 MiB at 3840 × 2160). They are released on disable or resize.
 
-Enable Animate copper sphere to inspect moving geometry. Transparent and deforming objects are unsupported. Call `renderer.post.invalidateHistory()` on camera cuts or scene edits. The demo resets on model and lighting swaps. The open world retains FXAA pending object motion vectors for moving geometry, foliage and water. Headless Linux Chromium with SwiftShader rendered four temporal frames and returned to FXAA without WebGL errors. Compare trails, shimmer and GPU time on physical devices before considering default enablement.
+Enable Animate copper sphere to inspect moving geometry. For instanced grass the shader evaluates wind twice, using the current and previous time and wind speed. Keep instance arrays immutable. Replacing a batch rejects its history. Transparent surfaces, skinning and morph targets are unsupported. Call `renderer.post.invalidateHistory()` on camera cuts or scene edits. The demo resets on model and lighting swaps. The open world retains FXAA pending transparent water handling and ghosting checks. Headless Linux Chromium with SwiftShader rendered four temporal frames and returned to FXAA without WebGL errors. Compare trails, shimmer and GPU time on physical devices before considering default enablement.
 
 ### Streamed collisions and WebGPU props
 
 TerrainPhysics indexes prop centers by eight-unit XZ cells and checks a 3×3 neighborhood for the existing six-unit collision window. Chunk replacement, eviction and world reset update the index. This covers player collision queries only.
 
-The experimental WebGPU path stores one batch per prop entity. Replace the instance array on changes. Each frame the compute shader tests scaled mesh spheres against the camera frustum and compacts surviving records into a vertex buffer. An atomic counter supplies the indirect instance count without CPU readback. The HUD counts input candidates and excludes indirect triangles. WebGPU supports vertex colors, terrain tinting, wind, opaque Fresnel water and distance fog. It still lacks the WebGL2 shadow, texture, atmospheric sky and post-processing paths.
+The experimental WebGPU path stores one batch per prop entity. Replace the instance array on changes. Each frame the compute shader tests scaled mesh spheres against the camera frustum and compacts surviving records into a vertex buffer. An atomic counter supplies the indirect instance count without CPU readback. The HUD counts input candidates and excludes indirect triangles. WebGPU supports vertex colors, terrain tinting, wind, opaque Fresnel water and distance fog. The WebGPU sky pass uses a directional gradient, sun disc and drifting procedural clouds. Cascaded shadows, HDR lighting and the WebGL2 post-processing chain remain unsupported.
 
 Linux Chromium with Vulkan SwiftShader rendered the world with 2,947 input prop candidates. A separate two-frame test returned one visible instance from two inputs and no WebGPU validation errors. A synthetic RGBE map returned linear RGB [4, 2, 1] from the WebGL2 diffuse mip. These software checks do not establish hardware throughput or image quality on physical devices.
 
@@ -121,8 +121,18 @@ Scene.visible queries a bounding volume hierarchy shared by WebGPU and WebGL2. S
 
 ### Compressed texture uploads
 
-WebGL2 accepts native ETC2 RGB and RGBA KTX2 blobs through streamETC2. The material loader recognizes .ktx2 URLs and image/ktx2 blobs as a Wilder extension. Supply an onLevel callback to inspect successive mip levels, smallest first. The complete source blob is fetched before upload and model preparation waits for all levels. This does not stream network ranges or transcode Basis Universal. Supply PNG or JPEG for devices without WEBGL_compressed_texture_etc.
+WebGL2 accepts native ETC2 RGB and RGBA KTX2 blobs through streamETC2. The material loader recognizes .ktx2 URLs and image/ktx2 blobs as a Wilder extension. Supply an onLevel callback to inspect successive mip levels, smallest first. For external .ktx2 URLs the loader requests a header and then individual mip ranges, smallest first. Range servers must expose Content-Range and allow If-Range if a strong ETag is exposed. HTTP 200 falls back to a cached full response. Embedded files stay local. Model preparation waits for all levels. Basis Universal transcoding remains unsupported. Supply PNG or JPEG for devices without WEBGL_compressed_texture_etc.
 
 ### Atmospheric effects
 
 The material demo’s optional Volumetric clouds switch uses twelve samples through a height slab, Beer–Lambert attenuation, a directional phase function and one approximate light-visibility sample per occupied step. The effect covers the sky, without cloud shadows on terrain or multiple scattering. WebGL2 fog integrates an exponential height profile over the eye-to-surface segment.
+
+### WebGPU materials
+
+World placement uses the selected renderer. The WebGPU path supports opaque and masked glTF materials, base color, normal, metallic-roughness and emissive maps, GGX direct light and approximate ambient light. PNG and JPEG imports use repeat wrapping and linear sampling at the original mip level. Custom samplers, blended materials and KTX2 require other handling. WebGL2 remains the more complete backend.
+
+### Fixed-resolution terrain runs
+
+The terrain benchmark holds resolution constant and draws a deterministic 4 × 4 tile scene. The full run uses 30 warmup frames and 120 measured frames. The JSON records callback intervals and CPU submission durations in milliseconds. These are not GPU execution times. Record device, power mode and driver alongside each report. Compare like-for-like backend, scene and resolution. Adapter strings alone cannot establish physical GPU access.
+
+Linux Chromium with Vulkan SwiftShader passed the five-frame 640 × 360 export check for both backends. A textured WebGPU indirect draw passed validation and a separate WebGL2 run enabled temporal AA, moving geometry, grass and clouds together. No physical GPU measurements were available.
