@@ -17,7 +17,8 @@ function readRun(path) {
   } = report;
   const { gpu, software, shadowSize, hdr } = renderer;
   if (
-    scene !== 'cedar-v1' ||
+    !['cedar-v1', 'cedar-v2'].includes(scene) ||
+    (scene === 'cedar-v2' && typeof report.planarWater !== 'boolean') ||
     !view ||
     !camera?.position ||
     !sky?.hour ||
@@ -35,6 +36,7 @@ function readRun(path) {
   }
   return {
     context: {
+      planarWater: report.planarWater,
       scene,
       view,
       camera,

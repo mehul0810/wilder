@@ -1,10 +1,10 @@
 # Wilder Reality Lab
 
-## Cedar Court v1
+## Cedar Court v2
 
 Serve the repository over HTTP and open [reality.html](../reality.html). One scene unit is one metre. The site spans −50 to +50 on X and Z, with Y up. It is an original synthetic scene for testing scale, materials, motion and browser performance. It has no surveyed counterpart.
 
-The street is 8 m wide with two 2 m sidewalks. The pavilion has an 18 × 12 m roof. The pool measures 10 × 8 m between coping centres. The parked car is a static model. The pedestrian uses two 45 cm segments per leg, a one-second stride and a walking speed of 1.28 m/s. The pedestrian wraps at the ends of the path. The foliage is instanced and seeded. Static geometry is grouped by finish. Water uses the existing sky reflection shader and an assumed depth. Glazing is opaque and reflective. The pedestrian is a jointed mannequin.
+The street is 8 m wide with two 2 m sidewalks. The pavilion has an 18 × 12 m roof. The pool measures 10 × 8 m between coping centres. The parked car is a static model. The pedestrian uses two 45 cm segments per leg, a one-second stride and a walking speed of 1.28 m/s. The pedestrian wraps at the ends of the path. The foliage is instanced and seeded. Static geometry is grouped by finish. Water uses an assumed depth and optionally reflects the opaque scene. Glazing is opaque and reflective. The pedestrian is a jointed mannequin.
 
 ### Reproduce a comparison
 
@@ -39,3 +39,20 @@ Start with material, lighting, nature, urban, character and performance checks a
 ### Check a frame-time regression
 
 Run `node tools/compare-reality.js baseline.json candidate.json 10` on two exported reports from the same device. The tool recalculates p95 from the raw intervals. Exit code 1 flags a p95 increase above the supplied percentage (default 10). Exit code 2 indicates invalid input or mismatched recorded context. The threshold is a starting point for investigation. Confirm any regression across repeated runs. Browser identification strings may mask hardware differences.
+
+## Pool rendering study
+
+| Sky only | Planar reflections |
+| --- | --- |
+| ![Pool reflecting only the sky](images/cedar-sky.jpg) | ![The pavilion and trees reflected in the pool](images/cedar-planar.jpg) |
+
+Reproduce with **Pool**, **Afternoon**, **Reset time** and toggle **Pool reflections**. Both images use the same timber, lighting and camera. The reflection pass also changes ripple scale and water Fresnel response. These compressed screenshots document the visual difference. Use PNG exports for numerical comparison.
+
+Linux headless Chromium with ANGLE Vulkan SwiftShader at 628 × 353 submitted 40,683 triangles for the main view and 22,751 for the reflection. Before instance filtering the same views submitted 111,475 and 54,413 respectively. The pool screenshot encoded identically before and after culling at JPEG quality 88. These counts include sky draws and exclude shadow and post-processing passes. They describe geometry workload only. Physical GPU timings and sustained mobile memory use remain unverified.
+
+### Integration and limits
+
+- WebGL2 opts in with `planarWater: true`, a horizontal `scene.waterBounds` rectangle in world space at `atmosphere.waterLevel`, and `material.water` plus `material.planar` on the receiver. One shared height is supported. The mirror clips objects below the surface. It omits transparent geometry, water and entities with `reflect: false`. The sky is the fallback outside the view, below water or if depth allocation fails.
+- The reflection reuses the half-width, half-height bloom color target before bloom starts. A depth attachment persists until resize or disposal. A padded screen rectangle restricts fragment work. The main and mirrored views independently compact opt-in immutable `staticInstances` batches. Replace and release the source array when editing a batch. Shadow casters retain the full set.
+- `LightBlockers` accepts up to 12 world-space boxes. Position, full size and influence distance are in metres. Strength and linear diffuse reflectance are in [0,1]. Cedar Court updates shoe positions each frame. Nearby boxes approximate reduced sky illumination and diffuse color transfer. The method does not trace visibility or solve multi-bounce illumination. The timber shader assumes upright boards.
+- Reports record the reflection setting, draws, triangles and scissor area. The regression tool rejects comparisons across scene versions and reflection settings. Benchmark both modes independently on your target device.

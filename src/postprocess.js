@@ -330,6 +330,32 @@ export class PostProcessor {
     this.targets = null;
   }
 
+  // Reflections finish before bloom begins. Reuse its half-size color buffer
+  // and keep only a depth attachment for the lifetime of this resolution.
+  bindReflection() {
+    const gl = this.gl, target = this.targets.bloomB;
+    if (!target.complete || target.noDepth) return false;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo);
+    if (!target.depth) {
+      const depth = gl.createRenderbuffer();
+      gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
+      if (depth) {
+        gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, target.width, target.height);
+        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
+      }
+      gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+      if (!depth || gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, null);
+        gl.deleteRenderbuffer(depth);
+        target.noDepth = true;
+        return false;
+      }
+      target.depth = depth;
+    }
+    gl.viewport(0, 0, target.width, target.height);
+    return true;
+  }
+
   bindScene() {
     const gl = this.gl;
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.targets.scene.fbo);

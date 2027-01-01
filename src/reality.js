@@ -25,6 +25,7 @@ const renderer = new WebGL2Renderer({
   atmosphere: sky,
   quality: 'ultra',
   adaptiveResolution: false,
+  planarWater: true,
   fogEnabled: true,
   far: 210,
 });
@@ -43,13 +44,18 @@ function draw() {
   sky.hour = [15.7, 8.4, 17.45][$('light').selectedIndex];
   sky.time = time;
   pose(time);
+  renderer.planarWater = $('reflection').checked;
   renderer.render(scene, 0, { p95: 0 });
   const { software, triangles } = renderer.renderStats;
   status.textContent = [
     mm + ' mm',
     time.toFixed(2) + ' s',
     canvas.width + ' × ' + canvas.height,
-    triangles + ' triangles',
+    triangles +
+      ' triangles (' +
+      renderer.renderStats.reflectionTriangles +
+      ' reflected)',
+    renderer.renderStats.reflectionDraws + ' reflection draws',
     software ? 'Software renderer' : 'Hardware unverified',
   ].join('  ·  ');
 }
@@ -129,7 +135,8 @@ async function measure() {
     }
     const stats = frameStats(intervals);
     const report = {
-      scene: 'cedar-v1',
+      scene: 'cedar-v2',
+      planarWater: renderer.planarWater,
       view: $('view').value,
       camera,
       sky,
@@ -168,6 +175,10 @@ async function measure() {
 async function start() {
   await engine.initialize(canvas);
   if (renderer.renderStats.software) renderer.createShadowTargets(1024);
+  $('reflection').onchange = () => {
+    pause();
+    refresh();
+  };
   $('view').onchange = $('light').onchange = () => {
     pause();
     clear();

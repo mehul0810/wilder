@@ -74,7 +74,7 @@ test('regression CLI recomputes p95 and rejects mismatched reports', async (t) =
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const baseline = join(dir, 'baseline.json'),
     candidate = join(dir, 'candidate.json');
-  function save(path, ms, size = [640, 360]) {
+  function save(path, ms, size = [640, 360], options = {}) {
     writeFileSync(
       path,
       JSON.stringify({
@@ -87,6 +87,7 @@ test('regression CLI recomputes p95 and rejects mismatched reports', async (t) =
         size,
         renderer: { gpu: 'test', software: true },
         intervals: Array(120).fill(ms),
+        ...options,
       }),
     );
   }
@@ -107,4 +108,10 @@ test('regression CLI recomputes p95 and rejects mismatched reports', async (t) =
   assert.equal(compare(), 2);
   save(candidate, -1);
   assert.equal(compare(), 2);
+  const current = { scene: 'cedar-v2', planarWater: true };
+  save(baseline, 20, undefined, current);
+  save(candidate, 20, undefined, { ...current, planarWater: false });
+  assert.equal(compare(), 2);
+  save(candidate, 20, undefined, current);
+  assert.equal(compare(), 0);
 });

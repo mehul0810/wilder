@@ -1,3 +1,4 @@
+import { LightBlockers } from './local-light.js';
 import { siteGeometry } from './site-geometry.js';
 import { createPropArchetypes, createSpruceMesh } from './props.js';
 import { planeMesh, sphereMesh } from './mesh.js';
@@ -7,7 +8,7 @@ export const plotSize = 100;
 const stone = { roughnessFactor: 0.81, grain: true },
   trim = { metallicFactor: 0.6, roughnessFactor: 0.33 },
   glass = { metallicFactor: 0.76, roughnessFactor: 0.12 },
-  wood = { roughnessFactor: 0.64, grain: true };
+  wood = { roughnessFactor: 0.64, timber: true };
 const black = [0.022, 0.024, 0.025],
   white = [0.68, 0.64, 0.55],
   pane = [0.054, 0.1, 0.115];
@@ -181,7 +182,12 @@ function garden(scene) {
         0.8,
       );
     }
-    scene.add({ ...props[kind], instances: new Float32Array(data) });
+    scene.add({
+      ...props[kind],
+      staticInstances: true,
+      reflect: kind !== 'grass',
+      instances: new Float32Array(data),
+    });
   }
 }
 
@@ -233,6 +239,12 @@ function walker(scene) {
       foot = part(black),
       arm = part(jacket),
       hand = part(skin);
+    const shoe = scene.lightBlockers.add(
+      [0, 0, 0],
+      [0.14, 0.09, 0.26],
+      0.19,
+      0.88,
+    );
     return (t, z) => {
       const { hipY, ankleY, ankleZ, kneeY, kneeZ } = walkPose(t, s);
       const x = s * 0.095;
@@ -254,7 +266,10 @@ function walker(scene) {
         0.07,
         -Math.atan2(ankleZ - kneeZ, kneeY - ankleY),
       );
-      foot(x, ankleY - 0.025, z + ankleZ + 0.055, 0.075, 0.055, 0.14);
+      shoe[0] = x - 5;
+      shoe[1] = 0.16 + ankleY - 0.025;
+      shoe[2] = z + ankleZ + 0.055;
+      foot(x, ankleY - 0.025, shoe[2], 0.075, 0.055, 0.14);
       arm(
         s * 0.215,
         hipY + 0.26,
@@ -293,13 +308,34 @@ export function buildSite(scene) {
   street(geometry);
   vehicle(geometry);
   geometry.flush();
+  scene.waterBounds = { min: [3, 0.21, 1], max: [13, 0.21, 9] };
   scene.add({
     mesh: planeMesh(),
     position: [8, 0.21, 5],
     scale: [5, 1, 4],
-    material: { water: true },
+    material: { water: true, planar: true },
     castShadow: false,
   });
   garden(scene);
+  const blockers = (scene.lightBlockers = new LightBlockers());
+  blockers.add([5, 3.54, -6], [18, 0.36, 12], 3.6, 0.81, [0.38, 0.14, 0.055]);
+  blockers.add([5, 1.81, -6], [16, 3.02, 9], 1.65, 0.68, [0.06, 0.085, 0.11]);
+  blockers.add(
+    [8.9, 1.82, -1.24],
+    [7.9, 3.04, 0.39],
+    1.4,
+    0.54,
+    [0.42, 0.17, 0.07],
+  );
+  blockers.add(
+    [-7.6, 0.61, 0],
+    [1.87, 0.64, 4.4],
+    0.95,
+    0.86,
+    [0.38, 0.045, 0.017],
+  );
+  for (const x of [-8.47, -6.73])
+    for (const z of [-1.38, 1.38])
+      blockers.add([x, 0.24, z], [0.24, 0.39, 0.38], 0.31, 0.91);
   return walker(scene);
 }

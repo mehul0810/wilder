@@ -1,3 +1,6 @@
+import { InstanceVisibility } from './instance-visibility.js';
+import { localLight } from './local-light.js';
+import { reflectedView, waterRegion, croppedFrustum } from './planar-water.js';
 import {buildSnappedLightVP} from './shadow-camera.js';
 import { cloudVolume } from './clouds.js';
 import { intersectsBoxFrustum, intersectsFrustum } from './frustum.js';
@@ -200,8 +203,12 @@ uniform float uHmMinH;
 uniform float uHmMaxH;
 uniform vec3 emissive;
 uniform int mapMask;
-uniform int uSurfaceMode; // 0 = standard PBR, 1 = procedural terrain, 2 = animated water, 3 = surface grain
+uniform int uSurfaceMode; // 0 = standard PBR, 1 = procedural terrain, 2 = animated water, 3 = stone, 4 = timber
 uniform float uWaterLevel;
+uniform bool uMirrored;
+uniform bool uPlanar;
+uniform sampler2D uReflection;
+uniform vec2 uPixelSize;
 uniform float uFoliageWrap;
 uniform float uWetness;
 uniform float uSunDim;
@@ -216,6 +223,7 @@ layout(location=0) out vec4 outColor;
 layout(location=1) out vec4 motion;
 
 ${lighting}
+${localLight}
 
 float sampleTerrainH(vec2 wp) {
   if (!uHasHeightMap) return uWaterLevel - 6.0;
@@ -308,6 +316,7 @@ float triplanarFbm(vec3 wp, vec3 N, float scale) {
 }
 
 void main() {
+  if (uMirrored && worldPosition.y < uWaterLevel + 0.001) discard;
   if (uUseDither && vFade < bayer4(gl_FragCoord.xy)) discard;
 
   vec3 dx = dFdx(worldPosition);
@@ -338,6 +347,11 @@ void main() {
     float waveAmp = mix(0.85, 0.14, smoothstep(45.0, 260.0, dist)) * (0.75 + 0.5 * uWetness);
     vec3 wN = normalize(vec3((hC - hX) * waveAmp * 4.4, 1.0, (hC - hZ) * waveAmp * 4.4));
 
+    if (uPlanar) {
+      // Small, short ripples on sheltered water. Leave open lakes unchanged.
+      vec2 ripple = vec2(n3 - 0.5, skyNoise(wp * 3.2 - t * 0.36) - 0.5);
+      wN = normalize(vec3(wN.x * 0.15 + ripple.x * 0.05, 1.0, wN.z * 0.15 + ripple.y * 0.05));
+    }
     float floorH = sampleTerrainH(wp);
     float waterDepth = max(uWaterLevel - floorH, 0.0);
     // Beer-Lambert absorption: crystal shallow turquoise -> deep glacial slate blue
@@ -357,6 +371,13 @@ void main() {
     R.y = max(R.y, 0.02);
     float fresnel = 0.03 + 0.97 * pow(1.0 - max(dot(wN, V), 0.0), 5.0);
     vec3 refl = sampleAtmosphere(R, true);
+    if (uPlanar) {
+      vec2 uv = gl_FragCoord.xy * uPixelSize + clamp(wN.xz * vec2(0.12, 0.28), -0.025, 0.025);
+      vec2 edge = min(uv, 1.0 - uv);
+      float confidence = smoothstep(0.0, 0.025, min(edge.x, edge.y));
+      refl = mix(refl, texture(uReflection, uv).rgb, confidence);
+      fresnel = 0.0204 + 0.9796 * pow(1.0 - clamp(dot(wN,V),0.0,1.0), 5.0);
+    }
 
     vec3 H = normalize(V + L);
     float spec = pow(max(dot(wN, H), 0.0), 280.0) * 6.5;
@@ -437,6 +458,17 @@ void main() {
     rough = mix(rough, 0.22, wet * (1.0 - snowMask));
     metal = 0.0;
   } else {
+    if (uSurfaceMode == 4) {
+      // World scale grain for upright boards. Fade fine features beyond
+      // the footprint of one pixel to keep thin slats stable in motion.
+      float across = dot(worldPosition.xz, vec2(1.0, 0.64));
+      float knot = skyNoise(vec2(across * 3.8, worldPosition.y * 1.6));
+      float phase = across * 245.0 + knot * 17.0;
+      float rings = sin(phase) * (1.0 - smoothstep(1.0, 3.14, fwidth(phase)));
+      float fibers = skyNoise(vec2(across * 61.0, worldPosition.y * 2.0));
+      albedo *= 0.66 + 0.55 * fibers + 0.12 * rings;
+      rough = 0.46 + 0.25 * fibers;
+    }
     if (uSurfaceMode == 3) {
       float grain = triplanarFbm(worldPosition, N, 12.0) - 0.5;
       albedo *= 1.0 + 0.55 * grain + 0.24 * (terrainFbm(worldPosition.xz * 0.85) - 0.5);
@@ -468,8 +500,10 @@ void main() {
     rough = mix(rough, max(0.18, rough * 0.45), uWetness * 0.5);
   }
 
+  vec3 bounced = localIrradiance(worldPosition, N, L, ao);
   float sh = visibility(N, L);
   vec3 color = shadeEx(N, V, L, effLightColor, albedo, metal, rough, sh, ao, uFoliageWrap) + emission;
+  color += bounced * effLightColor * albedo * (1.0 - metal) * (0.35 / PI);
   if (uApplyFog) {
     color = applyAerialFog(color, worldPosition, eye);
   }
@@ -562,6 +596,7 @@ export class WebGL2Renderer {
     camera,
     quality = 'balanced',
     adaptiveResolution = true,
+    planarWater = false,
     shadows = true,
     detailController = null,
     atmosphere = null,
@@ -573,6 +608,7 @@ export class WebGL2Renderer {
     this.name = 'webgl2';
     this.camera = camera;
     this.qualityName = quality;
+    this.planarWater = planarWater;
     this.adaptiveResolution = adaptiveResolution;
     this.detailController = detailController;
     this.quality = detailController ? detailController.resolution : new AdaptiveResolution(quality);
@@ -595,6 +631,7 @@ export class WebGL2Renderer {
     };
     this.buffers = new WeakMap();
     this.instanceBuffers = new WeakMap();
+    this.visibleBatches = new WeakMap();
     this.bufferList = new Set();
     this.heightMap = null;
     this.heightMapMeta = null;
@@ -649,6 +686,8 @@ export class WebGL2Renderer {
       'uHeightMap', 'uHasHeightMap', 'uHmCenter', 'uHmSpan', 'uHmMinH', 'uHmMaxH',
       'uInstanced', 'uHasColor', 'uTime', 'uWindSpeed', 'uWindAmp',
       'uFadeInStart', 'uFadeInEnd', 'uFadeOutStart', 'uFadeOutEnd',
+      'blockerCount', 'blockerCenter[0]', 'blockerExtent[0]', 'blockerColor[0]',
+      'uMirrored', 'uPlanar', 'uReflection', 'uPixelSize',
       'uSurfaceMode', 'uWaterLevel', 'uFoliageWrap', 'uWetness', 'uSunDim',
       'uAlphaCutoff', 'uNormalScale', 'uSnowCap', 'uApplyFog', 'uUseDither',
       'uSunDir', 'uLightDir', 'uLightColor', 'uSkyZenith', 'uSkyHorizon',
@@ -694,6 +733,7 @@ export class WebGL2Renderer {
     gl.uniform1i(this.locations.panorama, 5);
     gl.uniform1i(this.locations.shadowMap1, 6);
     gl.uniform1i(this.locations.uHeightMap, 7);
+    gl.uniform1i(this.locations.uReflection, 8);
 
     this.observer = new ResizeObserver(() => this.resize());
     this.observer.observe(canvas);
@@ -831,10 +871,37 @@ export class WebGL2Renderer {
 
   releaseInstances(instances) {
     if (!instances || !this.gl) return;
+    const batches = this.visibleBatches.get(instances);
+    if (batches) {
+      this.visibleBatches.delete(instances);
+      for (const batch of Object.values(batches)) this.releaseInstances(batch.visible);
+    }
     const buf = this.instanceBuffers.get(instances);
     if (!buf) return;
     if (this.bufferList.delete(buf)) this.gl.deleteBuffer(buf);
     this.instanceBuffers.delete(instances);
+  }
+
+  visibleInstances(entity, vp, mirrored) {
+    const { mesh, instances, material } = entity;
+    let batches = this.visibleBatches.get(instances);
+    if (!batches) this.visibleBatches.set(instances, batches = {});
+    const key = mirrored ? 'mirror' : 'main';
+    let batch = batches[key];
+    if (batch?.mesh !== mesh) {
+      if (batch) this.releaseInstances(batch.visible);
+      batch = batches[key] = new InstanceVisibility(mesh, instances);
+    }
+    const wind = (material.windAmp ?? 0) * (this.atmosphere.windSpeed ?? 1);
+    if (batch.update(vp, wind) && batch.count) {
+      const buffer = this.instanceBuffers.get(batch.visible);
+      if (buffer) {
+        const gl = this.gl;
+        gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, batch.visible, 0, batch.count * 8);
+      }
+    }
+    return batch;
   }
 
   bindGeometry(mesh, locations, instances = null) {
@@ -975,60 +1042,10 @@ export class WebGL2Renderer {
     this.post?.invalidateHistory();
   }
 
-  render(scene, _alpha, metrics) {
-    this.pollGpuQueries();
-    const frameMetric = this.renderStats.gpuMs !== null ? Math.max(metrics.p95, this.renderStats.gpuMs) : metrics.p95;
-    const detail = this.detailController?.settings();
-    if (this.detailController) {
-      if (this.detailController.update(frameMetric)) this.resize();
-      if (this.shadows && detail.shadowSize && detail.shadowSize !== this.shadowSize) {
-        this.createShadowTargets(detail.shadowSize);
-      }
-    } else if (this.adaptiveResolution && this.quality.update(frameMetric)) {
-      this.resize();
-    }
-
+  drawOpaque(scene, { projection, view, viewProjection, invViewProj, eye, sun, time, lightVP0, lightVP1, detail, mirrored }) {
     const gl = this.gl;
-    let query = null;
-    if (this.timerExt && this.pendingQueries.length < 4) {
-      query = gl.createQuery();
-      if (query) gl.beginQuery(this.timerExt.TIME_ELAPSED_EXT, query);
-    }
-
-    const c = this.camera.pose ?? this.camera;
-    const sun = computeSunState(this.atmosphere.hour ?? 15.2, this.atmosphere.azimuth ?? 232);
-    const time = this.atmosphere.time ?? (this.elapsed += 1 / 60);
-
-    const fwdX = c.target[0] - c.position[0];
-    const fwdZ = c.target[2] - c.position[2];
-    const fwdLen = Math.hypot(fwdX, fwdZ) || 1;
-    const nearExtent = this.fogEnabled ? 38 : 11;
-    const farExtent = this.fogEnabled ? (detail?.shadowDistance ?? 140) : 26;
-    const focusNear = this.fogEnabled
-      ? [c.position[0] + (fwdX / fwdLen) * 18, c.position[1] * 0.15, c.position[2] + (fwdZ / fwdLen) * 18]
-      : [0, 0, 0];
-    const focusFar = this.fogEnabled
-      ? [c.position[0] + (fwdX / fwdLen) * 45, 0, c.position[2] + (fwdZ / fwdLen) * 45]
-      : [0, 0, 0];
-
-    const lightVP0 = buildSnappedLightVP(focusNear, sun.activeLightDir, nearExtent, this.shadowSize || 1024, this.fogEnabled ? 190 : 40);
-    const lightVP1 = buildSnappedLightVP(focusFar, sun.activeLightDir, farExtent, this.shadowSize || 1024, this.fogEnabled ? 260 : 60);
-
-    if (this.shadows && this.shadowCascades) {
-      this.renderShadowCascade(scene, this.shadowCascades[0], lightVP0);
-      this.renderShadowCascade(scene, this.shadowCascades[1], lightVP1);
-    }
-
-    this.post.allocate(this.canvas.width, this.canvas.height, this.temporalEnabled);
-    this.post.bindScene();
     gl.clearColor(sun.horizon[0], sun.horizon[1], sun.horizon[2], 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-
-    const projection = perspective(c.fov, this.canvas.width / this.canvas.height, 0.25, this.far);
-    this.post.jitter(projection);
-    const view = lookAt(c.position, c.target);
-    const viewProjection = multiplyMat4(projection, view);
-    const invViewProj = invertMat4(viewProjection);
 
     // Sky dome
     gl.depthMask(false);
@@ -1036,24 +1053,35 @@ export class WebGL2Renderer {
     gl.bindVertexArray(this.skyVao);
     gl.uniformMatrix4fv(this.skyLocations.uInvViewProj, false, invViewProj);
     gl.uniform1i(this.skyLocations.uVolume,this.atmosphere.volumetric ? 1 : 0);
-    gl.uniform3fv(this.skyLocations.uEye, c.position);
+    gl.uniform3fv(this.skyLocations.uEye, eye);
     this.uploadAtmosphereUniforms(this.skyLocations, sun, time);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.bindVertexArray(null);
     gl.depthMask(true);
 
-    const nextModels = this.post.history ? new WeakMap() : null;
+    const nextModels = !mirrored && this.post.history ? new WeakMap() : null;
     if (nextModels) {
       gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
       gl.clearBufferfv(gl.COLOR,1,new Float32Array(4));
     }
     // Main PBR / terrain / batched instanced foliage pass
     gl.useProgram(this.program);
+    const blockers = scene.lightBlockers;
+    gl.uniform1i(this.locations.blockerCount, blockers?.count ?? 0);
+    if (blockers?.count) {
+      gl.uniform4fv(this.locations['blockerCenter[0]'], blockers.centers);
+      gl.uniform4fv(this.locations['blockerExtent[0]'], blockers.extents);
+      gl.uniform3fv(this.locations['blockerColor[0]'], blockers.colors);
+    }
+    gl.uniform1i(this.locations.uMirrored, mirrored);
+    gl.uniform1i(this.locations.uPlanar, 0);
+    gl.activeTexture(gl.TEXTURE8);
+    gl.bindTexture(gl.TEXTURE_2D, null);
     gl.uniformMatrix4fv(this.locations.projection, false, projection);
     gl.uniformMatrix4fv(this.locations.view, false, view);
     gl.uniformMatrix4fv(this.locations.lightVP0, false, lightVP0);
     gl.uniformMatrix4fv(this.locations.lightVP1, false, lightVP1);
-    gl.uniform3fv(this.locations.eye, c.position);
+    gl.uniform3fv(this.locations.eye, eye);
     gl.uniform1i(this.locations.shadowsEnabled, this.shadows && this.shadowCascades ? 1 : 0);
     gl.uniform1f(this.locations.uWindSpeed, this.atmosphere.windSpeed ?? 1.0);
     gl.uniform1f(this.locations.uWaterLevel, this.atmosphere.waterLevel ?? 0.0);
@@ -1091,6 +1119,7 @@ export class WebGL2Renderer {
 
     for (const e of candidates) {
       if (!e.mesh || !e.material) continue;
+      if (mirrored && (e.reflect === false || e.material.water || e.material.alphaMode === 'BLEND')) continue;
       if (e.material.water) {
         waterEntities.push(e);
         continue;
@@ -1099,16 +1128,17 @@ export class WebGL2Renderer {
         blendEntities.push(e);
         continue;
       }
-      const mode = e.material.terrain ? 1 : e.material.grain ? 3 : 0;
+      const mode = e.material.terrain ? 1 : e.material.timber ? 4 : e.material.grain ? 3 : 0;
       if (e.instances) {
-        const count = e.instances.length / 8;
-        if (count < 1) continue;
         if (e.bounds && !intersectsBoxFrustum(e.bounds.min, e.bounds.max, viewProjection)) {
           culled++;
           continue;
         }
+        const batch = e.staticInstances ? this.visibleInstances(e, viewProjection, mirrored) : null;
+        const count = batch ? batch.count : e.instances.length / 8;
+        if (!count) { culled++; continue; }
         const isImpostor = !!e.material.impostor;
-        const m = this.bindGeometry(e.mesh, this.locations, e.instances);
+        const m = this.bindGeometry(e.mesh, this.locations, batch?.visible ?? e.instances);
         const old = nextModels && this.post.models.get(e);
         if (old && old.instances === e.instances && old.mesh === e.mesh) {
           gl.uniform3f(this.locations.previousWind,old.time,old.speed,1);
@@ -1183,6 +1213,94 @@ export class WebGL2Renderer {
       gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
       this.post.models = nextModels;
     }
+    return { drawCalls, triangles, instances, culled, waterEntities, blendEntities };
+  }
+
+  render(scene, _alpha, metrics) {
+    this.pollGpuQueries();
+    const frameMetric = this.renderStats.gpuMs !== null ? Math.max(metrics.p95, this.renderStats.gpuMs) : metrics.p95;
+    const detail = this.detailController?.settings();
+    if (this.detailController) {
+      if (this.detailController.update(frameMetric)) this.resize();
+      if (this.shadows && detail.shadowSize && detail.shadowSize !== this.shadowSize) {
+        this.createShadowTargets(detail.shadowSize);
+      }
+    } else if (this.adaptiveResolution && this.quality.update(frameMetric)) {
+      this.resize();
+    }
+
+    const gl = this.gl;
+    let query = null;
+    if (this.timerExt && this.pendingQueries.length < 4) {
+      query = gl.createQuery();
+      if (query) gl.beginQuery(this.timerExt.TIME_ELAPSED_EXT, query);
+    }
+
+    const c = this.camera.pose ?? this.camera;
+    const sun = computeSunState(this.atmosphere.hour ?? 15.2, this.atmosphere.azimuth ?? 232);
+    const time = this.atmosphere.time ?? (this.elapsed += 1 / 60);
+
+    const fwdX = c.target[0] - c.position[0];
+    const fwdZ = c.target[2] - c.position[2];
+    const fwdLen = Math.hypot(fwdX, fwdZ) || 1;
+    const nearExtent = this.fogEnabled ? 38 : 11;
+    const farExtent = this.fogEnabled ? (detail?.shadowDistance ?? 140) : 26;
+    const focusNear = this.fogEnabled
+      ? [c.position[0] + (fwdX / fwdLen) * 18, c.position[1] * 0.15, c.position[2] + (fwdZ / fwdLen) * 18]
+      : [0, 0, 0];
+    const focusFar = this.fogEnabled
+      ? [c.position[0] + (fwdX / fwdLen) * 45, 0, c.position[2] + (fwdZ / fwdLen) * 45]
+      : [0, 0, 0];
+
+    const lightVP0 = buildSnappedLightVP(focusNear, sun.activeLightDir, nearExtent, this.shadowSize || 1024, this.fogEnabled ? 190 : 40);
+    const lightVP1 = buildSnappedLightVP(focusFar, sun.activeLightDir, farExtent, this.shadowSize || 1024, this.fogEnabled ? 260 : 60);
+
+    if (this.shadows && this.shadowCascades) {
+      this.renderShadowCascade(scene, this.shadowCascades[0], lightVP0);
+      this.renderShadowCascade(scene, this.shadowCascades[1], lightVP1);
+    }
+
+    this.post.allocate(this.canvas.width, this.canvas.height, this.temporalEnabled);
+    const projection = perspective(c.fov, this.canvas.width / this.canvas.height, 0.25, this.far);
+    this.post.jitter(projection);
+    const view = lookAt(c.position, c.target);
+    const viewProjection = multiplyMat4(projection, view);
+    const invViewProj = invertMat4(viewProjection);
+
+    const common = { projection, sun, time, lightVP0, lightVP1, detail };
+    const target = this.post.targets.bloomB;
+    const level = this.atmosphere.waterLevel ?? 0;
+    const bounds = this.planarWater && scene.waterBounds;
+    const region = bounds && c.position[1] > level && bounds.min[1] === level &&
+      waterRegion(bounds, viewProjection, target.width, target.height);
+    let reflected = null;
+    if (region && this.post.bindReflection()) {
+      const mirror = reflectedView(view, c.position, level);
+      const vp = multiplyMat4(projection, mirror.view);
+      gl.enable(gl.SCISSOR_TEST);
+      gl.scissor(...region);
+      try {
+        reflected = this.drawOpaque(scene, { ...common, ...mirror,
+          viewProjection: croppedFrustum(vp, region, target.width, target.height),
+          invViewProj: invertMat4(vp), mirrored: true });
+      } finally {
+        gl.disable(gl.SCISSOR_TEST);
+      }
+    }
+    this.post.bindScene();
+    let { drawCalls, triangles, instances, culled, waterEntities, blendEntities } =
+      this.drawOpaque(scene, { ...common, view, viewProjection, invViewProj, eye: c.position, mirrored: false });
+    this.renderStats.reflectionTriangles = reflected?.triangles ?? 0;
+    this.renderStats.reflectionDraws = reflected?.drawCalls ?? 0;
+    this.renderStats.reflectionPixels = reflected ? region[2] * region[3] : 0;
+    if (reflected) {
+      drawCalls += reflected.drawCalls;
+      triangles += reflected.triangles;
+      instances += reflected.instances;
+      gl.activeTexture(gl.TEXTURE8);
+      gl.bindTexture(gl.TEXTURE_2D, target.tex);
+      gl.uniform2f(this.locations.uPixelSize, 1 / this.canvas.width, 1 / this.canvas.height);
+    }
     // Translucent glTF blend & reflective water passes
     if (waterEntities.length > 0 || blendEntities.length > 0) {
       gl.enable(gl.BLEND);
@@ -1206,6 +1324,7 @@ export class WebGL2Renderer {
         triangles += m.count / 3;
       }
       for (const e of waterEntities) {
+        gl.uniform1i(this.locations.uPlanar, reflected && e.material.planar ? 1 : 0);
         const model = this.model(e);
         const m = this.bindGeometry(e.mesh, this.locations, null);
         gl.uniform1i(this.locations.uInstanced, 0);
@@ -1310,6 +1429,7 @@ export class WebGL2Renderer {
     this.pendingQueries = [];
     this.buffers = new WeakMap();
     this.instanceBuffers = new WeakMap();
+    this.visibleBatches = new WeakMap();
     const gl = this.gl;
     if (gl) {
       for (const b of this.bufferList) gl.deleteBuffer(b);

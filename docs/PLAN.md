@@ -71,3 +71,7 @@ Next, measure startup, peak memory and sustained frame times on physical desktop
 ### Reality Lab and the first metric site
 
 [Cedar Court](../reality.html) establishes the synthetic 100 m × 100 m baseline. The [realism roadmap](REALITY.md) defines the reference capture protocol and evidence needed before scaling to 1 km². Physical-device tests and matched photography are outstanding.
+
+### Cedar Court v2
+
+[Pool rendering study and matched views](REALITY.md#pool-rendering-study) covers WebGL2 planar reflections, static instance filtering, procedural timber and approximate contact lighting. Next compare GPU times and sustained frame pacing on physical devices, then evaluate WebGPU parity and off-screen reflections for glazing.
