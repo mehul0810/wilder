@@ -29,11 +29,11 @@ Make browser game creation faster through reusable systems and editor tooling, w
 ## Milestones
 
 1. **Foundation:** runtime loop, capability probes, lifecycle contracts, instrumentation, and small playable scene.
-2. **Renderer decision:** benchmark a minimal scene on WebGPU and WebGL2 candidates; measure startup, frame time, memory, and device coverage before choosing dependency.
+2. **Renderer decision (in progress):** `benchmark.html` compares the same 1,000 moving sprites on Canvas 2D and WebGL2. WebGPU is a separate clear/triangle submission baseline and its timings are not comparable yet. Run on physical desktop and mobile browsers, then compare a matched scene in mature candidates such as Three.js, Babylon.js, and PlayCanvas before choosing a dependency. Capture startup, frame time percentiles, memory, browser, and graphics adapter details.
 3. **Reusable gameplay:** input, camera, entities, interaction, and replaceable physics adapter.
 4. **World scale:** chunk streaming, LOD, culling, asset pipeline, and stress tests.
 5. **Creation tools:** scene authoring and guided/AI-assisted workflows informed by user research.
 
 ## Validation and risks
 
-Use deterministic unit tests for the clock and lifecycle contracts, plus a browser smoke test for input/rendering and capability reporting. Record browser, device, and whether graphics are physical or software/virtual. This environment has not yet established GPU availability or run these checks. Risk: WebGPU availability varies; WebGL2 fallback and graceful capability reporting are required. Risk: “any game” and photorealistic open worlds can expand scope; each milestone needs a bounded reference scene and numeric budgets.
+Use deterministic unit tests for the clock and lifecycle contracts, plus a browser smoke test for input/rendering and capability reporting. Record browser, device, and whether graphics are physical or software/virtual. The benchmark currently lacks GPU timing queries, memory measurement, matched WebGPU sprite workload, mobile measurements, and mature-engine comparison. Risk: WebGPU availability varies; WebGL2 fallback and graceful capability reporting are required. Risk: “any game” and photorealistic open worlds can expand scope; each milestone needs a bounded reference scene and numeric budgets.
