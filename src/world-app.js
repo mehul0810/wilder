@@ -298,16 +298,16 @@ scene.addSystem({
     hudTimer += dt;
     if (hudTimer >= 0.25) {
       hudTimer = 0;
-      const m = engine.loop?.metrics() ?? { fps: 0, p95: 0 };
+      const m = engine.loop?.metrics() ?? { fps: 0, p95: 0, frameP95: 0 };
       const ws = streamer.stats();
       const rs = selected === 'webgpu' ? gpuRenderer.renderStats : glRenderer.renderStats;
-      const adapterLabel = rs.software ? 'software renderer' : 'hardware GPU';
+      const adapterLabel = rs.software ? "software renderer" : "GPU type unverified";
       const gpuLine = rs.gpuMs !== null && rs.gpuMs !== undefined ? ` · GPU ${rs.gpuMs.toFixed(2)} ms` : '';
       hudBadge.textContent = `${m.fps} FPS · ${d.mode.toUpperCase()} · ${rs.drawCalls} calls · ${weather.presetName} · ${biome}`;
       hudStats.textContent = [
         `Renderer: ${selected} (${rs.hdr ? 'HDR RGBA16F' : 'RGBA8'} · ${adapterLabel})`,
         `Adapter: ${String(rs.gpu).slice(0, 62)}`,
-        `Frame: ${m.fps} FPS · p95 ${m.p95.toFixed(2)} ms${gpuLine} · ${canvas.width}×${canvas.height}`,
+        `Frame: ${m.fps} FPS · interval p95 ${m.frameP95.toFixed(2)} ms · CPU render p95 ${m.p95.toFixed(2)} ms${gpuLine} · ${canvas.width}×${canvas.height}`,
         `Adaptive: detail ${Math.round(d.detailFactor * 100)}% · res ${Math.round(d.resolutionScale * 100)}% (${d.lastAction}, #${d.adjustments})`,
         `World: ${ws.chunksLoaded} ch · LOD [${ws.lodCounts.join('/')}] · ${ws.workerActive ? `worker(${ws.pendingJobs})` : 'sync'} · ev ${ws.evicted}`,
         `Budgets: view ${d.viewRadius} ch · LOD ×${d.lodScale} · props ${Math.round(d.propDensity * 100)}% @ ${d.propDistance}m`,
@@ -315,7 +315,7 @@ scene.addSystem({
         `Draw: ${rs.drawCalls} calls · ${rs.triangles.toLocaleString()} tris · ${rs.instances.toLocaleString()} inst · ${rs.culled} culled`,
         `Weather: ${weather.presetName} (wet ${Math.round(wState.wetness * 100)}%) · Memory: ${ws.estimatedMB} MB`,
         `Camera: (${px.toFixed(1)}, ${camera.position[1].toFixed(1)}, ${pz.toFixed(1)}) · ${biome}`,
-        `Note: JS callback timing unless GPU timer ext active.`,
+        `FPS tracks browser callbacks. GPU time appears when available.`,
       ].join('\n');
     }
   },

@@ -96,3 +96,7 @@ Camera and directional shadow passes test mesh bounds independently before bindi
 - **`world.html` & `src/world-app.js`**: Full-viewport open-world viewer with cinematic/fly/walk camera modes (`src/world-controller.js`), weather/time/post controls, in-world `.glb`/`.gltf` placement, JSON save/load, shareable vista links, and live telemetry.
 
 
+
+### Runtime timing
+
+The world HUD reports browser animation callback cadence over the latest 120 intervals. FPS uses elapsed time, including stalls, even when simulation catch-up is capped. It does not measure presented frames. FixedStepLoop exposes interval p95 as `frameP95` and CPU render callback p95 as `p95`, both in milliseconds. Adaptive quality keeps using render cost so display refresh limits alone do not lower quality. WebGL2 also uses the latest available GPU duration. A disjoint timer event clears that duration and all outstanding samples.

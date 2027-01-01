@@ -910,17 +910,22 @@ export class WebGL2Renderer {
 
   pollGpuQueries() {
     const gl = this.gl;
-    if (!this.timerExt || this.pendingQueries.length === 0) return;
+    if (!this.timerExt) return;
     const disjoint = gl.getParameter(this.timerExt.GPU_DISJOINT_EXT);
+    if (disjoint) {
+      // A clock reset invalidates even queries whose results aren't available yet.
+      for (const q of this.pendingQueries) gl.deleteQuery(q);
+      this.pendingQueries.length = 0;
+      this.renderStats.gpuMs = null;
+      return;
+    }
     while (this.pendingQueries.length > 0) {
       const q = this.pendingQueries[0];
       const available = gl.getQueryParameter(q, gl.QUERY_RESULT_AVAILABLE);
       if (!available) break;
       this.pendingQueries.shift();
-      if (!disjoint) {
-        const ns = gl.getQueryParameter(q, gl.QUERY_RESULT);
-        this.renderStats.gpuMs = ns / 1e6;
-      }
+      const ns = gl.getQueryParameter(q, gl.QUERY_RESULT);
+      this.renderStats.gpuMs = ns / 1e6;
       gl.deleteQuery(q);
     }
   }
@@ -982,7 +987,7 @@ export class WebGL2Renderer {
     let query = null;
     if (this.timerExt && this.pendingQueries.length < 4) {
       query = gl.createQuery();
-      gl.beginQuery(this.timerExt.TIME_ELAPSED_EXT, query);
+      if (query) gl.beginQuery(this.timerExt.TIME_ELAPSED_EXT, query);
     }
 
     const c = this.camera.pose ?? this.camera;

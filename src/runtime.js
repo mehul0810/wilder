@@ -1,21 +1,77 @@
+const WINDOW = 120;
+
+function record(samples, ms) {
+  samples.push(ms);
+  if (samples.length > WINDOW) samples.shift();
+}
+
+function p95(samples) {
+  if (!samples.length) return 0;
+  const sorted = [...samples].sort((a, b) => a - b);
+  return sorted[Math.ceil(sorted.length * 0.95) - 1];
+}
+
 export class FixedStepLoop {
   constructor({ step = 1 / 60, maxSteps = 5, update, render, now = () => performance.now() }) {
     Object.assign(this, { step, maxSteps, update, render, now });
-    this.previous = 0; this.accumulator = 0; this.frameTimes = []; this.running = false;
+    this.intervals = [];
+    this.frameTimes = [];
+    this.running = false;
+    this.previous = null;
+    this.accumulator = 0;
   }
+
   frame = (time) => {
     if (!this.running) return;
-    if (this.previous) this.accumulator += Math.min((time - this.previous) / 1000, this.step * this.maxSteps);
+    this.request = null;
+    if (this.previous !== null) {
+      const elapsed = time - this.previous;
+      if (elapsed > 0) {
+        // Only simulation catch-up is capped. Keep real stalls visible in telemetry.
+        record(this.intervals, elapsed);
+        this.accumulator += Math.min(elapsed / 1000, this.step * this.maxSteps);
+      }
+    }
     this.previous = time;
-    let count = 0;
-    while (this.accumulator >= this.step && count++ < this.maxSteps) { this.update(this.step); this.accumulator -= this.step; }
-    const start = this.now(); this.render(this.accumulator / this.step); this.frameTimes.push(this.now() - start);
-    if (this.frameTimes.length > 120) this.frameTimes.shift();
-    requestAnimationFrame(this.frame);
+    this.snapshot = null;
+    for (let i = 0; this.accumulator >= this.step && i < this.maxSteps; i++) {
+      this.update(this.step);
+      this.accumulator -= this.step;
+      if (!this.running) return;
+    }
+    const start = this.now();
+    this.render(this.accumulator / this.step);
+    record(this.frameTimes, this.now() - start);
+    this.snapshot = null;
+    if (this.running) this.request = requestAnimationFrame(this.frame);
   };
-  start() { if (!this.running) { this.running = true; this.previous = 0; requestAnimationFrame(this.frame); } }
-  stop() { this.running = false; }
-  metrics() { const a = [...this.frameTimes].sort((x,y) => x-y); return { fps: a.length ? Math.round(1000 / (a.reduce((s,x)=>s+x,0) / a.length)) : 0, p95: a.length ? a[Math.floor((a.length-1)*.95)] : 0 }; }
+
+  start() {
+    if (this.running) return;
+    this.running = true;
+    this.previous = null;
+    this.intervals.length = this.frameTimes.length = 0;
+    this.snapshot = null;
+    this.request = requestAnimationFrame(this.frame);
+  }
+
+  stop() {
+    this.running = false;
+    if (this.request != null) globalThis.cancelAnimationFrame?.(this.request);
+    this.request = null;
+  }
+
+  metrics() {
+    if (!this.snapshot) {
+      const total = this.intervals.reduce((sum, ms) => sum + ms, 0);
+      this.snapshot = Object.freeze({
+        fps: total ? Math.round(1000 * this.intervals.length / total) : 0,
+        frameP95: p95(this.intervals),
+        p95: p95(this.frameTimes), // CPU render cost used by adaptive quality
+      });
+    }
+    return this.snapshot;
+  }
 }
 
 export function detectGraphics() {
