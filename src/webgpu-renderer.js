@@ -40,6 +40,7 @@ struct ModelUniforms {
 @group(2) @binding(2) var mrMap: texture_2d<f32>;
 @group(2) @binding(3) var normalMap: texture_2d<f32>;
 @group(2) @binding(4) var emissiveMap: texture_2d<f32>;
+@group(2) @binding(5) var occlusionMap: texture_2d<f32>;
 struct VSOut {
   @location(3) uv: vec2f,
   @builtin(position) pos : vec4<f32>,
@@ -75,7 +76,14 @@ fn vs(@location(0) position : vec3<f32>, @location(1) normal : vec3<f32>, @locat
 fn fs(in : VSOut) -> @location(0) vec4<f32> {
   var N = normalize(in.worldNorm);
   let base = textureSample(colorMap,materialSampler,in.uv)*obj.baseColor;
-  let mr = textureSample(mrMap,materialSampler,in.uv).gb*obj.pbr.xy;
+  let orm = textureSample(mrMap,materialSampler,in.uv).rgb;
+  let mr = orm.gb*obj.pbr.xy;
+  var ao=1.;
+  if(obj.surface.w>0.){
+    ao=mix(1.,textureSample(occlusionMap,materialSampler,in.uv).r,obj.surface.w);
+  }else if(obj.surface.w<0.){
+    ao=mix(1.,orm.r,-obj.surface.w);
+  }
   let emission = textureSample(emissiveMap,materialSampler,in.uv).rgb*obj.emission.rgb;
   if (obj.pbr.z > 0.) {
     let dx=dpdx(in.worldPos);
@@ -110,7 +118,7 @@ fn fs(in : VSOut) -> @location(0) vec4<f32> {
   let reflected=reflect(-V,N);
   let env=mix(frame.skyHorizon.rgb,frame.skyZenith.rgb,max(reflected.y,0.));
   let lit=sunlight(in.worldPos,ndl);
-  var col=diffuse*amb+f0*mix(env,amb,mr.x)+lit*(diffuse/3.14159+D*G*F)*frame.lightColor.rgb*ndl+emission;
+  var col=diffuse*amb*ao+f0*mix(env,amb,mr.x)*(.72+.28*ao)+lit*(diffuse/3.14159+D*G*F)*frame.lightColor.rgb*ndl+emission;
   if (obj.surface.z > .5) {
     let grass = mix(vec3f(.09,.18,.04),vec3f(.3,.26,.22),smoothstep(.1,.55,1.-N.y));
     col *= mix(grass,vec3f(.89,.93,.98),smoothstep(56.,85.,in.worldPos.y)*smoothstep(.5,.95,N.y));
@@ -180,7 +188,8 @@ export class WebGPURenderer {
     this.canvas = canvas;
     const timestamps = adapter.features.has('timestamp-query');
     this.device = await adapter.requestDevice({
-      requiredFeatures: timestamps ? ['timestamp-query'] : [],
+      requiredFeatures: ['timestamp-query', 'texture-compression-bc', 'texture-compression-etc2']
+        .filter(feature => adapter.features.has(feature)),
     });
     if (timestamps) this.timer = new GpuTimer(this.device);
     this.compute = await this.device.createComputePipelineAsync({
@@ -524,6 +533,10 @@ export class WebGPURenderer {
         obj.data[22] = e.material.terrain ? 1 : 0;
         obj.data[21] = e.material.windAmp ?? 0;
         const mat = e.material;
+        const ao = mat.textures?.occlusion;
+        const mr = mat.textures?.metallicRoughness;
+        const packed = ao && mr && ao.uri === mr.uri && ao.encoding === mr.encoding;
+        obj.data[23] = ao ? (packed ? -1 : 1) * (mat.occlusionStrength ?? 1) : 0;
         obj.data[24] = mat.roughnessFactor ?? 0.85;
         obj.data[25] = mat.metallicFactor ?? 0;
         obj.data[26] = mat.textures?.normal ? (mat.normalScale ?? 1) : 0;

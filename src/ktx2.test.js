@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readLevels, streamETC2 } from './ktx2.js';
+import { readLevels, streamETC2, streamKTX2, uploadGpuKTX2 } from './ktx2.js';
 
 function fixture() {
   const bytes = new Uint8Array(144);
@@ -51,4 +51,96 @@ test('rejects overlapping levels, oversized textures and supercompression', () =
   assert.throws(() => readLevels(b, b.length, 4096), /range/);
   b[44] = 1;
   assert.throws(() => readLevels(b, b.length, 4096), /native/);
+});
+
+function bc7() {
+  const bytes = new Uint8Array(160);
+  bytes.set(fixture().subarray(0, 128));
+  const v = new DataView(bytes.buffer);
+  v.setUint32(12, 145, true);
+  [144, 16, 16, 128, 16, 16].forEach((x, i) =>
+    v.setBigUint64(80 + 8 * i, BigInt(x), true),
+  );
+  return bytes;
+}
+
+test('WebGPU preserves block-sized tails and handles unsupported or truncated uploads', async (t) => {
+  const old = globalThis.GPUTextureUsage;
+  globalThis.GPUTextureUsage = { TEXTURE_BINDING: 4, COPY_DST: 2 };
+  t.after(() => {
+    if (old) globalThis.GPUTextureUsage = old;
+    else delete globalThis.GPUTextureUsage;
+  });
+  const writes = [];
+  let destroyed = 0;
+  const device = {
+    limits: { maxTextureDimension2D: 1024 },
+    features: new Set(['texture-compression-bc', 'texture-compression-etc2']),
+    createTexture: (desc) => ({
+      ...desc,
+      destroy() {
+        destroyed++;
+      },
+    }),
+    queue: {
+      writeTexture({ mipLevel }, data, { bytesPerRow }, size) {
+        writes.push([mipLevel, data.length, bytesPerRow, size]);
+      },
+    },
+  };
+  const texture = await uploadGpuKTX2(device, new Blob([bc7()]), {
+    encoding: 'srgb',
+  });
+  assert.equal(texture.format, 'bc7-rgba-unorm-srgb');
+  assert.deepEqual(writes, [
+    [1, 16, 16, [4, 4]],
+    [0, 16, 16, [4, 4]],
+  ]);
+  const rgb = await uploadGpuKTX2(device, new Blob([fixture()]), {});
+  assert.equal(rgb.format, 'etc2-rgb8unorm');
+  assert.deepEqual(writes.at(-1), [0, 8, 8, [4, 4]]);
+  const blob = new Blob([fixture()]);
+  await assert.rejects(
+    uploadGpuKTX2(
+      device,
+      {
+        size: blob.size,
+        slice: (start, end) => blob.slice(start, start ? end - 1 : end),
+      },
+      {},
+    ),
+    /Truncated/,
+  );
+  assert.equal(destroyed, 1);
+  device.features.clear();
+  await assert.rejects(
+    uploadGpuKTX2(device, blob, {}),
+    /texture-compression-etc2/,
+  );
+});
+
+test('WebGL2 selects BPTC for BC7 and rejects unavailable formats', async () => {
+  const gl = { getParameter: () => 1024, getExtension: () => null };
+  const blob = new Blob([bc7()]);
+  await assert.rejects(streamKTX2(gl, blob, {}), /BC7 unavailable/);
+  const formats = [];
+  Object.assign(gl, {
+    getExtension: (name) =>
+      name === 'EXT_texture_compression_bptc'
+        ? { COMPRESSED_RGBA_BPTC_UNORM_EXT: 77 }
+        : null,
+    createTexture: () => ({}),
+    bindTexture() {},
+    texStorage2D() {},
+    texParameteri() {},
+    getError() {
+      return 0;
+    },
+    NO_ERROR: 0,
+    compressedTexSubImage2D(t, i, x, y, w, h, format) {
+      formats.push(format);
+    },
+  });
+  await streamKTX2(gl, blob, { encoding: 'linear' });
+  assert.deepEqual(formats, [77, 77]);
 });

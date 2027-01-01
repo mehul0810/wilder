@@ -17,9 +17,10 @@ function readRun(path) {
   } = report;
   const { gpu, software, shadowSize, hdr } = renderer;
   if (
-    !['cedar-v1', 'cedar-v2', 'cedar-v3'].includes(scene) ||
+    !['cedar-v1', 'cedar-v2', 'cedar-v3', 'cedar-v4'].includes(scene) ||
     (scene !== 'cedar-v1' && typeof report.planarWater !== 'boolean') ||
-    (scene === 'cedar-v3' &&
+    (scene === 'cedar-v4' && typeof report.asphaltMaps !== 'boolean') ||
+    (['cedar-v3', 'cedar-v4'].includes(scene) &&
       (typeof renderer.softShadows !== 'boolean' ||
         ![0, 16].includes(renderer.bounceSamples))) ||
     !view ||
@@ -39,6 +40,7 @@ function readRun(path) {
   }
   return {
     context: {
+      asphaltMaps: report.asphaltMaps,
       planarWater: report.planarWater,
       softShadows: renderer.softShadows,
       bounceSamples: renderer.bounceSamples,

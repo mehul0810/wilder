@@ -45,8 +45,13 @@ function pavilion({ box }) {
   for (const x of [3, 13]) box(stone, white, x, 0.14, 5, 0.35, 0.28, 8.35);
   for (const z of [1, 9]) box(stone, white, 8, 0.14, z, 10, 0.28, 0.35);
 }
+export const roadFallback = {
+  ...stone,
+  baseColorFactor: [0.047, 0.048, 0.05, 1],
+  tileMetres: 3,
+};
 function street({ box }) {
-  box(stone, [0.047, 0.048, 0.05], -10, 0.02, 0, 8, 0.04, 100);
+  box(roadFallback, [1, 1, 1], -10, 0.02, 0, 8, 0.04, 100);
   for (let z = -48; z < 50; z += 6)
     box(stone, white, -10, 0.043, z, 0.12, 0.006, 3);
   for (const side of [-1, 1]) {

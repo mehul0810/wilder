@@ -8,7 +8,7 @@ Make browser game creation faster through reusable systems and editor tooling, w
 
 - **Runtime:** fixed-step simulation with bounded catch-up, scene systems, explicit lifecycle, resource ownership, and diagnostics.
 - **Rendering:** renderer contract with usable-backend initialization and fallback. Canvas 2D is integrated. WebGPU/WebGL2 remain candidate adapters pending real-hardware comparison.
-- **Assets:** glTF for scene interchange; KTX2/Basis for compressed textures when asset tooling is introduced. No bundled third-party assets yet.
+- **Assets:** glTF for scene interchange with native ETC2 and BC7 KTX2 uploads. Cedar Court includes [CC0 asphalt textures](../assets/asphalt/README.md). Basis Universal transcoding remains open.
 - **Physics:** replaceable interface; evaluate WASM physics only after gameplay needs and browser costs are measured.
 - **World:** validate chunk streaming, LOD transitions, visibility and memory budgets in representative scenes.
 - **Tooling:** editor and AI-assisted workflows follow once runtime contracts are stable.
@@ -79,3 +79,7 @@ Next, measure startup, peak memory and sustained frame times on physical desktop
 ### Cedar Court v3
 
 [Lighting and shadow study](REALITY.md#sun-bounce-and-soft-shadows) adds near-cascade soft shadows on both backends, WebGL2 single-bounce lighting and per-cascade foliage filtering. Next measure device cost at fixed quality, compare against a matched reference, and evaluate compressed, licensed PBR surface sets.
+
+### Cedar Court v4
+
+The [road study](REALITY.md#road-material-study) exercises packed material maps and mip filtering. Both renderers support native BC7 and ETC2 on compatible devices. Next investigate off-screen reflections for the glazing, then compare temporal stability during a moving close-up.

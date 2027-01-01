@@ -1,10 +1,61 @@
-const factor=(value,name)=>{if(!Number.isFinite(value)||value<0||value>1)throw new RangeError(`${name} must be between 0 and 1`);return value};
-const vec=(value,length,name)=>{if(!Array.isArray(value)||value.length!==length||value.some(v=>!Number.isFinite(v)||v<0))throw new TypeError(`${name} must be an array of ${length} non-negative numbers`);return Object.freeze([...value])};
+const factor = (value, name) => {
+  if (!Number.isFinite(value) || value < 0 || value > 1)
+    throw new RangeError(`${name} must be between 0 and 1`);
+  return value;
+};
+const vec = (value, length, name) => {
+  if (
+    !Array.isArray(value) ||
+    value.length !== length ||
+    value.some((v) => !Number.isFinite(v) || v < 0)
+  )
+    throw new TypeError(
+      `${name} must be an array of ${length} non-negative numbers`,
+    );
+  return Object.freeze([...value]);
+};
 
 /** glTF metallic-roughness material data. GPU objects and decoded bitmaps stay backend-owned. */
-export function createPbrMaterial({name='Material',baseColorFactor=[1,1,1,1],metallicFactor=1,roughnessFactor=1,emissiveFactor=[0,0,0],textures={},alphaMode='OPAQUE',alphaCutoff=0.5,normalScale=1.0}={}){
-  if(!['OPAQUE','MASK','BLEND'].includes(alphaMode))throw new Error(`Unsupported alpha mode: ${alphaMode}`);
-  const bindings={};
-  for(const [slot,binding] of Object.entries(textures)){if(!binding||typeof binding.uri!=='string'||!binding.uri)throw new TypeError(`Texture ${slot} needs a URI`);bindings[slot]=Object.freeze({uri:binding.uri,fallbackUri:binding.fallbackUri??null,encoding:binding.encoding??(slot==='baseColor'||slot==='emissive'?'srgb':'linear'),wrapS:binding.wrapS??null,wrapT:binding.wrapT??null})}
-  return Object.freeze({name,workflow:'metallic-roughness',baseColorFactor:vec(baseColorFactor,4,'baseColorFactor'),metallicFactor:factor(metallicFactor,'metallicFactor'),roughnessFactor:factor(roughnessFactor,'roughnessFactor'),emissiveFactor:vec(emissiveFactor,3,'emissiveFactor'),alphaMode,alphaCutoff:factor(alphaCutoff,'alphaCutoff'),normalScale:Number.isFinite(normalScale)&&normalScale>=0?normalScale:1.0,textures:Object.freeze(bindings)});
+export function createPbrMaterial({
+  name = 'Material',
+  baseColorFactor = [1, 1, 1, 1],
+  metallicFactor = 1,
+  roughnessFactor = 1,
+  emissiveFactor = [0, 0, 0],
+  textures = {},
+  alphaMode = 'OPAQUE',
+  alphaCutoff = 0.5,
+  occlusionStrength = 1,
+  normalScale = 1.0,
+} = {}) {
+  if (!['OPAQUE', 'MASK', 'BLEND'].includes(alphaMode))
+    throw new Error(`Unsupported alpha mode: ${alphaMode}`);
+  const bindings = {};
+  for (const [slot, binding] of Object.entries(textures)) {
+    if (!binding || typeof binding.uri !== 'string' || !binding.uri)
+      throw new TypeError(`Texture ${slot} needs a URI`);
+    bindings[slot] = Object.freeze({
+      uri: binding.uri,
+      fallbackUri: binding.fallbackUri ?? null,
+      encoding:
+        binding.encoding ??
+        (slot === 'baseColor' || slot === 'emissive' ? 'srgb' : 'linear'),
+      wrapS: binding.wrapS ?? null,
+      wrapT: binding.wrapT ?? null,
+    });
+  }
+  return Object.freeze({
+    name,
+    workflow: 'metallic-roughness',
+    baseColorFactor: vec(baseColorFactor, 4, 'baseColorFactor'),
+    metallicFactor: factor(metallicFactor, 'metallicFactor'),
+    roughnessFactor: factor(roughnessFactor, 'roughnessFactor'),
+    emissiveFactor: vec(emissiveFactor, 3, 'emissiveFactor'),
+    alphaMode,
+    alphaCutoff: factor(alphaCutoff, 'alphaCutoff'),
+    occlusionStrength: factor(occlusionStrength, 'occlusionStrength'),
+    normalScale:
+      Number.isFinite(normalScale) && normalScale >= 0 ? normalScale : 1.0,
+    textures: Object.freeze(bindings),
+  });
 }

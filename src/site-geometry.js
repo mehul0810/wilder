@@ -10,11 +10,19 @@ export function siteGeometry(scene) {
         colors: [],
         indices: [],
       });
-    const { positions, normals, colors, indices } = groups.get(finish);
+    const group = groups.get(finish);
+    const { positions, normals, colors, indices } = group;
+    if (finish.tileMetres) group.uvs ??= [];
     function face(points, normal) {
       const start = positions.length / 3;
       for (const p of points) {
         positions.push(...p);
+        if (group.uvs) {
+          const [x, y, z] = p,
+            tile = finish.tileMetres;
+          if (normal[1]) group.uvs.push(x / tile, z / tile);
+          else group.uvs.push((normal[0] ? z : x) / tile, -y / tile);
+        }
         normals.push(...normal);
         colors.push(...color);
       }

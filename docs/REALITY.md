@@ -1,6 +1,6 @@
 # Wilder Reality Lab
 
-## Cedar Court v3
+## Cedar Court v4
 
 Serve the repository over HTTP and open [reality.html](../reality.html). One scene unit is one metre. The site spans −50 to +50 on X and Z, with Y up. It is an original synthetic scene for testing scale, materials, motion and browser performance. It has no surveyed counterpart.
 
@@ -71,3 +71,15 @@ Open [Reality Lab](../reality.html), select **Street**, **Afternoon** and **Rese
 ### Software verification
 
 Linux Chromium with ANGLE Vulkan SwiftShader rendered Cedar Court at 583 × 328 with 1024² shadow cascades. The Street view submitted 95,708 shadow triangles and skipped 9,660. The Pool view submitted 95,996 and skipped 9,372. The Street PNG matched byte for byte before and after enabling cascade culling. Switching bounce and soft shadows independently changed the rendered pixels. Chromium WebGPU also validated the soft-shadow pipeline and an instanced draw on SwiftShader. Physical GPU frame times and image agreement with a calibrated reference remain unmeasured.
+
+## Road material study
+
+Select **Road detail** and **Afternoon** in [Cedar Court](../reality.html). Reset time and toggle **Asphalt maps** to compare the same view. Benchmark reports include the active material setting. A failed fetch, decode or upload leaves the procedural road available and disables the switch.
+
+| Procedural | Asphalt 02 |
+| --- | --- |
+| ![Procedural road at 29 mm](images/road-procedural.png) | ![Road with aggregate and surface cracks at 29 mm](images/road-maps.png) |
+
+The [CC0 material](../assets/asphalt/README.md) repeats every three metres. The three 512² WebP files total 212,630 bytes on disk. Once decoded, RGBA8 storage with complete mip chains takes about 4 MiB before driver overhead. The toggle keeps the maps resident for quick comparisons. The road is a separate draw in both modes. The bounce pass uses an average road color. Repeating crack patterns and the simplified car remain visible.
+
+Linux Chromium with ANGLE Vulkan SwiftShader at 583 × 328 submitted 23,979 camera triangles and 96,272 shadow triangles in each view. Blocking one map request confirmed the fallback. A separate WebGPU smoke test generated mipmaps for the WebP material and uploaded native BC7 and ETC2 KTX2 test payloads with three mip levels. These checks establish rendering and API behavior only. Measure frame time and memory on physical devices before choosing production texture budgets.

@@ -121,7 +121,7 @@ Scene.visible queries a bounding volume hierarchy shared by WebGPU and WebGL2. S
 
 ### Compressed texture uploads
 
-WebGL2 accepts native ETC2 RGB and RGBA KTX2 blobs through streamETC2. The material loader recognizes .ktx2 URLs and image/ktx2 blobs as a Wilder extension. Supply an onLevel callback to inspect successive mip levels, smallest first. For external .ktx2 URLs the loader requests a header and then individual mip ranges, smallest first. Range servers must expose Content-Range and allow If-Range if a strong ETag is exposed. HTTP 200 falls back to a cached full response. Embedded files stay local. Model preparation waits for all levels. Basis Universal transcoding remains unsupported. Supply PNG or JPEG for devices without WEBGL_compressed_texture_etc.
+WebGL2 and WebGPU accept native ETC2 RGB, ETC2 RGBA and BC7 KTX2 blobs. WebGL2 uses `streamKTX2` with `WEBGL_compressed_texture_etc` or `EXT_texture_compression_bptc`. WebGPU requests supported `texture-compression-etc2` and `texture-compression-bc` features at device creation. Its uploader requires base dimensions divisible by four and rounds smaller mip copies to whole blocks. The material loader recognizes .ktx2 URLs and image/ktx2 blobs as a Wilder extension. On WebGL2, supply an onLevel callback to inspect successive mip levels, smallest first. For external .ktx2 URLs the loader requests a header and then individual mip ranges, smallest first. Range servers must expose Content-Range and allow If-Range if a strong ETag is exposed. HTTP 200 falls back to a cached full response. Embedded files stay local. Model preparation waits for all levels. Basis Universal transcoding remains unsupported. Supply PNG or JPEG for devices without the required compression feature.
 
 ### Atmospheric effects
 
@@ -129,7 +129,7 @@ The material demo’s optional Volumetric clouds switch uses twelve samples thro
 
 ### WebGPU materials
 
-World placement uses the selected renderer. The WebGPU path supports opaque and masked glTF materials, base color, normal, metallic-roughness and emissive maps, GGX direct light and approximate ambient light. PNG and JPEG imports use repeat wrapping and linear sampling at the original mip level. Custom samplers, blended materials and KTX2 require other handling. WebGL2 remains the more complete backend.
+World placement uses the selected renderer. The WebGPU path supports opaque and masked glTF materials, base color, normal, metallic-roughness, occlusion and emissive maps, GGX direct light and approximate ambient light. PNG and JPEG imports use repeat wrapping, mipmaps generated in linear light, trilinear sampling and up to 4× anisotropy. Custom samplers and blended materials still require other handling. Both backends apply glTF occlusion strength to indirect lighting. When occlusion and metallic-roughness share a map, the shader reads red, green and blue with one lookup. WebGL2 remains the more complete backend.
 
 ### Fixed-resolution terrain runs
 

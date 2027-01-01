@@ -1,4 +1,4 @@
-// Native ETC2 payloads only. Basis Universal needs a separate transcoder.
+// Native ETC2 and BC7 payloads only. Basis Universal needs a separate transcoder.
 const magic = [0xab, 0x4b, 0x54, 0x58, 0x20, 0x32, 0x30, 0xbb, 13, 10, 26, 10];
 
 export function readLevels(bytes, size, limit) {
@@ -11,14 +11,14 @@ export function readLevels(bytes, size, limit) {
     height = word(24),
     count = word(40);
   if (
-    ![147, 148, 151, 152].includes(format) ||
+    ![145, 146, 147, 148, 151, 152].includes(format) ||
     word(16) !== 1 ||
     word(28) ||
     word(32) ||
     word(36) !== 1 ||
     word(44)
   )
-    throw new Error('Expected native ETC2 RGB or RGBA KTX2');
+    throw new Error('Expected native ETC2 or BC7 KTX2');
   if (
     !width ||
     !height ||
@@ -28,7 +28,8 @@ export function readLevels(bytes, size, limit) {
     bytes.length < 80 + 24 * count
   )
     throw new Error('Invalid KTX2 dimensions or level count');
-  const block = format >= 151 ? 16 : 8;
+  const bc7 = format === 145 || format === 146;
+  const block = bc7 || format >= 151 ? 16 : 8;
   const levels = [];
   let end = size;
   for (let i = 0; i < count; i++) {
@@ -48,28 +49,46 @@ export function readLevels(bytes, size, limit) {
     levels.unshift({ i, w, h, offset, length: expected });
     end = offset;
   }
-  return { levels, alpha: block === 16 };
+  return { levels, alpha: block === 16, bc7, block };
 }
 
-export async function streamETC2(gl, blob, ref, onLevel) {
-  const ext = gl.getExtension('WEBGL_compressed_texture_etc');
-  if (!ext) throw new Error('ETC2 unavailable on this device');
+async function describe(blob, limit) {
   const header = new Uint8Array(
     await blob.slice(0, 80 + 24 * 32).arrayBuffer(),
   );
-  const { levels, alpha } = readLevels(
-    header,
-    blob.size,
+  return readLevels(header, blob.size, limit);
+}
+
+async function payload(blob, { offset, length }) {
+  const data = new Uint8Array(
+    await blob.slice(offset, offset + length).arrayBuffer(),
+  );
+  if (data.byteLength !== length) throw new Error('Truncated KTX2 mip');
+  return data;
+}
+
+export async function streamKTX2(gl, blob, ref, onLevel) {
+  const { levels, alpha, bc7 } = await describe(
+    blob,
     gl.getParameter(gl.MAX_TEXTURE_SIZE),
   );
+  const ext = gl.getExtension(
+    bc7 ? 'EXT_texture_compression_bptc' : 'WEBGL_compressed_texture_etc',
+  );
+  if (!ext)
+    throw new Error((bc7 ? 'BC7' : 'ETC2') + ' unavailable on this device');
   const srgb = ref.encoding === 'srgb';
-  const format = alpha
+  const format = bc7
     ? srgb
-      ? ext.COMPRESSED_SRGB8_ALPHA8_ETC2_EAC
-      : ext.COMPRESSED_RGBA8_ETC2_EAC
-    : srgb
-      ? ext.COMPRESSED_SRGB8_ETC2
-      : ext.COMPRESSED_RGB8_ETC2;
+      ? ext.COMPRESSED_SRGB_ALPHA_BPTC_UNORM_EXT
+      : ext.COMPRESSED_RGBA_BPTC_UNORM_EXT
+    : alpha
+      ? srgb
+        ? ext.COMPRESSED_SRGB8_ALPHA8_ETC2_EAC
+        : ext.COMPRESSED_RGBA8_ETC2_EAC
+      : srgb
+        ? ext.COMPRESSED_SRGB8_ETC2
+        : ext.COMPRESSED_RGB8_ETC2;
   const texture = gl.createTexture(),
     target = gl.TEXTURE_2D;
   if (!texture) throw new Error('Texture allocation failed');
@@ -86,18 +105,62 @@ export async function streamETC2(gl, blob, ref, onLevel) {
     if (ref.wrapS) gl.texParameteri(target, gl.TEXTURE_WRAP_S, ref.wrapS);
     if (ref.wrapT) gl.texParameteri(target, gl.TEXTURE_WRAP_T, ref.wrapT);
     for (const { i, w, h, offset, length } of levels) {
-      const data = new Uint8Array(
-        await blob.slice(offset, offset + length).arrayBuffer(),
-      );
+      const data = await payload(blob, { offset, length });
       gl.bindTexture(target, texture);
       gl.compressedTexSubImage2D(target, i, 0, 0, w, h, format, data);
       gl.texParameteri(target, gl.TEXTURE_BASE_LEVEL, i);
-      if (gl.getError() !== gl.NO_ERROR) throw new Error('ETC2 upload failed');
+      if (gl.getError() !== gl.NO_ERROR) throw new Error('KTX2 upload failed');
       await onLevel?.(texture, i);
     }
     return texture;
   } catch (error) {
     gl.deleteTexture(texture);
+    throw error;
+  }
+}
+
+// Preserve the original WebGL entry point.
+export { streamKTX2 as streamETC2 };
+
+export async function uploadGpuKTX2(device, blob, ref) {
+  const { levels, alpha, bc7, block } = await describe(
+    blob,
+    device.limits.maxTextureDimension2D,
+  );
+  const feature = bc7 ? 'texture-compression-bc' : 'texture-compression-etc2';
+  if (!device.features.has(feature))
+    throw new Error('Missing WebGPU feature: ' + feature);
+  const { w, h } = levels.at(-1);
+  if (w % 4 || h % 4)
+    throw new Error(
+      'WebGPU compressed base dimensions must be multiples of four',
+    );
+  const codec = bc7 ? 'bc7-rgba' : alpha ? 'etc2-rgba8' : 'etc2-rgb8';
+  const format =
+    codec +
+    (bc7 ? '-unorm' : 'unorm') +
+    (ref.encoding === 'srgb' ? '-srgb' : '');
+  const texture = device.createTexture({
+    size: [w, h],
+    mipLevelCount: levels.length,
+    format,
+    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+  });
+  try {
+    for (const level of levels) {
+      const data = await payload(blob, level);
+      // WebGPU copies use physical block extents, even for the 2x2 and 1x1 tail.
+      const columns = Math.ceil(level.w / 4);
+      device.queue.writeTexture(
+        { texture, mipLevel: level.i },
+        data,
+        { bytesPerRow: columns * block },
+        [columns * 4, Math.ceil(level.h / 4) * 4],
+      );
+    }
+    return texture;
+  } catch (error) {
+    texture.destroy();
     throw error;
   }
 }

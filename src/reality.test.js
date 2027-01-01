@@ -129,4 +129,10 @@ test('regression CLI recomputes p95 and rejects mismatched reports', async (t) =
     save(candidate, 20, undefined, lighting(soft, samples));
     assert.equal(compare(), status);
   }
+  const road = { ...lighting(true, 16), scene: 'cedar-v4', asphaltMaps: true };
+  save(baseline, 20, undefined, road);
+  save(candidate, 20, undefined, { ...road, asphaltMaps: false });
+  assert.equal(compare(), 2);
+  save(candidate, 20, undefined, road);
+  assert.equal(compare(), 0);
 });

@@ -1,9 +1,21 @@
-import { streamETC2 } from './ktx2.js';
-const slots = ['baseColor', 'metallicRoughness', 'normal', 'emissive'];
+import { streamKTX2 } from './ktx2.js';
+const slots = [
+  'baseColor',
+  'metallicRoughness',
+  'normal',
+  'emissive',
+  'occlusion',
+];
 
 export class MaterialTextures {
   constructor(gl) {
     this.gl = gl;
+    this.anisotropy = gl.getExtension('EXT_texture_filter_anisotropic');
+    if (this.anisotropy)
+      this.maxAnisotropy = Math.min(
+        4,
+        gl.getParameter(this.anisotropy.MAX_TEXTURE_MAX_ANISOTROPY_EXT),
+      );
     this.bindings = new Map();
     this.owned = new Set();
   }
@@ -17,15 +29,18 @@ export class MaterialTextures {
         const maps = [];
         bindings.set(material, maps);
         for (const slot of slots) {
-          const ref = material.textures[slot];
+          const ref = material.textures?.[slot];
           if (!ref) {
             maps.push(null);
             continue;
           }
           const blob = model.images.get(ref.uri);
-          const key = [ref.encoding,ref.wrapS,ref.wrapT,ref.uri].join(':');
-          if (!cache.has(key) && (blob.type==='image/ktx2' || /\.ktx2(?:[?#]|$)/i.test(ref.uri))) {
-            cache.set(key,await streamETC2(gl,blob,ref));
+          const key = [ref.encoding, ref.wrapS, ref.wrapT, ref.uri].join(':');
+          if (
+            !cache.has(key) &&
+            (blob.type === 'image/ktx2' || /\.ktx2(?:[?#]|$)/i.test(ref.uri))
+          ) {
+            cache.set(key, await streamKTX2(gl, blob, ref));
           }
           if (!cache.has(key)) {
             const image = await createImageBitmap(blob, {
@@ -50,9 +65,17 @@ export class MaterialTextures {
                 gl.UNSIGNED_BYTE,
                 image,
               );
-              if (ref.wrapS) gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, ref.wrapS);
-              if (ref.wrapT) gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, ref.wrapT);
+              if (ref.wrapS)
+                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, ref.wrapS);
+              if (ref.wrapT)
+                gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, ref.wrapT);
               gl.generateMipmap(gl.TEXTURE_2D);
+              if (this.anisotropy)
+                gl.texParameterf(
+                  gl.TEXTURE_2D,
+                  this.anisotropy.TEXTURE_MAX_ANISOTROPY_EXT,
+                  this.maxAnisotropy,
+                );
               if (gl.getError() !== gl.NO_ERROR)
                 throw new Error('Texture upload failed');
             } finally {
@@ -82,11 +105,16 @@ export class MaterialTextures {
     let mask = 0;
     for (let i = 0; i < slots.length; i++) {
       if (!maps?.[i]) continue;
+      if (i === 4 && maps[i] === maps[1]) {
+        mask |= 32;
+        continue;
+      }
       mask |= 1 << i;
-      gl.activeTexture(gl.TEXTURE1 + i);
+      gl.activeTexture(i === 4 ? gl.TEXTURE10 : gl.TEXTURE1 + i);
       gl.bindTexture(gl.TEXTURE_2D, maps[i]);
     }
     gl.uniform1i(locations.mapMask, mask);
+    gl.uniform1f(locations.occlusionStrength, material.occlusionStrength ?? 1);
     gl.uniform3fv(locations.emissive, material.emissiveFactor ?? [0, 0, 0]);
   }
   dispose() {

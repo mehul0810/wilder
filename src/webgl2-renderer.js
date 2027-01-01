@@ -207,6 +207,8 @@ uniform float uHmMinH;
 uniform float uHmMaxH;
 uniform vec3 emissive;
 uniform int mapMask;
+uniform sampler2D occlusionMap;
+uniform float occlusionStrength;
 uniform int uSurfaceMode; // 0 = standard PBR, 1 = procedural terrain, 2 = animated water, 3 = stone, 4 = timber
 uniform float uWaterLevel;
 uniform bool uMirrored;
@@ -487,10 +489,12 @@ void main() {
       if (uAlphaCutoff > 0.0 && alphaOut < uAlphaCutoff) discard;
     }
     if ((mapMask & 2) != 0) {
-      vec2 mr = texture(mrMap, texCoord).gb;
-      rough *= mr.x;
-      metal *= mr.y;
+      vec3 orm = texture(mrMap, texCoord).rgb;
+      rough *= orm.g;
+      metal *= orm.b;
+      if ((mapMask & 32) != 0) ao *= mix(1., orm.r, occlusionStrength);
     }
+    if ((mapMask & 16) != 0) ao *= mix(1., texture(occlusionMap, texCoord).r, occlusionStrength);
     if ((mapMask & 4) != 0) N = mappedNormal(N, dx, dy, du, dv);
     if ((mapMask & 8) != 0) emission *= texture(emissiveMap, texCoord).rgb;
     if (uFoliageWrap > 0.01) {
@@ -696,7 +700,7 @@ export class WebGL2Renderer {
       'uInstanced', 'uHasColor', 'uTime', 'uWindSpeed', 'uWindAmp',
       'uFadeInStart', 'uFadeInEnd', 'uFadeOutStart', 'uFadeOutEnd',
       'blockerCount', 'blockerCenter[0]', 'blockerExtent[0]', 'blockerColor[0]',
-      'useBounce', 'softShadows', 'lightToWorld', 'shadowSpan', 'fluxMap',
+      'occlusionMap', 'occlusionStrength', 'useBounce', 'softShadows', 'lightToWorld', 'shadowSpan', 'fluxMap',
       'uMirrored', 'uPlanar', 'uReflection', 'uPixelSize',
       'uSurfaceMode', 'uWaterLevel', 'uFoliageWrap', 'uWetness', 'uSunDim',
       'uAlphaCutoff', 'uNormalScale', 'uSnowCap', 'uApplyFog', 'uUseDither',
@@ -748,6 +752,7 @@ export class WebGL2Renderer {
     gl.uniform1i(this.locations.uHeightMap, 7);
     gl.uniform1i(this.locations.uReflection, 8);
     gl.uniform1i(this.locations.fluxMap, 9);
+    gl.uniform1i(this.locations.occlusionMap, 10);
 
     this.observer = new ResizeObserver(() => this.resize());
     this.observer.observe(canvas);
@@ -1033,7 +1038,7 @@ export class WebGL2Renderer {
       if (!e.mesh || !e.material || e.castShadow === false || e.material.water) continue;
       gl.uniform1f(this.depthLocations.uWindAmp, e.material.windAmp ?? 0);
       if (target.flux) {
-        const base = e.material.baseColorFactor ?? [1,1,1];
+        const base = e.bounceColor ?? e.material.baseColorFactor ?? [1,1,1];
         const diffuse = 1 - (e.material.metallicFactor ?? 0);
         gl.uniform3f(this.depthLocations.diffuse, base[0]*diffuse, base[1]*diffuse, base[2]*diffuse);
         gl.uniform1i(this.depthLocations.uHasColor, e.mesh.colors ? 1 : 0);

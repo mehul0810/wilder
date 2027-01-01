@@ -1,6 +1,7 @@
 import { Scene, GameEngine } from './engine.js';
 import { WebGL2Renderer } from './webgl2-renderer.js';
-import { buildSite } from './reference-site.js';
+import { asphalt, loadAsphalt } from './asphalt.js';
+import { buildSite, roadFallback } from './reference-site.js';
 import { verticalFov, luminanceError, frameStats } from './reality-metrics.js';
 const $ = (id) => document.getElementById(id);
 const canvas = document.querySelector('canvas'),
@@ -10,6 +11,7 @@ const views = [
   [[14.3, 1.35, 11.4], [5, 1.55, -3], 25],
   [[-13, 1.68, -7], [-6.6, 1, 1], 30],
   [[0, 108, 0.01], [0, 0, 0], 20],
+  [[-9.55, 0.72, 4.5], [-8.85, 0.12, 1.4], 29],
 ];
 const scene = new Scene(),
   camera = {},
@@ -31,6 +33,9 @@ const renderer = new WebGL2Renderer({
 });
 const engine = new GameEngine({ scene, renderers: [renderer] });
 const pose = buildSite(scene);
+const road = [...scene.entities.values()].find(
+  (e) => e.material === roadFallback,
+);
 let time = 0,
   playing = false,
   previous,
@@ -44,6 +49,8 @@ function draw() {
   sky.hour = [15.7, 8.4, 17.45][$('light').selectedIndex];
   sky.time = time;
   pose(time);
+  road.material = $('asphalt').checked ? asphalt : roadFallback;
+  road.bounceColor = road.material === asphalt ? [0.11, 0.11, 0.1] : null;
   renderer.planarWater = $('reflection').checked;
   renderer.indirectLight = $('bounce').checked;
   renderer.softShadows = $('soft').checked;
@@ -145,7 +152,8 @@ async function measure() {
     }
     const stats = frameStats(intervals);
     const report = {
-      scene: 'cedar-v3',
+      scene: 'cedar-v4',
+      asphaltMaps: $('asphalt').checked,
       planarWater: renderer.planarWater,
       view: $('view').value,
       camera,
@@ -185,7 +193,17 @@ async function measure() {
 async function start() {
   await engine.initialize(canvas);
   if (renderer.renderStats.software) renderer.createShadowTargets(1024);
-  $('bounce').onchange =
+  try {
+    await loadAsphalt(renderer, road);
+    $('asphalt').checked = true;
+  } catch (error) {
+    $('asphalt').checked = false;
+    $('asphalt').disabled = true;
+    $('asphalt').parentElement.append(' (unavailable)');
+    console.warn(error);
+  }
+  $('asphalt').onchange =
+    $('bounce').onchange =
     $('soft').onchange =
     $('reflection').onchange =
       () => {

@@ -231,7 +231,7 @@ export class GltfLoader {
           bytes = src.subarray(start, start + v.byteLength);
         } else if (uri.startsWith('data:')) {
           if (!/^data:image\/(png|jpeg|ktx2);base64,/i.test(uri))
-            throw new Error('Expected base64 PNG, JPEG or native ETC2 KTX2');
+            throw new Error('Expected base64 PNG, JPEG or native ETC2 or BC7 KTX2');
           type = uri.slice(5,uri.indexOf(";"));
           bytes = decodeBase64(uri.slice(uri.indexOf(',') + 1));
         } else if (/\.ktx2(?:[?#]|$)/i.test(uri)) {
@@ -255,6 +255,7 @@ export class GltfLoader {
         ['baseColor', p.baseColorTexture],
         ['metallicRoughness', p.metallicRoughnessTexture],
         ['normal', m.normalTexture],
+        ['occlusion', m.occlusionTexture],
         ['emissive', m.emissiveTexture],
       ])
         if (ref) {
@@ -281,6 +282,7 @@ export class GltfLoader {
         emissiveFactor: m.emissiveFactor ?? [0, 0, 0],
         alphaMode: m.alphaMode ?? 'OPAQUE',
         alphaCutoff: m.alphaCutoff ?? 0.5,
+        occlusionStrength: m.occlusionTexture?.strength ?? 1,
         normalScale: m.normalTexture?.scale ?? 1.0,
         textures,
       });
