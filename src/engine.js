@@ -1,3 +1,4 @@
+import { VisibilityIndex } from './visibility.js';
 import { FixedStepLoop, ResourceScope } from './runtime.js';
 import { AdaptiveResolution } from './render-quality.js';
 
@@ -5,11 +6,15 @@ const ORDER = ['webgpu', 'webgl2', 'canvas2d'];
 
 export class Scene {
   constructor() { this.entities = new Map(); this.systems = new Set(); this.nextId = 1; }
-  add(entity) { const id = entity.id ?? this.nextId++; this.entities.set(id, { ...entity, id }); return id; }
-  remove(id) { return this.entities.delete(id); }
+  add(entity) { this.visibility = null; const id = entity.id ?? this.nextId++; this.entities.set(id, { ...entity, id }); return id; }
+  visible(matrix) {
+    this.visibility ??= new VisibilityIndex(this.entities.values());
+    return this.visibility.query(matrix);
+  }
+  remove(id) { this.visibility = null; return this.entities.delete(id); }
   addSystem(system) { this.systems.add(system); return () => this.systems.delete(system); }
   update(dt) { for (const system of this.systems) system.update?.(this, dt); }
-  dispose() { for (const system of this.systems) system.dispose?.(); this.systems.clear(); this.entities.clear(); }
+  dispose() { for (const system of this.systems) system.dispose?.(); this.systems.clear(); this.entities.clear(); this.visibility = null; }
 }
 
 export class Canvas2DRenderer {

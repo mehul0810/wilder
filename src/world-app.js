@@ -210,6 +210,7 @@ function syncChunkEntities() {
       mesh: chunk.mesh,
       material: terrainMaterial,
       bounds: chunk.bounds,
+      staticBounds: true,
       chunkVersion: chunk.version,
       position: [0, 0, 0],
       scale: [1, 1, 1],
