@@ -1,3 +1,4 @@
+import { decodeRadiance } from './radiance.js';
 import { GameEngine, Scene, Canvas2DRenderer } from './engine.js';
 import { WebGL2Renderer } from './webgl2-renderer.js';
 import { sphereMesh, planeMesh } from './mesh.js';
@@ -124,13 +125,15 @@ panorama.onchange = async () => {
   panorama.disabled = sky.disabled = true;
   let image;
   try {
-    image = await createImageBitmap(file);
+    image = /[.]hdr$/i.test(file.name)
+      ? decodeRadiance(new Uint8Array(await file.arrayBuffer()))
+      : await createImageBitmap(file);
     renderer.setEnvironment(image);
     stats.textContent = 'Lighting from ' + file.name;
   } catch (error) {
     stats.textContent = error.message;
   } finally {
-    image?.close();
+    image?.close?.();
     panorama.value = '';
     panorama.disabled = sky.disabled = false;
   }

@@ -75,7 +75,7 @@ The opaque path samples PNG/JPEG images on TEXCOORD_0 with repeat wrapping and m
 
 ### Environment lighting
 
-Pass a 2:1 sRGB panorama bitmap to `renderer.setEnvironment(image)` or null to restore the procedural sky. The material study accepts PNG and JPEG. Lighting affects meshes only. The background stays fixed. On import the main thread downsamples to 256 × 128 and filters in linear light. Levels 0–5 approximate GGX reflections and level 6 stores coarse cosine-weighted diffuse lighting. The seven RGBA8 levels total 174,752 bytes before driver overhead, excluding the decoded source and temporary CPU buffers. This low-cost LDR approximation loses bright HDR peaks and fine detail. Profile import hitches before using it during gameplay.
+Pass a 2:1 sRGB bitmap or the output of `decodeRadiance(bytes)` to `renderer.setEnvironment(image)`. Pass null to restore the procedural sky. The WebGL2 material study accepts PNG, JPEG and Radiance .hdr. Maps affect mesh lighting, leaving the sky unchanged. Standard -Y +X RGBE files from 256 to 8192 pixels wide support flat and modern RLE scanlines. The decoder averages source pixels into 256 × 128 linear bins and clamps to half-float range. Levels 0–5 approximate GGX reflections and level 6 stores cosine-weighted diffuse light. Seven RGBA16F levels use 349,504 bytes for HDR and RGBA8 uses 174,752 bytes for LDR before driver overhead. Filtering is synchronous and may stall large imports.
 
 ### Visibility
 
@@ -106,3 +106,11 @@ The world HUD reports browser animation callback cadence over the latest 120 int
 In 3d-demo.html enable Temporal AA to replace FXAA on WebGL2 with HDR and float filtering. Eight centered subpixel offsets repeat across frames. The resolve reconstructs positions from depth, derives camera motion using the previous jittered view-projection, rejects sky, offscreen samples and depth mismatches, then clamps history to the current 3×3 color range before bloom. Two RGBA16F history buffers add 16 bytes per pixel (about 127 MiB at 3840 × 2160). They are released on disable or resize.
 
 Use only with static geometry. Call `renderer.post.invalidateHistory()` on camera cuts or scene edits. The demo resets on model and lighting swaps. The open world retains FXAA pending object motion vectors for moving geometry, foliage and water. Headless Linux Chromium with SwiftShader rendered four temporal frames and returned to FXAA without WebGL errors. Compare trails, shimmer and GPU time on physical devices before considering default enablement.
+
+### Streamed collisions and WebGPU props
+
+TerrainPhysics indexes prop centers by eight-unit XZ cells and checks a 3×3 neighborhood for the existing six-unit collision window. Chunk replacement, eviction and world reset update the index. This covers player collision queries only.
+
+The experimental WebGPU path stores one batch per prop entity. Replace the instance array on changes. Each frame the compute shader tests scaled mesh spheres against the camera frustum and compacts surviving records into a vertex buffer. An atomic counter supplies the indirect instance count without CPU readback. The HUD counts input candidates and excludes indirect triangles. WebGPU uses basic shading without WebGL2 water, wind or post-processing.
+
+Linux Chromium with Vulkan SwiftShader rendered the world with 2,947 input prop candidates. A separate two-frame test returned one visible instance from two inputs and no WebGPU validation errors. A synthetic RGBE map returned linear RGB [4, 2, 1] from the WebGL2 diffuse mip. These software checks do not establish hardware throughput or image quality on physical devices.

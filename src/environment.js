@@ -2,20 +2,23 @@
 export function filterPanorama(pixels, width = 256) {
   if (width !== 256 || pixels.length !== width * width * 2)
     throw new Error('Expected 256 × 128 RGBA');
-  const linear = Uint8Array.from(pixels, (v, i) => {
-    const c = v / 255;
-    return i % 4 === 3
-      ? 255
-      : Math.round(
-          255 * (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4),
-        );
-  });
+  const hdr = pixels instanceof Float32Array;
+  const linear = hdr
+    ? pixels
+    : Uint8Array.from(pixels, (v, i) => {
+        const c = v / 255;
+        return i % 4 === 3
+          ? 255
+          : Math.round(
+              255 * (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4),
+            );
+      });
   const levels = [linear];
   const tau = 2 * Math.PI;
   for (let level = 1; level <= 6; level++) {
     const w = width >> level,
       h = w / 2;
-    const out = new Uint8Array(w * h * 4);
+    const out = new linear.constructor(w * h * 4);
     const alpha = (level / 5) ** 2;
     const samples = [];
     for (let i = 0; i < 64; i++) {
@@ -63,10 +66,10 @@ export function filterPanorama(pixels, width = 256) {
         }
         out.set(
           [
-            Math.round(red / total),
-            Math.round(green / total),
-            Math.round(blue / total),
-            255,
+            hdr ? red / total : Math.round(red / total),
+            hdr ? green / total : Math.round(green / total),
+            hdr ? blue / total : Math.round(blue / total),
+            hdr ? 1 : 255,
           ],
           4 * (y * w + x),
         );
@@ -79,15 +82,20 @@ export function filterPanorama(pixels, width = 256) {
 export function uploadPanorama(gl, image) {
   if (image.width !== 2 * image.height)
     throw new Error('Choose a 2:1 panorama');
-  const canvas = new OffscreenCanvas(256, 128);
-  const ctx = canvas.getContext('2d');
-  ctx.drawImage(image, 0, 0, 256, 128);
-  const levels = filterPanorama(ctx.getImageData(0, 0, 256, 128).data);
+  const hdr = image.pixels instanceof Float32Array;
+  let pixels = image.pixels;
+  if (!hdr) {
+    const canvas = new OffscreenCanvas(256, 128);
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(image, 0, 0, 256, 128);
+    pixels = ctx.getImageData(0, 0, 256, 128).data;
+  }
+  const levels = filterPanorama(pixels);
   const map = gl.createTexture();
   if (!map) throw new Error('Cannot allocate environment');
   const target = gl.TEXTURE_2D;
   gl.bindTexture(target, map);
-  gl.texStorage2D(target, levels.length, gl.RGBA8, 256, 128);
+  gl.texStorage2D(target, levels.length, hdr ? gl.RGBA16F : gl.RGBA8, 256, 128);
   gl.texParameteri(target, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   gl.texParameteri(target, gl.TEXTURE_MAX_LEVEL, levels.length - 1);
   levels.forEach((data, i) =>
@@ -99,7 +107,7 @@ export function uploadPanorama(gl, image) {
       256 >> i,
       128 >> i,
       gl.RGBA,
-      gl.UNSIGNED_BYTE,
+      hdr ? gl.FLOAT : gl.UNSIGNED_BYTE,
       data,
     ),
   );
