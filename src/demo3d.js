@@ -107,3 +107,28 @@ assetInput.addEventListener('change', async () => {
     assetInput.disabled = false;
   }
 });
+
+const panorama = document.querySelector('#panorama');
+const sky = document.querySelector('#sky');
+panorama.disabled = sky.disabled = selected !== 'webgl2';
+panorama.onchange = async () => {
+  const file = panorama.files[0];
+  if (!file) return;
+  panorama.disabled = sky.disabled = true;
+  let image;
+  try {
+    image = await createImageBitmap(file);
+    renderer.setEnvironment(image);
+    stats.textContent = 'Lighting from ' + file.name;
+  } catch (error) {
+    stats.textContent = error.message;
+  } finally {
+    image?.close();
+    panorama.value = '';
+    panorama.disabled = sky.disabled = false;
+  }
+};
+sky.onclick = () => {
+  renderer.setEnvironment(null);
+  stats.textContent = 'Procedural sky lighting';
+};

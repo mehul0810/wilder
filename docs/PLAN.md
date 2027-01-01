@@ -30,7 +30,7 @@ Make browser game creation faster through reusable systems and editor tooling, w
 | Material study | Implemented as procedural demo | Use a GPU-capable browser to inspect the direct-light metallic-roughness output |
 | glTF / GLB scene import | Geometry, material factors and four sampled maps | Import representative real-world glTF 2 assets with texture, transform, and malformed-file checks |
 | Shadow maps | Initial directional map with 3×3 filtering | Verify acne, bias, and cost on diverse scenes and GPUs |
-| Environment lighting | Procedural sky approximation | Add prefiltered image-based lighting with a fallback and measured memory cost |
+| Environment lighting | Prefiltered LDR panorama and procedural fallback | Validate HDR, filtering quality and physical GPU costs |
 | Open-world streaming | Planned | Test chunk residency, memory, and hitch budgets |
 | Photorealism | Long-term | Visual quality target paired with device-specific frame budgets |
 

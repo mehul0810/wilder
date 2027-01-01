@@ -1,3 +1,5 @@
+import { lighting } from './lighting.js';
+import { uploadPanorama } from './environment.js';
 import { MaterialTextures } from './gl-textures.js';
 import {
   lookAt,
@@ -20,6 +22,7 @@ uniform sampler2D colorMap, mrMap, normalMap, emissiveMap;
 uniform vec3 emissive;
 uniform int mapMask;
 
+${lighting}
 vec3 mappedNormal(vec3 n){
   vec3 dx=dFdx(worldPosition), dy=dFdy(worldPosition);
   vec2 u=dFdx(texCoord), v=dFdy(texCoord);
@@ -42,14 +45,8 @@ void main(){
   }
   if((mapMask&4)!=0)N=mappedNormal(N);
   if((mapMask&8)!=0)emission*=texture(emissiveMap,texCoord).rgb;
-  vec3 L=normalize(vec3(-5.,9.,5.)), V=normalize(eye-worldPosition), H=normalize(L+V);
-  float ndl=max(dot(N,L),0.), vis=visibility(N,L);
-  vec3 F0=mix(vec3(.04),albedo,metal);
-  vec3 spec=F0*pow(max(dot(N,H),0.),mix(128.,2.,rough*rough))*ndl;
-  vec3 sky=mix(vec3(.045,.055,.07),vec3(.33,.48,.68),N.y*.5+.5);
-  vec3 diffuse=albedo*(1.-metal)*(sky*.7+vec3(.85,.78,.65)*ndl*vis);
-  vec3 environment=mix(vec3(.04,.05,.07),vec3(.46,.62,.82),reflect(-V,N).y*.5+.5);
-  vec3 color=diffuse+spec*vis+environment*F0*(1.-rough*.65)+emission;
+  vec3 L=normalize(vec3(-5.,9.,5.)), V=normalize(eye-worldPosition);
+  vec3 color=shade(N,V,L,albedo,metal,rough,visibility(N,L))+emission;
   outColor=vec4(linearToSrgb(aces(color*1.2)),1.);
 }`;
 const depthVertex = `#version 300 es\nin vec3 position;uniform mat4 model;uniform mat4 lightViewProjection;void main(){gl_Position=lightViewProjection*model*vec4(position,1.);}`;
@@ -113,6 +110,8 @@ export class WebGL2Renderer {
       'eye',
       'metallic',
       'roughness',
+      'panorama',
+      'hasPanorama',
       'shadowMap',
       'shadowsEnabled',
     ])
@@ -255,6 +254,11 @@ export class WebGL2Renderer {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
   }
+  setEnvironment(image) {
+    const next = image ? uploadPanorama(this.gl, image) : null;
+    if (this.environment) this.gl.deleteTexture(this.environment);
+    this.environment = next;
+  }
   render(scene, _alpha, metrics) {
     if (this.quality.update(metrics.p95)) this.resize();
     const gl = this.gl,
@@ -280,6 +284,10 @@ export class WebGL2Renderer {
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.shadowTexture ?? null);
     gl.uniform1i(this.locations.shadowMap, 0);
+    gl.activeTexture(gl.TEXTURE5);
+    gl.bindTexture(gl.TEXTURE_2D, this.environment ?? null);
+    gl.uniform1i(this.locations.panorama, 5);
+    gl.uniform1i(this.locations.hasPanorama, this.environment ? 1 : 0);
     for (const e of scene.entities.values()) {
       if (!e.mesh || !e.material) continue;
       const m = this.bindGeometry(e.mesh, this.program, this.locations),
@@ -317,6 +325,7 @@ export class WebGL2Renderer {
   dispose() {
     this.observer?.disconnect();
     this.textures?.dispose();
+    this.setEnvironment(null);
     this.buffers = new WeakMap();
     const gl = this.gl;
     if (gl) {
