@@ -28,13 +28,16 @@ Make browser game creation faster through reusable systems and editor tooling, w
 | PBR scene data | Foundation implemented | Immutable metallic-roughness material description with texture color-space metadata |
 | 3D rendering | Initial WebGL2 mesh renderer | Verify shader and material output on GPU, then benchmark mature candidates on desktop/mobile |
 | Material study | Implemented as procedural demo | Use a GPU-capable browser to inspect the direct-light metallic-roughness output |
+| glTF / GLB scene import | Initial geometry/material subset | Import representative real-world glTF 2 assets with texture, transform, and malformed-file checks |
+| Shadow maps | Initial directional map with 3×3 filtering | Verify acne, bias, and cost on diverse scenes and GPUs |
+| Environment lighting | Procedural sky approximation | Add prefiltered image-based lighting with a fallback and measured memory cost |
 | Open-world streaming | Planned | Test chunk residency, memory, and hitch budgets |
 | Photorealism | Long-term | Visual quality target paired with device-specific frame budgets |
 
 ## Milestones
 
 1. **Foundation:** runtime loop, capability probes, lifecycle contracts, instrumentation, and small playable scene.
-2. **Renderer decision (in progress):** `benchmark.html` compares the same 1,000 moving square sprites on Canvas 2D, WebGL2, and WebGPU when available. `3d-demo.html` exercises an initial WebGL2 mesh and material path. Current timing is JavaScript callback time rather than GPU execution. Run on physical desktop and mobile browsers, then compare a matched scene in mature candidates such as Three.js, Babylon.js, and PlayCanvas before choosing a dependency. Capture startup, frame time percentiles, memory, browser, and graphics adapter details.
+2. **Renderer decision (in progress):** `benchmark.html` compares the same 1,000 moving square sprites on Canvas 2D, WebGL2, and WebGPU when available. `3d-demo.html` exercises the initial WebGL2 mesh, glTF import, material, and shadow path. Current timing is JavaScript callback time rather than GPU execution. Run on physical desktop and mobile browsers, then compare a matched scene in mature candidates such as Three.js, Babylon.js, and PlayCanvas before choosing a dependency. Capture startup, frame time percentiles, memory, browser, and graphics adapter details.
 3. **Reusable gameplay (in progress):** input actions, camera and cinematic tracks, scene systems, entities, interaction, and replaceable physics adapter.
 4. **World scale:** chunk streaming, LOD, culling, asset pipeline, and stress tests.
 5. **Creation tools:** scene authoring and guided/AI-assisted workflows informed by user research.
