@@ -76,3 +76,7 @@ The opaque path samples PNG/JPEG images on TEXCOORD_0 with repeat wrapping and m
 ### Environment lighting
 
 Pass a 2:1 sRGB panorama bitmap to `renderer.setEnvironment(image)` or null to restore the procedural sky. The material study accepts PNG and JPEG. Lighting affects meshes only. The background stays fixed. On import the main thread downsamples to 256 × 128 and filters in linear light. Levels 0–5 approximate GGX reflections and level 6 stores coarse cosine-weighted diffuse lighting. The seven RGBA8 levels total 174,752 bytes before driver overhead, excluding the decoded source and temporary CPU buffers. This low-cost LDR approximation loses bright HDR peaks and fine detail. Profile import hitches before using it during gameplay.
+
+### Visibility
+
+Camera and directional shadow passes test mesh bounds independently before binding geometry. Local bounds are cached by positions array identity. Treat uploaded meshes as immutable. Replace the mesh and its positions array for changed geometry. This still scans every entity and does not provide spatial indexing or streaming.

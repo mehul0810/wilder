@@ -1,3 +1,4 @@
+import { intersectsFrustum } from './frustum.js';
 import { lighting } from './lighting.js';
 import { uploadPanorama } from './environment.js';
 import { MaterialTextures } from './gl-textures.js';
@@ -243,12 +244,15 @@ export class WebGL2Renderer {
     gl.uniformMatrix4fv(this.depthLocations.lightViewProjection, false, matrix);
     for (const e of scene.entities.values())
       if (e.mesh && e.material) {
+        const model = this.model(e);
+        if (!intersectsFrustum(e.mesh.positions, multiplyMat4(matrix, model)))
+          continue;
         const m = this.bindGeometry(
           e.mesh,
           this.depthProgram,
           this.depthLocations,
         );
-        gl.uniformMatrix4fv(this.depthLocations.model, false, this.model(e));
+        gl.uniformMatrix4fv(this.depthLocations.model, false, model);
         gl.drawElements(gl.TRIANGLES, m.count, m.indexType, 0);
       }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -268,16 +272,14 @@ export class WebGL2Renderer {
     gl.clearColor(0.035, 0.055, 0.075, 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.useProgram(this.program);
-    gl.uniformMatrix4fv(
-      this.locations.projection,
-      false,
-      perspective(c.fov, this.canvas.width / this.canvas.height),
+    const projection = perspective(
+      c.fov,
+      this.canvas.width / this.canvas.height,
     );
-    gl.uniformMatrix4fv(
-      this.locations.view,
-      false,
-      lookAt(c.position, c.target),
-    );
+    const view = lookAt(c.position, c.target);
+    const viewProjection = multiplyMat4(projection, view);
+    gl.uniformMatrix4fv(this.locations.projection, false, projection);
+    gl.uniformMatrix4fv(this.locations.view, false, view);
     gl.uniformMatrix4fv(this.locations.lightViewProjection, false, light);
     gl.uniform3fv(this.locations.eye, c.position);
     gl.uniform1i(this.locations.shadowsEnabled, this.shadows ? 1 : 0);
@@ -290,8 +292,15 @@ export class WebGL2Renderer {
     gl.uniform1i(this.locations.hasPanorama, this.environment ? 1 : 0);
     for (const e of scene.entities.values()) {
       if (!e.mesh || !e.material) continue;
-      const m = this.bindGeometry(e.mesh, this.program, this.locations),
-        model = this.model(e);
+      const model = this.model(e);
+      if (
+        !intersectsFrustum(
+          e.mesh.positions,
+          multiplyMat4(viewProjection, model),
+        )
+      )
+        continue;
+      const m = this.bindGeometry(e.mesh, this.program, this.locations);
       gl.uniformMatrix4fv(this.locations.model, false, model);
       gl.uniformMatrix3fv(
         this.locations.normalMatrix,
