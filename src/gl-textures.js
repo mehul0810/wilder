@@ -19,7 +19,13 @@ export class MaterialTextures {
     this.bindings = new Map();
     this.owned = new Set();
   }
+  abandon() {
+    this.abandoned = true;
+    this.owned.clear();
+    this.bindings.clear();
+  }
   async prepare(model) {
+    if (this.abandoned) throw new Error('Texture context lost');
     const gl = this.gl,
       cache = new Map(),
       bindings = new Map();
@@ -48,6 +54,7 @@ export class MaterialTextures {
               premultiplyAlpha: 'none',
             });
             try {
+              if (this.abandoned) throw new Error('Texture context lost');
               if (
                 Math.max(image.width, image.height) >
                 gl.getParameter(gl.MAX_TEXTURE_SIZE)
@@ -86,7 +93,7 @@ export class MaterialTextures {
         }
       }
     } catch (error) {
-      for (const texture of cache.values()) gl.deleteTexture(texture);
+      if (!this.abandoned) for (const texture of cache.values()) gl.deleteTexture(texture);
       throw error;
     }
     for (const [material, maps] of bindings) this.bindings.set(material, maps);

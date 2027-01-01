@@ -1,12 +1,12 @@
 import { WebGPURenderer } from './webgpu-renderer.js';
-import { District } from './district.js';
+import { District, districtCamera } from './district.js';
 import { initialLife, advanceLife, restoreLife, step } from './life.js';
 import { WEATHER_PRESETS } from './weather.js';
 import { Scene, GameEngine } from './engine.js';
 import { WebGL2Renderer } from './webgl2-renderer.js';
 import { asphalt, loadAsphalt } from './asphalt.js';
 import { buildSite, roadFallback } from './reference-site.js';
-import { verticalFov, luminanceError, frameStats } from './reality-metrics.js';
+import { verticalFov, luminanceError, pacingStats } from './reality-metrics.js';
 const $ = (id) => document.getElementById(id);
 const canvas = document.querySelector('canvas'),
   controls = document.querySelector('fieldset');
@@ -19,6 +19,7 @@ const views = [
   [[-3.7, 1.62, 3.2], [0.28, 1.46, -4.6], 31],
   [[-6, 1.65, 8], [0, 1.6, -4], 28],
   [[-15, 1.68, -12], [-10, 1.2, -2], 31],
+  [[-15, 2.8, 38], [-25, 3, 32], 25],
 ];
 const scene = new Scene(),
   camera = {},
@@ -31,27 +32,38 @@ const scene = new Scene(),
   };
 const gpu = new URLSearchParams(location.search).get('backend') === 'webgpu';
 const Backend = gpu ? WebGPURenderer : WebGL2Renderer;
-const renderer = new Backend({
-  camera,
-  atmosphere: sky,
-  quality: 'ultra',
-  adaptiveResolution: false,
-  planarWater: true,
-  fogEnabled: true,
-  far: 210,
-});
-const engine = new GameEngine({ scene, renderers: [renderer] });
+function createRenderer() {
+  return new Backend({
+    camera,
+    atmosphere: sky,
+    quality: 'ultra',
+    adaptiveResolution: false,
+    planarWater: true,
+    fogEnabled: true,
+    far: 210,
+  });
+}
+let renderer = createRenderer(),
+  ready = false,
+  generation = 0,
+  abortRun;
+
 const pose = buildSite(scene);
-const district = new District(scene, renderer);
+let district = new District(scene, renderer);
 let life = initialLife();
 function resetLife() {
   life = initialLife();
   time = 0;
   renderer.post?.invalidateHistory?.();
 }
-async function streamCity() {
-  if ($('city').checked) await district.move(views[$('view').selectedIndex][0]);
-  else district.cache.retain([]);
+function driving() {
+  return $('view').value === 'District drive';
+}
+function streamCity() {
+  const eye = driving()
+    ? districtCamera(time).station
+    : views[$('view').selectedIndex][0];
+  return district.move($('city').checked ? eye : null);
 }
 
 const road = [...scene.entities.values()].find(
@@ -73,6 +85,10 @@ function draw() {
       1.65 + 0.028 * Math.sin(time * 10),
       5 + 4 * Math.cos(time * 0.36),
     ];
+  if (driving()) {
+    const { position, target } = districtCamera(time);
+    Object.assign(camera, { position, target });
+  }
   const weather = $('weather').value;
   if (Math.round(time / step) < life.tick) life = initialLife();
   while (life.tick < Math.round(time / step)) advanceLife(life, weather);
@@ -131,7 +147,7 @@ function draw() {
   ].join('  ·  ');
 }
 function refresh() {
-  if (playing || measuring) return;
+  if (!ready || playing || measuring) return;
   renderer.resize();
   draw();
   if (photo.hidden) return;
@@ -165,6 +181,16 @@ let animation;
 function animate(now) {
   time += Math.min(0.25, (now - (previous ?? now)) / 1000);
   previous = now;
+  if (driving() && $('city').checked) {
+    const { station } = districtCamera(time);
+    if (district.station !== station.join(','))
+      streamCity()
+        .then(refresh)
+        .catch((e) => {
+          pause();
+          result.textContent = e.message;
+        });
+  }
   draw();
   animation = requestAnimationFrame(animate);
 }
@@ -182,34 +208,90 @@ async function measure() {
   pause();
   measuring = true;
   controls.disabled = true;
+  const runGeneration = generation;
+  const frames = Number($('frames').value);
   const saved = life;
   life = initialLife();
   renderer.post?.invalidateHistory?.();
   const start = time,
     intervals = [];
+  $('stop').hidden = false;
   let last,
     aborted = false;
+  let cancelFrame;
   const abort = () => {
     aborted = true;
+    // A hidden tab can suspend requestAnimationFrame indefinitely.
+    cancelFrame?.();
+    life = saved;
+    time = start;
   };
+  abortRun = abort;
+  $('stop').onclick = abort;
   document.addEventListener('visibilitychange', abort);
   window.addEventListener('resize', abort);
   try {
+    time = 0;
+    await streamCity();
+    const initial = { ...district.stats };
+    let peakBytes = district.cache.bytes,
+      fallbackLots = district.fallbacks;
     renderer.resize();
     const size = [canvas.width, canvas.height];
-    for (let i = -12; i <= 120; i++) {
-      const now = await new Promise(requestAnimationFrame);
+    let previousSubmission;
+    for (let i = -12; i <= frames; i++) {
+      if (aborted) throw Error('Measurement cancelled.');
+      const now = await new Promise((resolve) => {
+        const frame = requestAnimationFrame(resolve);
+        cancelFrame = () => {
+          cancelAnimationFrame(frame);
+          resolve(0);
+        };
+      });
+      cancelFrame = null;
       if (aborted || canvas.width !== size[0] || canvas.height !== size[1])
-        throw Error('View changed. Repeat the measurement.');
+        throw Error('Measurement cancelled or view changed. No report saved.');
       if (i > 0) intervals.push(now - last);
       last = now;
+      if (i === frames) break;
       time = (i + 12) / 60;
+      if (driving() && $('city').checked) {
+        await streamCity();
+        if (aborted) throw Error('Measurement cancelled.');
+        peakBytes = Math.max(peakBytes, district.cache.bytes);
+        fallbackLots = Math.max(fallbackLots, district.fallbacks);
+      }
       draw();
-      status.textContent = i < 0 ? 'Warming up…' : 'Measuring ' + i + ' / 120';
+      if (gpu) {
+        // Bound the submission queue so a fast CPU cannot run far
+        // ahead of a slow adapter throughout a sustained test.
+        const completion = renderer.device.queue.onSubmittedWorkDone().then(
+          () => true,
+          () => false,
+        );
+        if (previousSubmission && !(await previousSubmission))
+          throw Error('GPU queue interrupted.');
+        previousSubmission = completion;
+        if (aborted) throw Error('Measurement cancelled.');
+      }
+      status.textContent =
+        i < 0 ? 'Warming up…' : 'Measuring ' + i + ' / ' + frames;
     }
-    const stats = frameStats(intervals);
+    if (previousSubmission && !(await previousSubmission))
+      throw Error('GPU queue interrupted.');
+    if (aborted) throw Error('Measurement cancelled.');
+    const stats = pacingStats(intervals);
     const report = {
-      scene: 'cedar-v5',
+      scene: 'cedar-v6',
+      frames,
+      deviceLabel: $('device').value.trim(),
+      pixelRatio: window.devicePixelRatio,
+      streaming: {
+        peakBytes,
+        fallbackLots,
+        uploads: district.stats.uploads - initial.uploads,
+        evictions: district.stats.evictions - initial.evictions,
+      },
       resolve: $('resolve').value,
       weather: $('weather').value,
       city: $('city').checked,
@@ -238,7 +320,11 @@ async function measure() {
       stats.meanFps.toFixed(1) +
       ' FPS · p95 ' +
       stats.p95Ms.toFixed(2) +
+      ' ms · p99 ' +
+      stats.p99Ms.toFixed(2) +
       ' ms · ' +
+      stats.over50ms +
+      ' frames over 50 ms · ' +
       renderer.renderStats.gpu;
   } catch (e) {
     result.textContent = e.message;
@@ -247,10 +333,72 @@ async function measure() {
     window.removeEventListener('resize', abort);
     life = saved;
     time = start;
-    renderer.post?.invalidateHistory?.();
+    abortRun = null;
+    $('stop').hidden = true;
     measuring = false;
-    controls.disabled = false;
+    if (runGeneration === generation) {
+      renderer.post?.invalidateHistory?.();
+      await streamCity();
+      controls.disabled = !ready;
+      refresh();
+    }
+  }
+}
+// Preserve the CPU scene, world clock and controls across device loss.
+// A fresh backend owns every new GPU object, including material bindings.
+async function initializeGraphics(first) {
+  const epoch = generation;
+  const current = renderer;
+  const engine = new GameEngine({ scene, renderers: [current] });
+  await engine.initialize(canvas);
+  if (epoch !== generation) return;
+  if (gpu)
+    current.device.lost.then(() => {
+      if (current !== renderer || epoch !== generation) return;
+      loseGraphics();
+      recoverGraphics();
+    });
+  await streamCity();
+  if (epoch !== generation) return;
+  if (!gpu && current.renderStats.software) current.createShadowTargets(1024);
+  try {
+    await loadAsphalt(current, road);
+    if (epoch !== generation) return;
+    $('asphalt').disabled = false;
+    if (first) $('asphalt').checked = true;
+  } catch (error) {
+    if (epoch !== generation) return;
+    $('asphalt').checked = false;
+    $('asphalt').disabled = true;
+    console.warn(error);
+  }
+  ready = true;
+}
+function loseGraphics() {
+  generation++;
+  ready = false;
+  pause();
+  abortRun?.();
+  controls.disabled = true;
+  renderer.observer?.disconnect();
+  renderer.abandonContext?.();
+  status.textContent = 'Graphics connection lost. Waiting for recovery…';
+}
+async function recoverGraphics() {
+  try {
+    await district.move(null);
+    const old = renderer;
+    renderer = createRenderer();
+    old.dispose();
+    district = new District(scene, renderer);
+    await initializeGraphics(false);
+    if (!ready) return;
     refresh();
+    controls.disabled = false;
+    result.textContent = 'Graphics restored. Playback paused.';
+  } catch (error) {
+    console.error(error.stack);
+    status.textContent = 'Recovery failed. Reload to retry. ' + error.message;
   }
 }
 async function start() {
@@ -266,18 +414,15 @@ async function start() {
     document.querySelector('main p').textContent =
       '100 × 100 m / WebGPU comparison · blended glazing, screen-space water, no precipitation particles';
   }
-  await engine.initialize(canvas);
-  await streamCity();
-  if (!gpu && renderer.renderStats.software) renderer.createShadowTargets(1024);
-  try {
-    await loadAsphalt(renderer, road);
-    $('asphalt').checked = true;
-  } catch (error) {
-    $('asphalt').checked = false;
-    $('asphalt').disabled = true;
-    $('asphalt').parentElement.append(' (unavailable)');
-    console.warn(error);
+  if (!gpu) {
+    canvas.addEventListener('webglcontextlost', (event) => {
+      event.preventDefault();
+      loseGraphics();
+    });
+    canvas.addEventListener('webglcontextrestored', recoverGraphics);
   }
+  await initializeGraphics(true);
+
   $('resolve').onchange =
     $('asphalt').onchange =
     $('bounce').onchange =
@@ -315,6 +460,7 @@ async function start() {
       life = next;
       time = life.tick * step;
       $('weather').value = saved.weather;
+      streamCity().then(refresh);
       renderer.post?.invalidateHistory?.();
       refresh();
       result.textContent = 'World restored.';
@@ -334,13 +480,13 @@ async function start() {
           await streamCity();
           refresh();
         } finally {
-          controls.disabled = false;
+          controls.disabled = !ready;
         }
       };
   $('reset').onclick = () => {
     pause();
     resetLife();
-    refresh();
+    streamCity().then(refresh);
   };
   $('play').onclick = () => {
     if (playing) {
@@ -385,7 +531,7 @@ async function start() {
       clear();
       result.textContent = e.message;
     } finally {
-      controls.disabled = false;
+      controls.disabled = !ready;
     }
   };
   $('run').onclick = () => {
@@ -394,7 +540,7 @@ async function start() {
   };
   new ResizeObserver(refresh).observe(canvas);
   refresh();
-  controls.disabled = false;
+  controls.disabled = !ready;
 }
 start().catch((e) => {
   status.textContent = e.message;

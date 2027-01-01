@@ -405,6 +405,7 @@ void main() {
     float edgeFade = smoothstep(420.0, 950.0, dist);
     color = mix(color, mix(uSkyHorizon, uSkyZenith, 0.08), edgeFade);
     float shoreAlpha = uHasHeightMap ? smoothstep(0.0, 0.42, waterDepth) : 0.94;
+    motion = vec4(0.,0.,-2.,1.);
     outColor = vec4(color, clamp(shoreAlpha * (0.86 + 0.14 * fresnel + foam * 0.2), 0.0, 0.97));
     return;
   }
@@ -540,7 +541,8 @@ void main() {
   if (uApplyFog) {
     color = applyAerialFog(color, worldPosition, eye);
   }
-  motion = previousClip;
+  // A fully opaque motion marker replaces the background even with blending.
+  motion = previousClip.w == 0. ? vec4(0.,0.,-2.,1.) : previousClip;
   outColor = vec4(color, alphaOut);
 }`;
 
@@ -1277,7 +1279,8 @@ export class WebGL2Renderer {
         gl.uniform1f(this.locations.uAlphaCutoff, e.material.alphaMode === 'MASK' ? (e.material.alphaCutoff ?? 0.5) : 0.0);
         gl.uniform1f(this.locations.uNormalScale, e.material.normalScale ?? 1.0);
         if (nextModels) {
-          const previous = this.post.models.get(e);
+          // A changed vertex stream cannot reuse rigid-body motion.
+          const previous = e.mesh.revision == null ? this.post.models.get(e) : null;
           gl.uniformMatrix4fv(this.locations.previousMVP,false,previous ?? new Float32Array(16));
           nextModels.set(e,multiplyMat4(viewProjection,model));
         }
@@ -1414,6 +1417,10 @@ export class WebGL2Renderer {
     if (waterEntities.length > 0 || blendEntities.length > 0) {
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      if (this.post.history) {
+        gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+        gl.uniformMatrix4fv(this.locations.previousMVP, false, new Float32Array(16));
+      }
       for (const e of blendEntities) {
         const mat=e.material;
         gl.uniform4f(this.locations.optics,captured ? mat.transmission??0:0,mat.ior??1.5,mat.thickness??0,mat.clearcoat??0);
@@ -1456,6 +1463,7 @@ export class WebGL2Renderer {
         drawCalls++;
         triangles += m.count / 3;
       }
+      if (this.post.history) gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
       gl.disable(gl.BLEND);
     }
 
@@ -1530,7 +1538,19 @@ export class WebGL2Renderer {
     };
   }
 
+  // Context loss destroys every allocation. Old handles must never
+  // be passed to delete* on the restored context.
+  abandonContext() {
+    this.observer?.disconnect();
+    this.textures?.abandon();
+    this.gl = null;
+    this.canvas = null;
+    this.bufferList.clear();
+    this.contextAbandoned = true;
+  }
+
   dispose() {
+    if (this.contextAbandoned) return;
     this.observer?.disconnect();
     this.textures?.dispose();
     this.snapshot?.dispose();

@@ -87,3 +87,7 @@ The [road study](REALITY.md#road-material-study) exercises packed material maps 
 ### Cedar Court v5
 
 The [four-phase review](ROADMAP.md) tracks rendering, GPU scaling, environment and simulation work against 20 priorities. Use the [device protocol](REALITY.md) to qualify the experimental features before enabling them in other scenes.
+
+### Cedar Court v6
+
+District drive exercises continuous streaming. WebGL2 and WebGPU recovery preserve the CPU world. Long-run reports add frame tails, drift, streaming counts and device labels. See [test instructions](REALITY.md) for reproducible checks.

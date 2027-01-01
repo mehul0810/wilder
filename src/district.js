@@ -10,14 +10,16 @@ export class PageCache {
     this.pages = new Map();
     this.bytes = 0;
   }
+  remove(key) {
+    const page = this.pages.get(key);
+    if (!page) return;
+    this.pages.delete(key);
+    this.bytes -= page.bytes;
+    page.release();
+  }
   retain(keys) {
     const keep = new Set(keys);
-    for (const [key, page] of this.pages)
-      if (!keep.has(key)) {
-        page.release();
-        this.bytes -= page.bytes;
-        this.pages.delete(key);
-      }
+    for (const key of this.pages.keys()) if (!keep.has(key)) this.remove(key);
   }
   add(key, page) {
     if (
@@ -146,44 +148,120 @@ async function facade({ size, id }) {
   }
   return canvas.convertToBlob();
 }
+
+// Travel along the west sidewalk. Sample detail every four metres to
+// avoid uploading a new set of textures for subpixel camera motion.
+export function districtCamera(seconds) {
+  const z = 38 * Math.cos(seconds * 0.22);
+  return {
+    position: [-15, 2.8, z],
+    target: [-25, 3, z - 6],
+    station: [-15, 2.8, 4 * Math.round(z / 4)],
+  };
+}
+
 export class District {
-  constructor(scene, renderer, limit = 640 * 1024) {
+  constructor(scene, renderer, limit = 640 * 1024, makeImage = facade) {
     this.scene = scene;
     this.renderer = renderer;
     this.cache = new PageCache(limit);
+    this.makeImage = makeImage;
+    this.stats = {
+      uploads: 0,
+      evictions: 0,
+      discarded: 0,
+      peakBytes: 0,
+      peakStagedBytes: 0,
+    };
   }
-  async move(eye) {
-    const plan = districtPlan(eye, this.cache.limit);
-    this.cache.retain(plan.map((p) => p.key));
-    for (const lot of plan) {
-      if (this.cache.pages.has(lot.key)) continue;
-      const entity = building(lot);
-      let free;
-      try {
-        const image = await facade(lot);
-        free = await this.renderer.prepareModel({
-          entities: [entity],
-          images: new Map([['facade', image]]),
-        });
-      } catch {
-        entity.material = { baseColorFactor: [0.48, 0.39, 0.33, 1] };
-        free = () => this.renderer.releaseMesh(entity.mesh);
-      }
-      const id = this.scene.add(entity);
-      const rail = lot.size === 128 ? railings(lot) : null;
-      const railId = rail && this.scene.add(rail);
-      this.cache.add(lot.key, {
-        bytes: lot.cost,
-        release: () => {
-          if (rail) {
-            this.scene.remove(railId);
-            this.renderer.releaseInstances?.(rail.instances);
-            this.renderer.releaseMesh(rail.mesh);
+  get fallbacks() {
+    return [...this.cache.pages.values()].filter((p) => p.fallback).length;
+  }
+  // A single worker owns publication. Multiple moves during a decode
+  // collapse into the latest request, with at most one staged page.
+  move(eye) {
+    const key = eye?.join(',') ?? 'off';
+    if (key === this.station) return this.pending ?? Promise.resolve();
+    this.station = key;
+    this.request = eye ? districtPlan(eye, this.cache.limit) : [];
+    if (!this.pending)
+      this.pending = Promise.resolve().then(() => this.drain());
+    return this.pending;
+  }
+  async drain() {
+    try {
+      while (this.request) {
+        const plan = this.request;
+        this.request = null;
+        const wanted = new Set(plan.map((p) => p.id));
+        const resident = new Map();
+        for (const [key, page] of this.cache.pages) {
+          if (!wanted.has(page.lot.id)) this.cache.remove(key);
+          else resident.set(page.lot.id, page.lot);
+        }
+        // Downgrade first so upgrades fit. Keep the previous version
+        // drawable until its replacement has finished uploading.
+        const changes = plan.filter((p) => !this.cache.pages.has(p.key));
+        const upgrade = (p) => Number(p.cost > (resident.get(p.id)?.cost ?? 0));
+        changes.sort((a, b) => upgrade(a) - upgrade(b));
+        for (const lot of changes) {
+          const entity = building(lot);
+          let free,
+            fallback = false;
+          this.stats.peakStagedBytes = Math.max(
+            this.stats.peakStagedBytes,
+            this.cache.bytes + lot.cost,
+          );
+          try {
+            const image = await this.makeImage(lot);
+            if (this.request) break;
+            free = await this.renderer.prepareModel({
+              entities: [entity],
+              images: new Map([['facade', image]]),
+            });
+          } catch {
+            fallback = true;
+            entity.material = { baseColorFactor: [0.48, 0.39, 0.33, 1] };
+            free = () => this.renderer.releaseMesh(entity.mesh);
           }
-          this.scene.remove(id);
-          free();
-        },
-      });
+          if (this.request) {
+            free();
+            this.stats.discarded++;
+            break;
+          }
+          const old = resident.get(lot.id);
+          if (old) this.cache.remove(old.key);
+          this.publish(lot, entity, free, fallback);
+        }
+      }
+    } catch (error) {
+      this.station = null;
+      throw error;
+    } finally {
+      this.pending = null;
     }
+  }
+  publish(lot, entity, free, fallback) {
+    const id = this.scene.add(entity);
+    const rail = lot.size === 128 ? railings(lot) : null;
+    const railId = rail && this.scene.add(rail);
+    const accepted = this.cache.add(lot.key, {
+      lot,
+      fallback,
+      bytes: lot.cost,
+      release: () => {
+        this.stats.evictions++;
+        if (rail) {
+          this.scene.remove(railId);
+          this.renderer.releaseInstances?.(rail.instances);
+          this.renderer.releaseMesh(rail.mesh);
+        }
+        this.scene.remove(id);
+        free();
+      },
+    });
+    if (!accepted) throw Error('District exceeded its planned residency');
+    this.stats.uploads++;
+    this.stats.peakBytes = Math.max(this.stats.peakBytes, this.cache.bytes);
   }
 }

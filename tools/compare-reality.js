@@ -1,6 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { deepStrictEqual } from 'node:assert';
-import { frameStats } from '../src/reality-metrics.js';
+import {
+  frameStats,
+  pacingStats,
+  sampleCounts,
+} from '../src/reality-metrics.js';
 
 function readRun(path) {
   const report = JSON.parse(readFileSync(path, 'utf8'));
@@ -16,9 +20,23 @@ function readRun(path) {
     intervals,
   } = report;
   const { gpu, software, shadowSize, hdr } = renderer;
-  const current = scene === 'cedar-v5';
+  const sustained = scene === 'cedar-v6';
+  const current = sustained || scene === 'cedar-v5';
   const gl = backend === 'webgl2';
   if (
+    (sustained &&
+      (!sampleCounts.includes(report.frames) ||
+        typeof report.deviceLabel !== 'string' ||
+        report.deviceLabel.length > 100 ||
+        !Number.isFinite(report.pixelRatio) ||
+        report.pixelRatio <= 0 ||
+        !['uploads', 'evictions', 'fallbackLots', 'peakBytes'].every(
+          (key) =>
+            Number.isSafeInteger(report.streaming?.[key]) &&
+            report.streaming[key] >= 0,
+        ) ||
+        report.streaming.peakBytes < report.districtBytes ||
+        typeof renderer.transmission !== 'boolean')) ||
     (current &&
       (!['webgpu', 'webgl2'].includes(backend) ||
         !['clear', 'mist', 'rain', 'snow'].includes(report.weather) ||
@@ -36,9 +54,14 @@ function readRun(path) {
             !renderer.internalSize.every(
               (v) => Number.isInteger(v) && v > 0,
             ))))) ||
-    !['cedar-v1', 'cedar-v2', 'cedar-v3', 'cedar-v4', 'cedar-v5'].includes(
-      scene,
-    ) ||
+    ![
+      'cedar-v1',
+      'cedar-v2',
+      'cedar-v3',
+      'cedar-v4',
+      'cedar-v5',
+      'cedar-v6',
+    ].includes(scene) ||
     (scene !== 'cedar-v1' && typeof report.planarWater !== 'boolean') ||
     ((current || scene === 'cedar-v4') &&
       typeof report.asphaltMaps !== 'boolean') ||
@@ -55,13 +78,21 @@ function readRun(path) {
     size?.length !== 2 ||
     !size.every((x) => Number.isInteger(x) && x > 0) ||
     !Array.isArray(intervals) ||
-    intervals.length !== 120 ||
+    intervals.length !== (sustained ? report.frames : 120) ||
     !intervals.every((x) => Number.isFinite(x) && x > 0)
   ) {
     throw Error('Invalid Cedar Court report in ' + path);
   }
   return {
     context: {
+      ...(sustained
+        ? {
+            frames: report.frames,
+            deviceLabel: report.deviceLabel,
+            pixelRatio: report.pixelRatio,
+            streaming: report.streaming,
+          }
+        : {}),
       ...(current
         ? {
             weather: report.weather,
@@ -89,7 +120,7 @@ function readRun(path) {
       shadowSize,
       hdr,
     },
-    stats: frameStats(intervals),
+    stats: sustained ? pacingStats(intervals) : frameStats(intervals),
   };
 }
 try {
@@ -126,6 +157,8 @@ try {
   );
   if (a.context.software)
     console.warn('Software renderer. Use for integration checks only.');
+  if (!a.context.software)
+    console.warn('Check physical adapter and device conditions independently.');
   if (change > Number(limit)) process.exitCode = 1;
 } catch (error) {
   console.error(error.message);

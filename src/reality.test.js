@@ -174,4 +174,25 @@ test('regression CLI recomputes p95 and rejects mismatched reports', async (t) =
     save(candidate, 20, undefined, run);
     assert.equal(compare(), 0);
   }
+
+  const sustained = {
+    ...city,
+    scene: 'cedar-v6',
+    frames: 3600,
+    deviceLabel: 'test device',
+    pixelRatio: 2,
+    streaming: { peakBytes: 512, uploads: 5, evictions: 5, fallbackLots: 0 },
+    intervals: Array(3600).fill(16),
+  };
+  save(baseline, 20, undefined, sustained);
+  for (const [change, expected] of [
+    [{}, 0],
+    [{ frames: 120 }, 2],
+    [{ deviceLabel: 'other' }, 2],
+    [{ streaming: { ...sustained.streaming, fallbackLots: 1 } }, 2],
+    [{ intervals: Array(3600).fill(19) }, 1],
+  ]) {
+    save(candidate, 20, undefined, { ...sustained, ...change });
+    assert.equal(compare(), expected);
+  }
 });

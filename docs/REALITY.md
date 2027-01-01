@@ -1,6 +1,6 @@
 # Wilder Reality Lab
 
-## Cedar Court v5
+## Cedar Court v6
 
 Serve the repository over HTTP and open [reality.html](../reality.html). One scene unit is one metre. The site spans −50 to +50 on X and Z, with Y up. It is an original synthetic scene for testing scale, materials, motion and browser performance. It has no surveyed counterpart.
 
@@ -19,7 +19,11 @@ On WebGL2, compare **FXAA**, **Temporal AA** and **Temporal 1.5×** in **Walking
 
 ### Collect device evidence
 
-Select **Measure 120 frames**. Keep the tab visible and window size stable. The lab advances simulation by 1/60 s per frame, warms up for 12 frames, then measures 120 animation-frame intervals at fixed scale. Each run starts at the same scene time. The JSON includes raw intervals, median and p95 milliseconds, average FPS, browser, renderer string, software heuristic, render dimensions, camera, atmosphere and render stats. These intervals include browser scheduling and refresh limits. The renderer's last GPU timer sample is separate.
+Choose **Run length** and select **Measure**. A 120-frame run checks integration. The 3,600 and 18,000 frame options simulate one and five minutes respectively. Elapsed wall time depends on the device. The optional device and power mode label goes into the downloaded JSON. Avoid personal identifiers. Keep the tab visible and window size stable. The lab advances simulation by 1/60 s per frame, warms up for 12 frames, then measures the selected number of animation-frame intervals at fixed scale. Each run starts at the same scene time. The JSON includes raw intervals, median and p95 milliseconds, average FPS, browser, renderer string, software heuristic, render dimensions, camera, atmosphere and render stats. These intervals include browser scheduling and refresh limits. The renderer's last GPU timer sample is separate. WebGPU limits queued work to two submissions. Summaries include p99, worst interval, counts above 33⅓ and 50 ms, and p95 change from the first to the last 120 samples. Both windows are identical on the shortest run.
+
+Use **District drive** with **District** enabled to traverse the west sidewalk. The loader reevaluates detail at four-metre stations. Playback keeps drawing while one replacement is staged. Measurement waits for each sampled station so uploads contribute to frame pacing. Reports include peak estimated resident bytes, the maximum number of fallback facades at a station and page swaps. These figures exclude staging, driver allocations and other scene resources.
+
+**Cancel measurement**, visibility changes, resizing and graphics loss abort the run. The page restores the previous simulation time. After graphics recovery it rebuilds the renderer, district and asphalt bindings and leaves playback paused. A failed recovery can require a reload. Save the world before long tests.
 
 Record device model, OS, power mode, refresh rate, browser version, build commit and thermal conditions alongside the JSON. Verify the active adapter independently. Compare at least three runs under equivalent conditions and retain the raw files. Compare like resolutions, light, view and shadow settings. Report 4K only for a measured 3840 × 2160 drawing buffer. The current page fits the viewport and caps device pixel ratio at two. Short samples do not establish sustained throughput. Use longer device tests to check heat, memory and recovery. SwiftShader only checks browser integration.
 
@@ -42,7 +46,7 @@ Start with material, lighting, nature, urban, character and performance checks a
 
 ### Check a frame-time regression
 
-Run `node tools/compare-reality.js baseline.json candidate.json 10` on two exported reports from the same device. Reports retain their original scene version. The v5 comparison also checks weather, district settings and bytes, resolve mode and effective renderer settings. The tool recalculates p95 from the raw intervals. Exit code 1 flags a p95 increase above the supplied percentage (default 10). Exit code 2 indicates invalid input or mismatched recorded context. The threshold is a starting point for investigation. Confirm any regression across repeated runs. Browser identification strings may mask hardware differences.
+Run `node tools/compare-reality.js baseline.json candidate.json 10` on two exported reports from the same device. Reports retain their original scene version. The v6 comparison adds sample count, device label, pixel ratio and streaming results to the v5 checks for weather, district settings and bytes, resolve mode and effective renderer settings. The tool recalculates p95 from the raw intervals. Exit code 1 flags a p95 increase above the supplied percentage (default 10). Exit code 2 indicates invalid input or mismatched recorded context. The threshold is a starting point for investigation. Confirm any regression across repeated runs. Browser identification strings may mask hardware differences.
 
 ## Pool rendering study
 
@@ -87,3 +91,15 @@ Select **Road detail** and **Afternoon** in [Cedar Court](../reality.html). Rese
 The [CC0 material](../assets/asphalt/README.md) repeats every three metres. The three 512² WebP files total 212,630 bytes on disk. Once decoded, RGBA8 storage with complete mip chains takes about 4 MiB before driver overhead. The toggle keeps the maps resident for quick comparisons. The road is a separate draw in both modes. The bounce pass uses an average road color. Repeating crack patterns and the simplified car remain visible.
 
 Linux Chromium with ANGLE Vulkan SwiftShader at 583 × 328 submitted 23,979 camera triangles and 96,272 shadow triangles in each view. Blocking one map request confirmed the fallback. A separate WebGPU smoke test generated mipmaps for the WebP material and uploaded native BC7 and ETC2 KTX2 test payloads with three mip levels. These checks establish rendering and API behavior only. Measure frame time and memory on physical devices before choosing production texture budgets.
+
+
+## Repeatable graphics recovery test
+
+Serve the repository on loopback with `python3 -m http.server 3142 --bind 127.0.0.1`. With Chromium and an optional development install of `playwright-core` available to Node, run the following from the repository root.
+
+```sh
+node tools/smoke-reality.cjs
+node tools/smoke-reality.cjs --webgpu
+```
+
+Set `CHROMIUM` for a different executable or `WILDER_URL` for a different local base URL. The checks force SwiftShader. They exercise drive playback, cancellation, WebGL context loss or WebGPU device destruction, clock restoration, district eviction and a nonblank gallery capture. They are integration checks only.

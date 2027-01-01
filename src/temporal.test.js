@@ -59,3 +59,22 @@ test('temporal scaling keeps full output history and recovers from an incomplete
   assert.equal(post.width,640);
   assert.equal(post.history.length,2);
 });
+
+test('planar depth stays a renderbuffer with temporal history active', () => {
+  const renderbuffer = {};
+  const released = [];
+  const gl = new Proxy({
+    FRAMEBUFFER_COMPLETE: 1,
+    checkFramebufferStatus: () => 1,
+    createRenderbuffer: () => renderbuffer,
+    deleteRenderbuffer: v => released.push(v),
+    deleteTexture: v => assert.notEqual(v, renderbuffer),
+  }, {get:(target,key)=>target[key]??(()=>({}))});
+  const post = Object.assign(Object.create(PostProcessor.prototype), {
+    gl, hdrSupported:true, floatLinear:true, temporalProgram:{}
+  });
+  post.allocate(960,540,true);
+  assert.equal(post.bindReflection(),true);
+  post.releaseTargets();
+  assert.deepEqual(released,[renderbuffer]);
+});

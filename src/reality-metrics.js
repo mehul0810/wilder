@@ -30,3 +30,28 @@ export function frameStats(intervals) {
     meanFps: (1000 * sorted.length) / sorted.reduce((a, b) => a + b, 0),
   };
 }
+
+// Fixed sample counts keep camera and simulation paths identical even
+// when devices present frames at different rates.
+export const sampleCounts = [120, 3600, 18000];
+export function pacingStats(intervals) {
+  if (
+    !sampleCounts.includes(intervals.length) ||
+    !intervals.every((v) => Number.isFinite(v) && v > 0)
+  )
+    throw RangeError('Invalid pacing samples');
+  const sorted = [...intervals].sort((a, b) => a - b);
+  const first = frameStats(intervals.slice(0, 120));
+  const last = frameStats(intervals.slice(-120));
+  return {
+    ...frameStats(intervals),
+    elapsedMs: intervals.reduce((a, b) => a + b, 0),
+    p99Ms: sorted[Math.ceil(0.99 * sorted.length) - 1],
+    worstMs: sorted.at(-1),
+    over33ms: intervals.filter((v) => v > 1000 / 30).length,
+    over50ms: intervals.filter((v) => v > 50).length,
+    first120P95Ms: first.p95Ms,
+    last120P95Ms: last.p95Ms,
+    driftPercent: (100 * (last.p95Ms - first.p95Ms)) / first.p95Ms,
+  };
+}

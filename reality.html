@@ -36,6 +36,7 @@
               <option>Gallery</option>
               <option>Walking camera</option>
               <option>Crossing</option>
+              <option>District drive</option>
             </select></label
           >
           <label
@@ -80,7 +81,25 @@
           <button id="save">Save world</button
           ><button id="load">Restore world</button>
           <a id="switch" href="?backend=webgpu">Try WebGPU</a>
-          <button id="run">Measure 120 frames</button>
+        </div>
+        <div>
+          <label
+            >Run length
+            <select id="frames">
+              <option value="120">120 frames</option>
+              <option value="3600">3,600 frames</option>
+              <option value="18000">18,000 frames</option>
+            </select>
+          </label>
+          <label
+            >Device &amp; power mode
+            <input
+              id="device"
+              maxlength="100"
+              placeholder="Optional report label"
+            />
+          </label>
+          <button id="run">Measure</button>
         </div>
         <div>
           <label
@@ -96,6 +115,7 @@
           <button id="clear" disabled>Clear</button>
         </div>
       </fieldset>
+      <button id="stop" hidden>Cancel measurement</button>
       <output id="result"
         >Use a matched 16:9 photo or offline render. Images stay on this
         device.</output

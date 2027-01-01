@@ -239,7 +239,7 @@ export class PostProcessor {
       }
       const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      return { tex, fbo, depth, sampled: requested && useFloat, width: tw, height: th, complete };
+      return { tex, fbo, depth, sampled: withDepth && requested && useFloat, width: tw, height: th, complete };
     };
 
     let useFloat = this.hdrSupported;

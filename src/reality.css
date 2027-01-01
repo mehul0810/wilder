@@ -64,6 +64,7 @@ output {
   margin: 11px 0;
 }
 button,
+#device,
 select,
 input::file-selector-button {
   background: #273a33;

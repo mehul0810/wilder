@@ -21,7 +21,7 @@ void main(){
   if(!valid || depth >= 1.) return;
   ivec2 pixel = ivec2(vUv*vec2(textureSize(motionMap,0)));
   vec4 prev = texelFetch(motionMap,pixel,0);
-  if(prev.w <= 0.) return;
+  if(prev.w <= 0. || abs(prev.z)>prev.w) return;
   vec2 uv = prev.xy/prev.w*.5+.5;
   if(any(lessThan(uv,vec2(0))) || any(greaterThan(uv,vec2(1)))) return;
   vec4 past = texture(history,uv);
