@@ -22,10 +22,11 @@ The renderer is selected through a contract and can be replaced without changing
 
 ## Contracts and ownership
 
-- `Scene` owns entity records and ordered systems. Systems update during the fixed simulation step.
+- `Scene` owns entity records and systems. Systems update during the fixed simulation step and release their resources when the scene is disposed.
 - `GameEngine` owns the clock and selected renderer. It initializes once, starts only after a successful backend setup, and disposes owned services on shutdown.
 - A renderer implements `initialize(canvas)`, `render(scene, interpolation, metrics)`, and `dispose()`.
 - Input, assets, audio, and physics will become services behind similarly small contracts. Gameplay code should not retain renderer-specific objects.
+- `InputManager` maps keys to named actions and axes. `Camera2D` converts between world and screen coordinates.
 - Scene data uses stable IDs and serializable values. Runtime handles stay outside saved scene data.
 
 ## Feature direction

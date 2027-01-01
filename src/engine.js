@@ -8,6 +8,7 @@ export class Scene {
   remove(id) { return this.entities.delete(id); }
   addSystem(system) { this.systems.add(system); return () => this.systems.delete(system); }
   update(dt) { for (const system of this.systems) system.update?.(this, dt); }
+  dispose() { for (const system of this.systems) system.dispose?.(); this.systems.clear(); this.entities.clear(); }
 }
 
 export class Canvas2DRenderer {
@@ -46,7 +47,7 @@ export class GameEngine {
     this.state = 'running'; this.loop.start();
   }
   dispose() {
-    this.loop?.stop(); this.resources.dispose(); this.state = 'disposed';
+    this.loop?.stop(); this.scene.dispose(); this.resources.dispose(); this.state = 'disposed';
   }
 }
 
