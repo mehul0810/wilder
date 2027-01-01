@@ -19,7 +19,8 @@ void main(){
   // Store camera-space distance in history alpha. Sky has no geometry.
   result = vec4(color, depth >= 1. ? 0. : 1./world.w);
   if(!valid || depth >= 1.) return;
-  vec4 prev = texelFetch(motionMap,ivec2(gl_FragCoord.xy),0);
+  ivec2 pixel = ivec2(vUv*vec2(textureSize(motionMap,0)));
+  vec4 prev = texelFetch(motionMap,pixel,0);
   if(prev.w <= 0.) return;
   vec2 uv = prev.xy/prev.w*.5+.5;
   if(any(lessThan(uv,vec2(0))) || any(greaterThan(uv,vec2(1)))) return;

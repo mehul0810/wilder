@@ -149,6 +149,7 @@ export class GpuShadows {
           e.material &&
           e.castShadow !== false &&
           !e.material.water &&
+          !(e.material.transmission > 0) &&
           e.material.alphaMode !== 'BLEND' &&
           e.instances?.length !== 0,
       );

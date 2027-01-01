@@ -33,3 +33,29 @@ test('releasing temporal buffers on resize also discards the old camera', () => 
   assert.equal(post.frameIndex, 0);
   assert.equal(post.history, null);
 });
+
+test('temporal scaling keeps full output history and recovers from an incomplete attachment', () => {
+  let checks = 0, failure = -1;
+  const gl = new Proxy({
+    FRAMEBUFFER_COMPLETE:1,
+    checkFramebufferStatus:()=>++checks===failure?0:1,
+  }, {get:(target,key)=>target[key]??(()=>({}))});
+  const post = Object.assign(Object.create(PostProcessor.prototype), {
+    gl, hdrSupported:true, floatLinear:true, temporalProgram:{}
+  });
+  post.allocate(3840,2160,true,2/3);
+  assert.equal(post.width,2560);
+  assert.equal(post.motion.height,1440);
+  assert.equal(post.history[0].width,3840);
+  assert.equal(post.history[1].height,2160);
+  failure=checks+4;
+  post.allocate(1200,900,true,2/3);
+  assert.equal(post.history,null);
+  assert.equal(post.width,1200);
+  const count=checks;
+  post.allocate(1200,900,true,2/3);
+  assert.equal(checks,count);
+  post.allocate(960,540,true,2/3);
+  assert.equal(post.width,640);
+  assert.equal(post.history.length,2);
+});

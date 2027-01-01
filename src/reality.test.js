@@ -135,4 +135,43 @@ test('regression CLI recomputes p95 and rejects mismatched reports', async (t) =
   assert.equal(compare(), 2);
   save(candidate, 20, undefined, road);
   assert.equal(compare(), 0);
+
+  const city = {
+    ...road,
+    scene: 'cedar-v5',
+    weather: 'rain',
+    resolve: 'up',
+    city: true,
+    districtBytes: 512,
+    renderer: {
+      ...road.renderer,
+      internalSize: [427, 240],
+      temporal: true,
+      transmission: true,
+    },
+  };
+  save(baseline, 20, undefined, city);
+  for (const change of [
+    { weather: 'clear' },
+    { city: false },
+    { resolve: 'taa' },
+    { districtBytes: 500 },
+    { renderer: { ...city.renderer, temporal: false } },
+  ]) {
+    save(candidate, 20, undefined, { ...city, ...change });
+    assert.equal(compare(), 2);
+  }
+  for (const run of [
+    city,
+    {
+      ...city,
+      backend: 'webgpu',
+      resolve: 'off',
+      renderer: { gpu: 'test', software: true, softShadows: true },
+    },
+  ]) {
+    save(baseline, 20, undefined, run);
+    save(candidate, 20, undefined, run);
+    assert.equal(compare(), 0);
+  }
 });

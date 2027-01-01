@@ -33,6 +33,9 @@
               <option>Crosswalk</option>
               <option>Site</option>
               <option>Road detail</option>
+              <option>Gallery</option>
+              <option>Walking camera</option>
+              <option>Crossing</option>
             </select></label
           >
           <label
@@ -54,8 +57,29 @@
             ><input id="soft" type="checkbox" checked /> Soft shadows</label
           >
           <label><input id="asphalt" type="checkbox" /> Asphalt maps</label>
+          <label
+            >Weather
+            <select id="weather">
+              <option value="clear">Clear</option>
+              <option value="rain">Rain</option>
+              <option value="snow">Snow</option>
+              <option value="mist">Mist</option>
+            </select></label
+          >
+          <label
+            >Resolve
+            <select id="resolve">
+              <option value="off">FXAA</option>
+              <option value="taa">Temporal AA</option>
+              <option value="up">Temporal 1.5×</option>
+            </select></label
+          >
+          <label><input type="checkbox" id="city" checked />District</label>
           <button id="play">Play</button><button id="reset">Reset time</button
           ><button id="capture">Save PNG</button>
+          <button id="save">Save world</button
+          ><button id="load">Restore world</button>
+          <a id="switch" href="?backend=webgpu">Try WebGPU</a>
           <button id="run">Measure 120 frames</button>
         </div>
         <div>

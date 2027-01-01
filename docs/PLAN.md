@@ -83,3 +83,7 @@ Next, measure startup, peak memory and sustained frame times on physical desktop
 ### Cedar Court v4
 
 The [road study](REALITY.md#road-material-study) exercises packed material maps and mip filtering. Both renderers support native BC7 and ETC2 on compatible devices. Next investigate off-screen reflections for the glazing, then compare temporal stability during a moving close-up.
+
+### Cedar Court v5
+
+The [four-phase review](ROADMAP.md) tracks rendering, GPU scaling, environment and simulation work against 20 priorities. Use the [device protocol](REALITY.md) to qualify the experimental features before enabling them in other scenes.

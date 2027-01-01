@@ -77,7 +77,7 @@ fn fs(in : VSOut) -> @location(0) vec4<f32> {
   var N = normalize(in.worldNorm);
   let base = textureSample(colorMap,materialSampler,in.uv)*obj.baseColor;
   let orm = textureSample(mrMap,materialSampler,in.uv).rgb;
-  let mr = orm.gb*obj.pbr.xy;
+  var mr = orm.gb*obj.pbr.xy;
   var ao=1.;
   if(obj.surface.w>0.){
     ao=mix(1.,textureSample(occlusionMap,materialSampler,in.uv).r,obj.surface.w);
@@ -103,7 +103,11 @@ fn fs(in : VSOut) -> @location(0) vec4<f32> {
   let ndl = max(dot(N, L), 0.0);
   let skyMix = N.y * 0.5 + 0.5;
   let amb = mix(frame.skyHorizon.rgb, frame.skyZenith.rgb, skyMix) * 0.55;
-  let albedo=in.tint*base.rgb;
+  let exposed=smoothstep(.25,.92,N.y)*(1.-obj.surface.x);
+  let snow=frame.eye.w*exposed;
+  let wet=frame.lightColor.w*exposed*(1.-snow);
+  let albedo=mix(in.tint*base.rgb*(1.-.27*wet),vec3f(.82,.87,.94),snow);
+  mr=mix(vec2f(mix(mr.x,.15,wet),mr.y),vec2f(.86,0.),snow);
   let V=normalize(frame.eye.xyz-in.worldPos);
   let H=normalize(V+L);
   let nv=max(dot(N,V),.001);
@@ -119,6 +123,8 @@ fn fs(in : VSOut) -> @location(0) vec4<f32> {
   let env=mix(frame.skyHorizon.rgb,frame.skyZenith.rgb,max(reflected.y,0.));
   let lit=sunlight(in.worldPos,ndl);
   var col=diffuse*amb*ao+f0*mix(env,amb,mr.x)*(.72+.28*ao)+lit*(diffuse/3.14159+D*G*F)*frame.lightColor.rgb*ndl+emission;
+  let coat=obj.emission.w*(.04+.96*pow(1.-min(nv,1.),5.));
+  col=mix(col,env+lit*frame.lightColor.rgb*pow(nh,180.),coat);
   if (obj.surface.z > .5) {
     let grass = mix(vec3f(.09,.18,.04),vec3f(.3,.26,.22),smoothstep(.1,.55,1.-N.y));
     col *= mix(grass,vec3f(.89,.93,.98),smoothstep(56.,85.,in.worldPos.y)*smoothstep(.5,.95,N.y));
@@ -142,11 +148,13 @@ export class WebGPURenderer {
     camera,
     quality = 'balanced',
     softShadows = false,
+    adaptiveResolution = true,
     detailController = null,
     atmosphere = null,
   } = {}) {
     this.name = 'webgpu';
     this.softShadows = softShadows;
+    this.adaptiveResolution = adaptiveResolution;
     this.camera = camera;
     this.detailController = detailController;
     this.bloomEnabled = true;
@@ -256,7 +264,14 @@ export class WebGPURenderer {
       fragment: {
         module,
         entryPoint: 'fs',
-        targets: [{ format: 'rgba16float' }],
+        targets: [{
+          format: 'rgba16float',
+          blend: {
+            color: { srcFactor: 'constant', dstFactor: 'one-minus-constant' },
+            // Alpha is reserved for the water reflection mask.
+            alpha: { srcFactor: 'one', dstFactor: 'zero' },
+          },
+        }],
       },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
       depthStencil: {
@@ -362,6 +377,11 @@ export class WebGPURenderer {
 
   uploadMesh(mesh) {
     let data = this.meshCache.get(mesh);
+    if(data && data.revision!==mesh.revision){
+      this.device.queue.writeBuffer(data.pos,0,mesh.positions);
+      this.device.queue.writeBuffer(data.norm,0,mesh.normals);
+      data.revision=mesh.revision;
+    }
     if (data) return data;
     const dev = this.device;
     const pos = dev.createBuffer({
@@ -401,6 +421,7 @@ export class WebGPURenderer {
     });
     dev.queue.writeBuffer(idx, 0, indices);
     data = {
+      revision:mesh.revision,
       pos,
       uv,
       color,
@@ -418,7 +439,7 @@ export class WebGPURenderer {
     const pressure =
       this.renderStats.gpuMs ?? (metrics.frameP95 > 20 ? metrics.frameP95 : 0);
     const cost = Math.max(metrics.p95, pressure);
-    if ((this.detailController ?? this.quality).update(cost)) this.resize();
+    if (this.adaptiveResolution && (this.detailController ?? this.quality).update(cost)) this.resize();
     const detail = this.detailController?.settings();
     const dev = this.device;
     const c = this.camera.pose ?? this.camera;
@@ -436,10 +457,10 @@ export class WebGPURenderer {
     frameData.set(vp, 0);
     this.renderStats.softShadows = this.softShadows || detail?.mode === 'ultra';
     frameData.set([...sun.activeLightDir, Number(this.renderStats.softShadows)], 16);
-    frameData.set([...sun.lightColor, 0], 20);
+    frameData.set([...sun.lightColor, this.atmosphere.wetness ?? 0], 20);
     frameData.set([...sun.zenith, 0], 24);
     frameData.set([...sun.horizon, 0], 28);
-    frameData.set([...c.position, 0], 32);
+    frameData.set([...c.position, this.atmosphere.snowDepth ?? 0], 32);
     frameData.set(
       [
         this.atmosphere.time ?? 0,
@@ -541,6 +562,7 @@ export class WebGPURenderer {
         obj.data[25] = mat.metallicFactor ?? 0;
         obj.data[26] = mat.textures?.normal ? (mat.normalScale ?? 1) : 0;
         obj.data[27] = mat.alphaMode === 'MASK' ? (mat.alphaCutoff ?? 0.5) : 0;
+        obj.data[31] = mat.clearcoat ?? 0;
         obj.data.set(mat.emissiveFactor ?? [0, 0, 0], 28);
         dev.queue.writeBuffer(obj.buffer, 0, obj.data);
       }
@@ -597,17 +619,38 @@ export class WebGPURenderer {
     pass.setBindGroup(0, this.frameBind);
     pass.setBindGroup(3, this.shadows.bind);
 
+    pass.setBlendConstant([1, 1, 1, 1]);
+    const glass = [];
     let draws = 0;
     let tris = 0;
     for (const e of visible) {
       if (!e.mesh || !e.material || e.instances?.length === 0) continue;
-      draw(pass, e, false);
+      if (e.material.transmission > 0) glass.push(e);
+      else draw(pass, e, false);
       draws++;
       if (!e.instances) tris += e.mesh.indices.length / 3;
     }
     pass.setPipeline(this.skyPipeline);
     pass.setBindGroup(0, this.skyBind);
     pass.draw(3);
+    // Single-layer approximation. Blend with the rendered opaque scene
+    // in linear HDR and keep the depth of the nearest pane.
+    this.renderStats.transmission = glass.length > 0;
+    if (glass.length) {
+      pass.setPipeline(this.pipeline);
+      pass.setBindGroup(0, this.frameBind);
+      pass.setBindGroup(3, this.shadows.bind);
+      for (const e of glass) {
+        const mat = e.material;
+        const ior = mat.ior ?? 1.5;
+        const f0 = ((ior - 1) / (ior + 1)) ** 2;
+        const tint = mat.baseColorFactor ?? [1, 1, 1];
+        const opacity = tint.slice(0, 3).map(v =>
+          1 - mat.transmission * (1 - f0) * Math.pow(Math.min(1, v), mat.thickness ?? 0));
+        pass.setBlendConstant([...opacity, 1]);
+        draw(pass, e, false);
+      }
+    }
     pass.end();
     const bloom = this.bloomEnabled && (detail?.bloomEnabled ?? true);
     this.renderStats.reflections =

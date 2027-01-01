@@ -1,12 +1,15 @@
+import { bannerState, bannerMesh, poseBanner } from './banner.js';
+import { roomProbe } from './radiosity.js';
 import { LightBlockers } from './local-light.js';
 import { siteGeometry } from './site-geometry.js';
 import { createPropArchetypes, createSpruceMesh } from './props.js';
 import { planeMesh, sphereMesh } from './mesh.js';
+import { jointPalette, skin as deform } from './rig.js';
 import { nodeMatrix } from './math3d.js';
 
 export const plotSize = 100;
 const stone = { roughnessFactor: 0.81, grain: true },
-  trim = { metallicFactor: 0.6, roughnessFactor: 0.33 },
+  trim = { anisotropy: 0.34, metallicFactor: 0.6, roughnessFactor: 0.33 },
   glass = { metallicFactor: 0.76, roughnessFactor: 0.12 },
   wood = { roughnessFactor: 0.64, timber: true };
 const black = [0.022, 0.024, 0.025],
@@ -17,7 +20,26 @@ function pavilion({ box }) {
   box(stone, white, 5, 0.15, -6, 18, 0.3, 12);
   box(trim, black, 5, 3.56, -6, 18, 0.32, 12);
   box(wood, [0.4, 0.18, 0.075], 5, 3.36, -6, 17.94, 0.08, 11.94);
-  box(glass, pane, 5, 1.81, -6, 16, 3.02, 9);
+  const windowGlass = {
+    transmission: 0.91,
+    ior: 1.52,
+    thickness: 0.024,
+    roughnessFactor: 0.1,
+  };
+  box(windowGlass, [0.44, 0.77, 0.81], 5, 1.81, -1.57, 16, 3.02, 0.03);
+  box(windowGlass, [0.44, 0.77, 0.81], -2.97, 1.81, -6, 0.03, 3.02, 8.87);
+  box(stone, white, 5, 1.81, -10.45, 16, 3.02, 0.1);
+  box(stone, white, 12.95, 1.81, -6, 0.1, 3.02, 9);
+  box(wood, [0.36, 0.19, 0.09], 4.8, 1.81, -7, 0.14, 3, 6);
+  const linen = { sheen: 0.52, roughnessFactor: 0.74 };
+  for (const x of [-1.5, 0.1, 1.7]) {
+    box(linen, [0.34, 0.16, 0.08], x, 0.57, -6.4, 1.56, 0.5, 1.15);
+    box(linen, [0.45, 0.21, 0.1], x, 1, -6.9, 1.56, 0.72, 0.24);
+  }
+  box(wood, [0.34, 0.14, 0.045], 0.1, 0.72, -4.5, 2.7, 0.1, 0.85);
+  for (const x of [-1, 1.2]) box(trim, black, x, 0.48, -4.5, 0.07, 0.4, 0.58);
+  for (const x of [-1.5, 0.1, 1.7])
+    box({ emissiveFactor: [2, 1.3, 0.65] }, white, x, 3.1, -5, 0.6, 0.12, 0.6);
   for (let i = -3; i <= 13; i += 1.6)
     box(trim, black, i, 1.82, -1.48, 0.075, 3.04, 0.12);
   for (let i = -10.5; i <= -1.5; i += 1.5)
@@ -69,7 +91,11 @@ function street({ box }) {
 }
 function vehicle({ box, prism }) {
   const x = -7.6;
-  const paint = { metallicFactor: 0.53, roughnessFactor: 0.24 },
+  const paint = {
+      clearcoat: 0.86,
+      metallicFactor: 0.53,
+      roughnessFactor: 0.24,
+    },
     red = [0.45, 0.059, 0.024];
   prism(paint, red, x, 1.87, [
     [0.29, -2.19],
@@ -173,7 +199,10 @@ function garden(scene) {
       const z = kind === 'reeds' ? 1 + rand() * 6 : rand() * 88 - 44;
       if (
         kind !== 'reeds' &&
-        ((x > -19 && x < -4) || (x >= -4 && x < 17 && z > -16 && z < 19))
+        (Math.abs(x + 25) < 6 ||
+          Math.abs(x - 27) < 6 ||
+          (x > -19 && x < -4) ||
+          (x >= -4 && x < 17 && z > -16 && z < 19))
       )
         continue;
       data.push(
@@ -222,10 +251,14 @@ function walker(scene) {
   const jacket = [0.69, 0.28, 0.035],
     jeans = [0.034, 0.054, 0.086],
     skin = [0.39, 0.17, 0.096];
-  function part(color) {
+  function part(color, geometry = mesh) {
     const id = scene.add({
-      mesh,
-      material: { baseColorFactor: [...color, 1] },
+      mesh: geometry,
+      material: {
+        baseColorFactor: [...color, 1],
+        skin: color === skin ? 0.58 : 0,
+        sheen: color === jacket ? 0.38 : 0,
+      },
     });
     return (x, y, z, w, h, d, a = 0) => {
       scene.entities.get(id).modelMatrix = nodeMatrix({
@@ -235,7 +268,31 @@ function walker(scene) {
       });
     };
   }
-  const body = part(jacket),
+  const torso = {
+    ...mesh,
+    positions: mesh.positions.slice(),
+    normals: mesh.normals.slice(),
+  };
+  const joints = new Uint8Array((mesh.positions.length / 3) * 4),
+    weights = new Float32Array(joints.length);
+  for (let i = 0; i < weights.length / 4; i++) {
+    const top = (mesh.positions[i * 3 + 1] + 1) * 0.5;
+    joints[4 * i + 1] = 1;
+    weights[4 * i] = 1 - top;
+    weights[4 * i + 1] = top;
+  }
+  const hips = { rotation: [0, 0, 0, 1], translation: [0, 0, 0] };
+  const lean = (angle) => [
+    hips,
+    {
+      rotation: [0, 0, Math.sin(angle / 2), Math.cos(angle / 2)],
+      translation: [0, 0, 0],
+    },
+  ];
+  const eyes = [part(black), part(black)],
+    nose = part(skin),
+    neck = part(skin);
+  const body = part(jacket, torso),
     head = part(skin),
     hair = part(black);
   const sides = [-1, 1].map((s) => {
@@ -292,6 +349,23 @@ function walker(scene) {
     const z = ((t * 1.28 + 49) % 96) - 48;
     const y = sides[0](t, z);
     sides[1](t, z);
+    deform(
+      torso,
+      mesh,
+      joints,
+      weights,
+      jointPalette(
+        [{}, { parent: 0 }],
+        lean(-0.12),
+        lean(0.12),
+        0.5 + 0.5 * Math.sin(t * 6.283),
+      ),
+    );
+    eyes.forEach((eye, i) =>
+      eye(i * 0.078 - 0.039, y + 0.748, z + 0.138, 0.012, 0.009, 0.008),
+    );
+    nose(0, y + 0.718, z + 0.144, 0.019, 0.027, 0.021);
+    neck(0, y + 0.61, z, 0.071, 0.086, 0.072);
     body(0, y + 0.28, z, 0.207, 0.37, 0.148);
     head(0, y + 0.734, z + 0.03, 0.106, 0.15, 0.12);
     hair(0, y + 0.8, z + 0.006, 0.113, 0.101, 0.12);
@@ -310,6 +384,40 @@ export function buildSite(scene) {
     plotSize,
   );
   pavilion(geometry);
+  scene.probe = roomProbe(
+    [5, 1.8, -6],
+    [8, 1.6, 4.6],
+    [
+      {
+        p: [5, 0.3, -5],
+        n: [0, 1, 0],
+        color: white,
+        area: 140,
+        exposure: 0.32,
+      },
+      {
+        p: [5, 3.3, -6],
+        n: [0, -1, 0],
+        color: [0.4, 0.18, 0.075],
+        area: 140,
+        exposure: 0,
+      },
+      {
+        p: [5, 1.8, -10.4],
+        n: [0, 0, 1],
+        color: white,
+        area: 48,
+        exposure: 0.23,
+      },
+      {
+        p: [12.9, 1.8, -6],
+        n: [-1, 0, 0],
+        color: white,
+        area: 27,
+        exposure: 0.25,
+      },
+    ],
+  );
   street(geometry);
   vehicle(geometry);
   geometry.flush();
@@ -342,5 +450,62 @@ export function buildSite(scene) {
   for (const x of [-8.47, -6.73])
     for (const z of [-1.38, 1.38])
       blockers.add([x, 0.24, z], [0.24, 0.39, 0.38], 0.31, 0.91);
-  return walker(scene);
+  const pose = walker(scene);
+  const moving = [];
+  const traffic = siteGeometry({
+    add: (e) => moving.push(scene.entities.get(scene.add(e))),
+  });
+  vehicle(traffic);
+  traffic.flush();
+  const buoy = scene.entities.get(
+    scene.add({
+      mesh: sphereMesh(12, 18),
+      material: { baseColorFactor: [0.87, 0.19, 0.045, 1], clearcoat: 0.45 },
+      position: [7, 0.28, 5],
+      scale: [0.12, 0.12, 0.12],
+    }),
+  );
+  const lamp = { emissiveFactor: [1, 0, 0] };
+  const banner = bannerMesh();
+  poseBanner(banner, bannerState());
+  scene.add({
+    mesh: banner,
+    position: [-3.55, 3.16, -0.34],
+    material: { baseColorFactor: [0.84, 0.17, 0.042, 1], sheen: 0.62 },
+  });
+  const signal = siteGeometry(scene);
+  signal.box(trim, black, -3.55, 1.75, -0.34, 0.055, 3, 0.055);
+  signal.box(trim, black, -13.94, 1.58, -5, 0.11, 3, 0.11);
+  signal.box(lamp, white, -13.94, 3, -5, 0.28, 0.31, 0.24);
+  signal.flush();
+  const flowers = scene.entities.get(
+    scene.add({
+      mesh: sphereMesh(5, 7),
+      material: { baseColorFactor: [0.93, 0.46, 0.1, 1], foliage: true },
+      instances: new Float32Array(8 * 48),
+    }),
+  );
+  for (let i = 0; i < 48; i++)
+    flowers.instances.set(
+      [14.6 + Math.sin(i * 1.4), 0.18, 1 + i * 0.14, 0.07, 0, 1, 1, 1],
+      8 * i,
+    );
+  return (t, life) => {
+    pose(life ? life.resident.distance / 1.28 : t);
+    if (life) poseBanner(banner, life.banner);
+    const car = life?.traffic;
+    const matrix = nodeMatrix({
+      translation: [-19.3, car?.heave ?? 0, car?.z ?? 6],
+      rotation: [0, 1, 0, 0],
+    });
+    for (const e of moving) e.modelMatrix = matrix;
+    buoy.position[1] = life?.float.y ?? 0.28;
+    lamp.emissiveFactor = t % 18 < 7 ? [3, 0.02, 0.01] : [0.02, 2, 0.08];
+    flowers.material.baseColorFactor = [
+      0.4 + (life?.growth ?? 0.6) * 0.55,
+      0.4,
+      0.09,
+      1,
+    ];
+  };
 }

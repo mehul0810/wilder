@@ -27,9 +27,22 @@ export function createPbrMaterial({
   alphaCutoff = 0.5,
   occlusionStrength = 1,
   normalScale = 1.0,
+  transmission = 0,
+  ior = 1.5,
+  thickness = 0,
+  clearcoat = 0,
+  sheen = 0,
+  anisotropy = 0,
 } = {}) {
   if (!['OPAQUE', 'MASK', 'BLEND'].includes(alphaMode))
     throw new Error(`Unsupported alpha mode: ${alphaMode}`);
+  if (
+    !Number.isFinite(ior) ||
+    ior < 1 ||
+    !Number.isFinite(thickness) ||
+    thickness < 0
+  )
+    throw new RangeError('Invalid IOR or thickness');
   const bindings = {};
   for (const [slot, binding] of Object.entries(textures)) {
     if (!binding || typeof binding.uri !== 'string' || !binding.uri)
@@ -46,6 +59,12 @@ export function createPbrMaterial({
   }
   return Object.freeze({
     name,
+    transmission: factor(transmission, 'transmission'),
+    ior,
+    thickness,
+    clearcoat: factor(clearcoat, 'clearcoat'),
+    sheen: factor(sheen, 'sheen'),
+    anisotropy: factor(anisotropy, 'anisotropy'),
     workflow: 'metallic-roughness',
     baseColorFactor: vec(baseColorFactor, 4, 'baseColorFactor'),
     metallicFactor: factor(metallicFactor, 'metallicFactor'),

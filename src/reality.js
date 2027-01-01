@@ -1,3 +1,7 @@
+import { WebGPURenderer } from './webgpu-renderer.js';
+import { District } from './district.js';
+import { initialLife, advanceLife, restoreLife, step } from './life.js';
+import { WEATHER_PRESETS } from './weather.js';
 import { Scene, GameEngine } from './engine.js';
 import { WebGL2Renderer } from './webgl2-renderer.js';
 import { asphalt, loadAsphalt } from './asphalt.js';
@@ -12,6 +16,9 @@ const views = [
   [[-13, 1.68, -7], [-6.6, 1, 1], 30],
   [[0, 108, 0.01], [0, 0, 0], 20],
   [[-9.55, 0.72, 4.5], [-8.85, 0.12, 1.4], 29],
+  [[-3.7, 1.62, 3.2], [0.28, 1.46, -4.6], 31],
+  [[-6, 1.65, 8], [0, 1.6, -4], 28],
+  [[-15, 1.68, -12], [-10, 1.2, -2], 31],
 ];
 const scene = new Scene(),
   camera = {},
@@ -22,7 +29,9 @@ const scene = new Scene(),
     windSpeed: 0.65,
     cloudCover: 0.32,
   };
-const renderer = new WebGL2Renderer({
+const gpu = new URLSearchParams(location.search).get('backend') === 'webgpu';
+const Backend = gpu ? WebGPURenderer : WebGL2Renderer;
+const renderer = new Backend({
   camera,
   atmosphere: sky,
   quality: 'ultra',
@@ -33,6 +42,18 @@ const renderer = new WebGL2Renderer({
 });
 const engine = new GameEngine({ scene, renderers: [renderer] });
 const pose = buildSite(scene);
+const district = new District(scene, renderer);
+let life = initialLife();
+function resetLife() {
+  life = initialLife();
+  time = 0;
+  renderer.post?.invalidateHistory?.();
+}
+async function streamCity() {
+  if ($('city').checked) await district.move(views[$('view').selectedIndex][0]);
+  else district.cache.retain([]);
+}
+
 const road = [...scene.entities.values()].find(
   (e) => e.material === roadFallback,
 );
@@ -46,9 +67,25 @@ const photo = $('photo'),
 function draw() {
   const [position, target, mm] = views[$('view').selectedIndex];
   Object.assign(camera, { position, target, mm, fov: verticalFov(mm) });
+  if ($('view').selectedIndex === 6)
+    camera.position = [
+      -5.7 + Math.sin(time * 0.4) * 0.8,
+      1.65 + 0.028 * Math.sin(time * 10),
+      5 + 4 * Math.cos(time * 0.36),
+    ];
+  const weather = $('weather').value;
+  if (Math.round(time / step) < life.tick) life = initialLife();
+  while (life.tick < Math.round(time / step)) advanceLife(life, weather);
+  Object.assign(sky, WEATHER_PRESETS[weather], {
+    wetness: life.wet,
+    snowDepth: life.snow,
+    volumetric: weather !== 'clear',
+  });
+  renderer.temporalEnabled = $('resolve').value !== 'off';
+  renderer.temporalScale = $('resolve').value === 'up' ? 2 / 3 : 1;
   sky.hour = [15.7, 8.4, 17.45][$('light').selectedIndex];
   sky.time = time;
-  pose(time);
+  pose(time, life);
   road.material = $('asphalt').checked ? asphalt : roadFallback;
   road.bounceColor = road.material === asphalt ? [0.11, 0.11, 0.1] : null;
   renderer.planarWater = $('reflection').checked;
@@ -57,21 +94,38 @@ function draw() {
   renderer.render(scene, 0, { p95: 0 });
   const { software, triangles } = renderer.renderStats;
   status.textContent = [
+    renderer.name,
     mm + ' mm',
+    district.cache.pages.size +
+      ' lots · ' +
+      Math.round(district.cache.bytes / 1024) +
+      ' KiB budgeted',
+    'Wet ' +
+      Math.round(life.wet * 100) +
+      '% · snow ' +
+      Math.round(life.snow * 100) +
+      '%',
     time.toFixed(2) + ' s',
     canvas.width + ' × ' + canvas.height,
-    triangles +
-      ' triangles (' +
-      renderer.renderStats.reflectionTriangles +
-      ' reflected)',
-    renderer.renderStats.reflectionDraws + ' reflection draws',
-    renderer.renderStats.shadowTriangles +
-      ' shadow triangles (' +
-      renderer.renderStats.shadowTrianglesSkipped +
-      ' skipped)',
-    renderer.renderStats.bounceSamples
-      ? renderer.renderStats.bounceBytes / 1048576 + ' MiB bounce map'
-      : 'Local lighting',
+    ...(gpu
+      ? [renderer.renderStats.drawCalls + ' GPU draws']
+      : [
+          renderer.renderStats.internalSize.join('×') +
+            ' → ' +
+            (renderer.renderStats.temporal ? 'temporal' : 'FXAA'),
+          triangles +
+            ' triangles (' +
+            renderer.renderStats.reflectionTriangles +
+            ' reflected)',
+          renderer.renderStats.reflectionDraws + ' reflection draws',
+          renderer.renderStats.shadowTriangles +
+            ' shadow triangles (' +
+            renderer.renderStats.shadowTrianglesSkipped +
+            ' skipped)',
+          renderer.renderStats.bounceSamples
+            ? renderer.renderStats.bounceBytes / 1048576 + ' MiB bounce map'
+            : 'Local lighting',
+        ]),
     renderer.renderStats.softShadows ? 'Soft shadows' : 'Fixed shadows',
     software ? 'Software renderer' : 'Hardware unverified',
   ].join('  ·  ');
@@ -109,7 +163,7 @@ function pause() {
 }
 let animation;
 function animate(now) {
-  time += (now - (previous ?? now)) / 1000;
+  time += Math.min(0.25, (now - (previous ?? now)) / 1000);
   previous = now;
   draw();
   animation = requestAnimationFrame(animate);
@@ -128,6 +182,9 @@ async function measure() {
   pause();
   measuring = true;
   controls.disabled = true;
+  const saved = life;
+  life = initialLife();
+  renderer.post?.invalidateHistory?.();
   const start = time,
     intervals = [];
   let last,
@@ -152,13 +209,17 @@ async function measure() {
     }
     const stats = frameStats(intervals);
     const report = {
-      scene: 'cedar-v4',
+      scene: 'cedar-v5',
+      resolve: $('resolve').value,
+      weather: $('weather').value,
+      city: $('city').checked,
+      districtBytes: district.cache.bytes,
       asphaltMaps: $('asphalt').checked,
       planarWater: renderer.planarWater,
       view: $('view').value,
       camera,
       sky,
-      backend: 'webgl2',
+      backend: renderer.name,
       browser: navigator.userAgent,
       size,
       renderer: renderer.renderStats,
@@ -184,15 +245,30 @@ async function measure() {
   } finally {
     document.removeEventListener('visibilitychange', abort);
     window.removeEventListener('resize', abort);
+    life = saved;
     time = start;
+    renderer.post?.invalidateHistory?.();
     measuring = false;
     controls.disabled = false;
     refresh();
   }
 }
 async function start() {
+  if (gpu) {
+    $('switch').textContent = 'Use WebGL2';
+    $('switch').href = '?backend=webgl2';
+    $('resolve').disabled =
+      $('reflection').disabled =
+      $('bounce').disabled =
+        true;
+    $('reflection').checked = $('bounce').checked = false;
+    $('resolve').options[0].textContent = 'Native';
+    document.querySelector('main p').textContent =
+      '100 × 100 m / WebGPU comparison · blended glazing, screen-space water, no precipitation particles';
+  }
   await engine.initialize(canvas);
-  if (renderer.renderStats.software) renderer.createShadowTargets(1024);
+  await streamCity();
+  if (!gpu && renderer.renderStats.software) renderer.createShadowTargets(1024);
   try {
     await loadAsphalt(renderer, road);
     $('asphalt').checked = true;
@@ -202,22 +278,68 @@ async function start() {
     $('asphalt').parentElement.append(' (unavailable)');
     console.warn(error);
   }
-  $('asphalt').onchange =
+  $('resolve').onchange =
+    $('asphalt').onchange =
     $('bounce').onchange =
     $('soft').onchange =
     $('reflection').onchange =
       () => {
         pause();
+        renderer.post?.invalidateHistory?.();
         refresh();
       };
-  $('view').onchange = $('light').onchange = () => {
-    pause();
-    clear();
+  $('weather').onchange = () => {
+    renderer.post?.invalidateHistory?.();
     refresh();
   };
+  $('save').onclick = () => {
+    try {
+      localStorage.setItem(
+        'wilder-cedar-v5',
+        JSON.stringify({ life, weather: $('weather').value }),
+      );
+      result.textContent = 'World saved on this device.';
+    } catch {
+      result.textContent = 'Local storage unavailable.';
+    }
+  };
+  $('load').onclick = () => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('wilder-cedar-v5'));
+      if (
+        !Array.from($('weather').options).some((o) => o.value === saved.weather)
+      )
+        throw Error();
+      const next = restoreLife(JSON.stringify(saved.life));
+      pause();
+      life = next;
+      time = life.tick * step;
+      $('weather').value = saved.weather;
+      renderer.post?.invalidateHistory?.();
+      refresh();
+      result.textContent = 'World restored.';
+    } catch {
+      result.textContent = 'No valid saved world found.';
+    }
+  };
+  $('view').onchange =
+    $('city').onchange =
+    $('light').onchange =
+      async () => {
+        renderer.post?.invalidateHistory?.();
+        pause();
+        clear();
+        controls.disabled = true;
+        try {
+          await streamCity();
+          refresh();
+        } finally {
+          controls.disabled = false;
+        }
+      };
   $('reset').onclick = () => {
     pause();
-    time = 0;
+    resetLife();
     refresh();
   };
   $('play').onclick = () => {

@@ -16,10 +16,32 @@ function readRun(path) {
     intervals,
   } = report;
   const { gpu, software, shadowSize, hdr } = renderer;
+  const current = scene === 'cedar-v5';
+  const gl = backend === 'webgl2';
   if (
-    !['cedar-v1', 'cedar-v2', 'cedar-v3', 'cedar-v4'].includes(scene) ||
+    (current &&
+      (!['webgpu', 'webgl2'].includes(backend) ||
+        !['clear', 'mist', 'rain', 'snow'].includes(report.weather) ||
+        !(gl ? ['off', 'taa', 'up'] : ['off']).includes(report.resolve) ||
+        typeof report.city !== 'boolean' ||
+        !Number.isSafeInteger(report.districtBytes) ||
+        report.districtBytes < 0 ||
+        typeof renderer.softShadows !== 'boolean' ||
+        (gl &&
+          (![0, 16].includes(renderer.bounceSamples) ||
+            typeof renderer.temporal !== 'boolean' ||
+            typeof renderer.transmission !== 'boolean' ||
+            !Array.isArray(renderer.internalSize) ||
+            renderer.internalSize.length !== 2 ||
+            !renderer.internalSize.every(
+              (v) => Number.isInteger(v) && v > 0,
+            ))))) ||
+    !['cedar-v1', 'cedar-v2', 'cedar-v3', 'cedar-v4', 'cedar-v5'].includes(
+      scene,
+    ) ||
     (scene !== 'cedar-v1' && typeof report.planarWater !== 'boolean') ||
-    (scene === 'cedar-v4' && typeof report.asphaltMaps !== 'boolean') ||
+    ((current || scene === 'cedar-v4') &&
+      typeof report.asphaltMaps !== 'boolean') ||
     (['cedar-v3', 'cedar-v4'].includes(scene) &&
       (typeof renderer.softShadows !== 'boolean' ||
         ![0, 16].includes(renderer.bounceSamples))) ||
@@ -40,6 +62,17 @@ function readRun(path) {
   }
   return {
     context: {
+      ...(current
+        ? {
+            weather: report.weather,
+            resolve: report.resolve,
+            city: report.city,
+            districtBytes: report.districtBytes,
+            internalSize: renderer.internalSize,
+            temporal: renderer.temporal,
+            transmission: renderer.transmission,
+          }
+        : {}),
       asphaltMaps: report.asphaltMaps,
       planarWater: report.planarWater,
       softShadows: renderer.softShadows,

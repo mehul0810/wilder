@@ -1,3 +1,4 @@
+import { OpaqueSnapshot, opticsShader } from './optics.js';
 import { captureFragment, setReflectiveTarget, shadowLighting } from './reflective-shadow.js';
 import { InstanceVisibility } from './instance-visibility.js';
 import { localLight } from './local-light.js';
@@ -217,6 +218,8 @@ uniform sampler2D uReflection;
 uniform vec2 uPixelSize;
 uniform float uFoliageWrap;
 uniform float uWetness;
+uniform float uSnowDepth;
+uniform vec3 probeCenter, probeHalf, probeLight;
 uniform float uSunDim;
 uniform float uAlphaCutoff;
 uniform float uNormalScale;
@@ -230,6 +233,7 @@ layout(location=1) out vec4 motion;
 
 ${lighting}
 ${localLight}
+${opticsShader}
 ${shadowLighting}
 
 float sampleTerrainH(vec2 wp) {
@@ -358,7 +362,9 @@ void main() {
     if (uPlanar) {
       // Small, short ripples on sheltered water. Leave open lakes unchanged.
       vec2 ripple = vec2(n3 - 0.5, skyNoise(wp * 3.2 - t * 0.36) - 0.5);
-      wN = normalize(vec3(wN.x * 0.15 + ripple.x * 0.05, 1.0, wN.z * 0.15 + ripple.y * 0.05));
+      // Height derivatives of the buoyancy field in life.js.
+      vec2 slope = vec2(.0462*cos(wp.x*2.2+t*2.),.0372*cos(wp.y*3.1-t*2.4));
+      wN = normalize(vec3(-slope.x + ripple.x * 0.05, 1.0, -slope.y + ripple.y * 0.05));
     }
     float floorH = sampleTerrainH(wp);
     float waterDepth = max(uWaterLevel - floorH, 0.0);
@@ -510,10 +516,26 @@ void main() {
     rough = mix(rough, max(0.18, rough * 0.45), uWetness * 0.5);
   }
 
+  vec3 tangent = normalize(abs(N.y)<.98 ? cross(N,vec3(0.,1.,0.)) : cross(N,vec3(0.,0.,1.)));
+  rough *= 1.-fabric.y*.55*abs(dot(tangent,normalize(V+L)));
+  float snowCover=uSnowDepth*smoothstep(.45,.95,N.y);
+  albedo=mix(albedo,vec3(.82,.87,.96),snowCover);
+  rough=mix(rough,.68,snowCover);
   vec3 bounced = localIrradiance(worldPosition, N, L, ao);
   float sh = visibility(N, L);
   vec3 color = shadeEx(N, V, L, effLightColor, albedo, metal, rough, sh, ao, uFoliageWrap) + emission;
   vec3 indirect = useBounce ? incidentBounce(N) * ao : bounced * .35;
+  if(useBounce && probeHalf.x>0.){
+    vec3 distanceToWall=probeHalf-abs(worldPosition-probeCenter);
+    indirect+=probeLight*ao*smoothstep(-.25,.25,min(distanceToWall.x,min(distanceToWall.y,distanceToWall.z)));
+  }
+  float rim=pow(1.-clamp(dot(N,V),0.,1.),5.);
+  if(optics.w>0.){
+    float coat=optics.w*(.04+.96*rim);
+    color=mix(color,radiance(reflect(-V,N),0.)+effLightColor*sh*pow(max(dot(N,normalize(V+L)),0.),220.)*6.,coat);
+  }
+  color+=albedo*(fabric.x*rim+fabric.z*max(0.,dot(-N,L))*.28)*effLightColor;
+  if(optics.x>0.)color=glazing(worldPosition,N,V,albedo,color);
   color += indirect * effLightColor * albedo * (1.0 - metal) / PI;
   if (uApplyFog) {
     color = applyAerialFog(color, worldPosition, eye);
@@ -701,8 +723,9 @@ export class WebGL2Renderer {
       'uFadeInStart', 'uFadeInEnd', 'uFadeOutStart', 'uFadeOutEnd',
       'blockerCount', 'blockerCenter[0]', 'blockerExtent[0]', 'blockerColor[0]',
       'occlusionMap', 'occlusionStrength', 'useBounce', 'softShadows', 'lightToWorld', 'shadowSpan', 'fluxMap',
+      'opaqueColor','opaqueDepth','opticsVP','optics','fabric',
       'uMirrored', 'uPlanar', 'uReflection', 'uPixelSize',
-      'uSurfaceMode', 'uWaterLevel', 'uFoliageWrap', 'uWetness', 'uSunDim',
+      'probeCenter','probeHalf','probeLight','uSnowDepth','uSurfaceMode', 'uWaterLevel', 'uFoliageWrap', 'uWetness', 'uSunDim',
       'uAlphaCutoff', 'uNormalScale', 'uSnowCap', 'uApplyFog', 'uUseDither',
       'uSunDir', 'uLightDir', 'uLightColor', 'uSkyZenith', 'uSkyHorizon',
       'uGroundBounce', 'uDayFactor', 'uHorizonGlow', 'uNightFactor',
@@ -753,6 +776,9 @@ export class WebGL2Renderer {
     gl.uniform1i(this.locations.uReflection, 8);
     gl.uniform1i(this.locations.fluxMap, 9);
     gl.uniform1i(this.locations.occlusionMap, 10);
+    gl.uniform1i(this.locations.opaqueColor, 11);
+    gl.uniform1i(this.locations.opaqueDepth, 12);
+    this.snapshot=new OpaqueSnapshot(gl);
 
     this.observer = new ResizeObserver(() => this.resize());
     this.observer.observe(canvas);
@@ -832,13 +858,21 @@ export class WebGL2Renderer {
       this.canvas.width = d.width;
       this.canvas.height = d.height;
     }
-    this.post?.allocate(d.width, d.height, this.temporalEnabled);
+    this.post?.allocate(d.width, d.height, this.temporalEnabled, this.temporalScale);
     this.renderStats.hdr = !!this.post?.isHdr;
     this.gl.viewport(0, 0, d.width, d.height);
   }
 
   mesh(mesh) {
     let data = this.buffers.get(mesh);
+    if(data && data.revision!==mesh.revision){
+      const gl=this.gl
+      for(const key of ['position','normal']){
+        gl.bindBuffer(gl.ARRAY_BUFFER,data[key])
+        gl.bufferSubData(gl.ARRAY_BUFFER,0,mesh[key+'s'])
+      }
+      data.revision=mesh.revision
+    }
     if (data) return data;
     const gl = this.gl;
     data = {};
@@ -856,6 +890,7 @@ export class WebGL2Renderer {
       gl.bindBuffer(target, data[key]);
       gl.bufferData(target, array, gl.STATIC_DRAW);
     }
+    data.revision=mesh.revision;
     data.count = mesh.indices.length;
     data.indexType =
       mesh.indices instanceof Uint32Array
@@ -1035,7 +1070,7 @@ export class WebGL2Renderer {
     gl.uniformMatrix4fv(this.depthLocations.lightViewProjection, false, matrix);
 
     for (const e of scene.visible?.(matrix) ?? scene.entities.values()) {
-      if (!e.mesh || !e.material || e.castShadow === false || e.material.water) continue;
+      if (!e.mesh || !e.material || e.castShadow === false || e.material.water || e.material.transmission>0) continue;
       gl.uniform1f(this.depthLocations.uWindAmp, e.material.windAmp ?? 0);
       if (target.flux) {
         const base = e.bounceColor ?? e.material.baseColorFactor ?? [1,1,1];
@@ -1114,6 +1149,12 @@ export class WebGL2Renderer {
     gl.activeTexture(gl.TEXTURE9);
     gl.bindTexture(gl.TEXTURE_2D, flux || null);
     gl.uniform1i(this.locations.useBounce, flux ? 1 : 0);
+    const probe = flux && scene.probe;
+    if (probe) {
+      gl.uniform3fv(this.locations.probeCenter, probe.center);
+      gl.uniform3fv(this.locations.probeHalf, probe.halfSize);
+      gl.uniform3fv(this.locations.probeLight, probe.sample(sun.activeLightDir));
+    } else gl.uniform3f(this.locations.probeHalf, 0, 0, 0);
     gl.uniform1i(this.locations.softShadows, this.renderStats.softShadows ? 1 : 0);
     gl.uniform2f(this.locations.shadowSpan, 2 * nearExtent, 2 * nearDepth);
     if (flux) gl.uniformMatrix4fv(this.locations.lightToWorld, false, invertMat4(lightVP0));
@@ -1129,6 +1170,7 @@ export class WebGL2Renderer {
     gl.uniform1i(this.locations.shadowsEnabled, this.shadows && this.shadowCascades ? 1 : 0);
     gl.uniform1f(this.locations.uWindSpeed, this.atmosphere.windSpeed ?? 1.0);
     gl.uniform1f(this.locations.uWaterLevel, this.atmosphere.waterLevel ?? 0.0);
+    gl.uniform1f(this.locations.uSnowDepth,this.atmosphere.snowDepth??0);
     gl.uniform1f(this.locations.uWetness, this.atmosphere.wetness ?? 0.0);
     gl.uniform1f(this.locations.uSunDim, this.atmosphere.sunDim ?? 1.0);
     gl.uniform1i(this.locations.uApplyFog, this.fogEnabled ? 1 : 0);
@@ -1168,10 +1210,12 @@ export class WebGL2Renderer {
         waterEntities.push(e);
         continue;
       }
-      if (e.material.alphaMode === 'BLEND') {
+      if (e.material.alphaMode === 'BLEND' || (!mirrored && e.material.transmission>0)) {
         blendEntities.push(e);
         continue;
       }
+      gl.uniform4f(this.locations.optics,0,1,0,e.material.clearcoat??0);
+      gl.uniform3f(this.locations.fabric,e.material.sheen??0,e.material.anisotropy??0,e.material.skin??0);
       const mode = e.material.terrain ? 1 : e.material.timber ? 4 : e.material.grain ? 3 : 0;
       if (e.instances) {
         if (e.bounds && !intersectsBoxFrustum(e.bounds.min, e.bounds.max, viewProjection)) {
@@ -1311,7 +1355,7 @@ export class WebGL2Renderer {
     this.renderStats.bounceSamples = this.shadows && this.shadowCascades?.[0]?.flux ? 16 : 0;
     this.renderStats.bounceBytes = this.renderStats.bounceSamples ? 4 * this.shadowSize ** 2 : 0;
     this.renderStats.softShadows = Boolean(this.shadows && this.shadowCascades && (this.softShadows || detail?.mode === 'ultra'));
-    this.post.allocate(this.canvas.width, this.canvas.height, this.temporalEnabled);
+    this.post.allocate(this.canvas.width, this.canvas.height, this.temporalEnabled, this.temporalScale);
     const projection = perspective(c.fov, this.canvas.width / this.canvas.height, 0.25, this.far);
     this.post.jitter(projection);
     const view = lookAt(c.position, c.target);
@@ -1350,13 +1394,33 @@ export class WebGL2Renderer {
       instances += reflected.instances;
       gl.activeTexture(gl.TEXTURE8);
       gl.bindTexture(gl.TEXTURE_2D, target.tex);
-      gl.uniform2f(this.locations.uPixelSize, 1 / this.canvas.width, 1 / this.canvas.height);
+      gl.uniform2f(this.locations.uPixelSize, 1 / this.post.width, 1 / this.post.height);
+    }
+    const glass = blendEntities.some(e=>e.material.transmission>0);
+    gl.activeTexture(gl.TEXTURE11);
+    const captured=glass && this.snapshot.capture(this.post.targets.scene,this.post.isHdr);
+    if(!glass && this.snapshot.fbo)this.snapshot.dispose();
+    this.renderStats.transmission=captured;
+    this.renderStats.internalSize=[this.post.width,this.post.height];
+    this.renderStats.temporal=!!this.post.history;
+    if(captured){
+      gl.activeTexture(gl.TEXTURE11);
+      gl.bindTexture(gl.TEXTURE_2D,this.snapshot.color);
+      gl.activeTexture(gl.TEXTURE12);
+      gl.bindTexture(gl.TEXTURE_2D,this.snapshot.depth);
+      gl.uniformMatrix4fv(this.locations.opticsVP,false,viewProjection);
     }
     // Translucent glTF blend & reflective water passes
     if (waterEntities.length > 0 || blendEntities.length > 0) {
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       for (const e of blendEntities) {
+        const mat=e.material;
+        gl.uniform4f(this.locations.optics,captured ? mat.transmission??0:0,mat.ior??1.5,mat.thickness??0,mat.clearcoat??0);
+        gl.uniform3f(this.locations.fabric,mat.sheen??0,mat.anisotropy??0,mat.skin??0);
+        gl.uniform1f(this.locations.uFoliageWrap,0);
+        gl.uniform1i(this.locations.uSnowCap,0);
+        gl.uniform1f(this.locations.uNormalScale,mat.normalScale??1);
         const model = this.model(e);
         const m = this.bindGeometry(e.mesh, this.locations, null);
         gl.uniform1i(this.locations.uInstanced, 0);
@@ -1469,6 +1533,7 @@ export class WebGL2Renderer {
   dispose() {
     this.observer?.disconnect();
     this.textures?.dispose();
+    this.snapshot?.dispose();
     this.post?.dispose();
     this.setEnvironment(null);
     this.releaseShadowTargets();

@@ -1,10 +1,14 @@
 # Wilder Reality Lab
 
-## Cedar Court v4
+## Cedar Court v5
 
 Serve the repository over HTTP and open [reality.html](../reality.html). One scene unit is one metre. The site spans −50 to +50 on X and Z, with Y up. It is an original synthetic scene for testing scale, materials, motion and browser performance. It has no surveyed counterpart.
 
-The street is 8 m wide with two 2 m sidewalks. The pavilion has an 18 × 12 m roof. The pool measures 10 × 8 m between coping centres. The parked car is a static model. The pedestrian uses two 45 cm segments per leg, a one-second stride and a walking speed of 1.28 m/s. The pedestrian wraps at the ends of the path. The foliage is instanced and seeded. Static geometry is grouped by finish. Water uses an assumed depth and optionally reflects the opaque scene. Glazing is opaque and reflective. The pedestrian is a jointed mannequin.
+The street is 8 m wide with two 2 m sidewalks. The pavilion has an 18 × 12 m roof. The pool measures 10 × 8 m between coping centres. The parked car is a static model. The pedestrian uses two 45 cm segments per leg, a one-second stride and a walking speed of 1.28 m/s. The pedestrian wraps at the ends of the path. The foliage is instanced and seeded. Static geometry is grouped by finish. Water uses an assumed depth and optionally reflects the opaque scene. The Gallery view exposes WebGL2 refraction and the [WebGPU comparison](../reality.html?backend=webgpu) uses blended glass. The pedestrian is a jointed mannequin with a skinned jacket.
+
+Use **Play** to advance weather, traffic and the resident. **Save world** stores a snapshot in this browser for this origin. **Restore world** restores simulation and weather while keeping the current camera and render settings. **Reset time** restarts the simulation. Change **District** to compare scene load with and without the modular buildings. The displayed budget estimates district resources only.
+
+On WebGL2, compare **FXAA**, **Temporal AA** and **Temporal 1.5×** in **Walking camera** during playback. Read the actual internal and output dimensions in the status line. See the [20-priority review](ROADMAP.md) for current limitations.
 
 ### Reproduce a comparison
 
@@ -38,7 +42,7 @@ Start with material, lighting, nature, urban, character and performance checks a
 
 ### Check a frame-time regression
 
-Run `node tools/compare-reality.js baseline.json candidate.json 10` on two exported reports from the same device. The tool recalculates p95 from the raw intervals. Exit code 1 flags a p95 increase above the supplied percentage (default 10). Exit code 2 indicates invalid input or mismatched recorded context. The threshold is a starting point for investigation. Confirm any regression across repeated runs. Browser identification strings may mask hardware differences.
+Run `node tools/compare-reality.js baseline.json candidate.json 10` on two exported reports from the same device. Reports retain their original scene version. The v5 comparison also checks weather, district settings and bytes, resolve mode and effective renderer settings. The tool recalculates p95 from the raw intervals. Exit code 1 flags a p95 increase above the supplied percentage (default 10). Exit code 2 indicates invalid input or mismatched recorded context. The threshold is a starting point for investigation. Confirm any regression across repeated runs. Browser identification strings may mask hardware differences.
 
 ## Pool rendering study
 

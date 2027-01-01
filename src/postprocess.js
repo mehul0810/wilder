@@ -186,11 +186,17 @@ export class PostProcessor {
     this.targets = null;
   }
 
-  allocate(width, height, temporal = false) {
-    const requested = temporal && this.hdrSupported && this.floatLinear;
-    const w = Math.max(2, width);
-    const h = Math.max(2, height);
-    if (this.targets && this.width === w && this.height === h && this.requested === requested) return;
+  allocate(width, height, temporal = false, scale = 1) {
+    const failed = this.failedTemporalSize;
+    const requested = temporal && this.hdrSupported && this.floatLinear &&
+      !(failed && failed[0] === width && failed[1] === height);
+    const ratio = requested ? Math.max(.5,Math.min(1,scale)) : 1;
+    const w = Math.max(2, Math.round(width*ratio));
+    const h = Math.max(2, Math.round(height*ratio));
+    if (this.targets && this.width === w && this.height === h && this.requested === requested && this.outputWidth === width && this.outputHeight === height) return;
+    if (!temporal || failed?.[0] !== width || failed?.[1] !== height) this.failedTemporalSize = null;
+    this.outputWidth=width;
+    this.outputHeight=height;
     this.requested = requested;
     this.releaseTargets();
     const gl = this.gl;
@@ -252,7 +258,7 @@ export class PostProcessor {
     this.isHdr = useFloat;
     this.targets = { scene, bloomA, bloomB };
     if (requested && useFloat) {
-      const pair = [makeTarget(w,h,false,true), makeTarget(w,h,false,true)];
+      const pair = [makeTarget(width,height,false,true), makeTarget(width,height,false,true)];
       const motion = makeTarget(w,h,false,true);
       gl.bindTexture(gl.TEXTURE_2D,null);
       gl.bindFramebuffer(gl.FRAMEBUFFER,scene.fbo);
@@ -273,6 +279,11 @@ export class PostProcessor {
       }
       gl.bindFramebuffer(gl.FRAMEBUFFER,null);
     }
+    if (requested && !this.history) {
+      // Retry at native resolution once, including on later frames at this size.
+      this.failedTemporalSize = [width, height];
+      this.allocate(width, height, temporal, scale);
+    }
   }
 
   invalidateHistory() {
@@ -290,7 +301,7 @@ export class PostProcessor {
     const index = this.frameIndex % 2;
     const output = this.history[index];
     gl.bindFramebuffer(gl.FRAMEBUFFER, output.fbo);
-    gl.viewport(0,0,this.width,this.height);
+    gl.viewport(0,0,output.width,output.height);
     gl.useProgram(this.temporalProgram);
     const inputs = [scene.tex, scene.depth, this.history[1-index].tex,this.motion.tex];
     ['currentColor','currentDepth','history','motionMap'].forEach((key,i) => {
@@ -406,7 +417,7 @@ export class PostProcessor {
     }
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.viewport(0, 0, this.width, this.height);
+    gl.viewport(0, 0, this.outputWidth, this.outputHeight);
     gl.useProgram(this.compProg);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, source);

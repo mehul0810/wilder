@@ -283,6 +283,12 @@ export class GltfLoader {
         alphaMode: m.alphaMode ?? 'OPAQUE',
         alphaCutoff: m.alphaCutoff ?? 0.5,
         occlusionStrength: m.occlusionTexture?.strength ?? 1,
+        transmission:m.extensions?.KHR_materials_transmission?.transmissionFactor,
+        ior:m.extensions?.KHR_materials_ior?.ior,
+        thickness:m.extensions?.KHR_materials_volume?.thicknessFactor,
+        clearcoat:m.extensions?.KHR_materials_clearcoat?.clearcoatFactor,
+        anisotropy:m.extensions?.KHR_materials_anisotropy?.anisotropyStrength,
+        sheen:Math.max(...(m.extensions?.KHR_materials_sheen?.sheenColorFactor??[0])),
         normalScale: m.normalTexture?.scale ?? 1.0,
         textures,
       });
