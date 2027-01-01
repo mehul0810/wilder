@@ -63,6 +63,22 @@ export const DETAIL_PRESETS = Object.freeze({
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
+// Browser hints only seed the initial workload. Subsequent decisions use measured cost.
+export function deviceBudget({
+  deviceMemory,
+  hardwareConcurrency,
+  software = false,
+} = {}) {
+  const low = software || deviceMemory <= 2 || hardwareConcurrency <= 2;
+  const medium = deviceMemory <= 4 || hardwareConcurrency <= 4;
+  return {
+    detail: low ? 0.4 : medium ? 0.65 : 0.85,
+    scale: low ? 0.6 : medium ? 0.8 : 1,
+    terrainMiB: low ? 2 : medium ? 4 : 6,
+    builds: low ? 1 : medium ? 2 : 4,
+  };
+}
+
 export class AdaptiveDetailController {
   constructor(mode = 'adaptive', { targetFps = 60 } = {}) {
     if (!DETAIL_PRESETS[mode]) throw new Error(`Unknown detail mode: ${mode}`);
@@ -71,11 +87,23 @@ export class AdaptiveDetailController {
     this.targetFrameMs = 1000 / Math.max(15, targetFps);
     this.resolution = new AdaptiveResolution(DETAIL_PRESETS[mode].profile);
     this.preset = DETAIL_PRESETS[mode];
-    this.detailFactor = mode === 'performance' ? 0.52 : mode === 'balanced' ? 0.8 : 1.0;
+    this.detailFactor =
+      mode === 'performance' ? 0.52 : mode === 'balanced' ? 0.8 : 1.0;
     this.samples = [];
     this.cooldown = 0;
     this.adjustments = 0;
     this.lastAction = 'steady';
+    this.device = null;
+  }
+
+  configureDevice(hints) {
+    this.device = deviceBudget(hints);
+    if (this.auto) {
+      this.detailFactor = this.device.detail;
+      this.resolution.scale = this.device.scale;
+      this.lastAction = 'device';
+    }
+    return this.device;
   }
 
   setMode(mode) {
@@ -84,9 +112,14 @@ export class AdaptiveDetailController {
     this.auto = mode === 'adaptive';
     this.preset = DETAIL_PRESETS[mode];
     this.resolution = new AdaptiveResolution(this.preset.profile);
-    this.detailFactor = mode === 'performance' ? 0.52 : mode === 'balanced' ? 0.8 : 1.0;
+    this.detailFactor =
+      mode === 'performance' ? 0.52 : mode === 'balanced' ? 0.8 : 1.0;
     this.samples = [];
     this.cooldown = 0;
+    if (this.auto && this.device) {
+      this.detailFactor = this.device.detail;
+      this.resolution.scale = this.device.scale;
+    }
     this.lastAction = `mode:${mode}`;
   }
 
@@ -114,12 +147,20 @@ export class AdaptiveDetailController {
     if (p90 > this.targetFrameMs * 1.18) {
       // Sustained miss: shed geometry/foliage detail faster than recovering it.
       const step = p90 > this.targetFrameMs * 1.8 ? 0.14 : 0.08;
-      this.detailFactor = clamp(this.detailFactor - step, this.preset.detailFloor, this.preset.detailCeil);
+      this.detailFactor = clamp(
+        this.detailFactor - step,
+        this.preset.detailFloor,
+        this.preset.detailCeil,
+      );
       this.samples = [];
       this.cooldown = 6;
       this.lastAction = this.detailFactor < prev ? 'reduced' : 'at-floor';
     } else if (p90 < this.targetFrameMs * 0.72) {
-      this.detailFactor = clamp(this.detailFactor + 0.04, this.preset.detailFloor, this.preset.detailCeil);
+      this.detailFactor = clamp(
+        this.detailFactor + 0.04,
+        this.preset.detailFloor,
+        this.preset.detailCeil,
+      );
       this.samples = [];
       this.cooldown = 12;
       this.lastAction = this.detailFactor > prev ? 'raised' : 'at-ceiling';
@@ -139,7 +180,10 @@ export class AdaptiveDetailController {
     const p = this.preset;
     const f = this.auto ? this.detailFactor : 1.0;
     const viewRadius = this.auto
-      ? Math.max(2, Math.round(2 + (p.viewRadius - 2) * clamp((f - 0.15) / 0.85, 0, 1)))
+      ? Math.max(
+          2,
+          Math.round(2 + (p.viewRadius - 2) * clamp((f - 0.15) / 0.85, 0, 1)),
+        )
       : p.viewRadius;
 
     return {

@@ -10,7 +10,7 @@ Make browser game creation faster through reusable systems and editor tooling, w
 - **Rendering:** renderer contract with usable-backend initialization and fallback. Canvas 2D is integrated. WebGPU/WebGL2 remain candidate adapters pending real-hardware comparison.
 - **Assets:** glTF for scene interchange; KTX2/Basis for compressed textures when asset tooling is introduced. No bundled third-party assets yet.
 - **Physics:** replaceable interface; evaluate WASM physics only after gameplay needs and browser costs are measured.
-- **World:** later add chunk streaming, LOD, visibility, and budgets, each validated in representative scenes.
+- **World:** validate chunk streaming, LOD transitions, visibility and memory budgets in representative scenes.
 - **Tooling:** editor and AI-assisted workflows follow once runtime contracts are stable.
 
 ## Capability matrix
@@ -26,7 +26,7 @@ Make browser game creation faster through reusable systems and editor tooling, w
 | Cinematic camera | Foundation implemented | Smooth timed 3D camera keyframes with seek, pause, and looping |
 | Resolution scaling | Foundation implemented | Adaptive scale with defined performance, balanced, and 4K-capped ultra profiles |
 | PBR scene data | Foundation implemented | Immutable metallic-roughness material description with texture color-space metadata |
-| 3D rendering | Initial WebGL2 mesh renderer | Verify shader and material output on GPU, then benchmark mature candidates on desktop/mobile |
+| 3D rendering | WebGL2 and WebGPU mesh renderers | Verify shader and material output on GPU, then benchmark mature candidates on desktop/mobile |
 | Material study | Implemented as procedural demo | Use a GPU-capable browser to inspect the direct-light metallic-roughness output |
 | glTF / GLB scene import | Geometry, material factors and four sampled maps | Import representative real-world glTF 2 assets with texture, transform, and malformed-file checks |
 | Shadow maps | Initial directional map with 3×3 filtering | Verify acne, bias, and cost on diverse scenes and GPUs |
@@ -56,3 +56,8 @@ Use deterministic unit tests for the clock, lifecycle, noise, chunk streaming, s
 
 A subsequent headless Chromium verification (ANGLE Vulkan SwiftShader software renderer) confirmed `world.html` rendered WebGL2 `HDR RGBA16F` with zero console/GLSL errors (~99–103 streamed chunks, 2-cascade 2048px CSM shadows, ~81k triangles, ~1,156 instanced props, atmospheric sky/clouds, snow-capped alpine peaks, rippled reflective water, and dynamic `Noon`/`Golden` transitions). Also identified and fixed an infinite `ResizeObserver` growth loop on bordered `height:auto` canvases (`clientWidth`/`clientHeight` + `aspect-ratio: 16/9`) that caused `3d-demo.html` to clear black on resize. Treat all SwiftShader outputs as wiring/visual checks only, never physical GPU performance evidence.
 
+
+
+### Milestones 2–4 validation
+
+Linux Chromium with Vulkan SwiftShader exercised WebGPU HDR, two shadow cascades, indirect drawing, worker imports, seed changes and the adaptive-to-balanced switch. The HUD switched from 1024 to 2048 shadow resolution, enabled screen-space reflections and reflected the bloom toggle. WebGL2 also rendered the world. Both backends exported five-frame reports at 640 × 360. These are software wiring checks. Physical GPU image comparisons, sustained traversal, frame pacing, 4K performance and mobile memory pressure remain to be measured.

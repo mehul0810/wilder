@@ -111,7 +111,7 @@ Enable Animate copper sphere to inspect moving geometry. For instanced grass the
 
 TerrainPhysics indexes prop centers by eight-unit XZ cells and checks a 3×3 neighborhood for the existing six-unit collision window. Chunk replacement, eviction and world reset update the index. This covers player collision queries only.
 
-The experimental WebGPU path stores one batch per prop entity. Replace the instance array on changes. Each frame the compute shader tests scaled mesh spheres against the camera frustum and compacts surviving records into a vertex buffer. An atomic counter supplies the indirect instance count without CPU readback. The HUD counts input candidates and excludes indirect triangles. WebGPU supports vertex colors, terrain tinting, wind, opaque Fresnel water and distance fog. The WebGPU sky pass uses a directional gradient, sun disc and drifting procedural clouds. Cascaded shadows, HDR lighting and the WebGL2 post-processing chain remain unsupported.
+The experimental WebGPU path stores one batch per prop entity. Replace the instance array on changes. Each frame the compute shader tests scaled mesh spheres against the camera frustum and compacts surviving records into a vertex buffer. An atomic counter supplies the indirect instance count without CPU readback. The HUD counts input candidates and excludes indirect triangles. WebGPU supports vertex colors, terrain tinting, wind, opaque Fresnel water and distance fog. The WebGPU sky pass uses a directional gradient, sun disc and drifting procedural clouds. WebGPU now renders two directional shadow cascades and a linear HDR scene with optional bloom and water reflections. Its effects differ from WebGL2.
 
 Linux Chromium with Vulkan SwiftShader rendered the world with 2,947 input prop candidates. A separate two-frame test returned one visible instance from two inputs and no WebGPU validation errors. A synthetic RGBE map returned linear RGB [4, 2, 1] from the WebGL2 diffuse mip. These software checks do not establish hardware throughput or image quality on physical devices.
 
@@ -136,3 +136,18 @@ World placement uses the selected renderer. The WebGPU path supports opaque and 
 The terrain benchmark holds resolution constant and draws a deterministic 4 × 4 tile scene. The full run uses 30 warmup frames and 120 measured frames. The JSON records callback intervals and CPU submission durations in milliseconds. These are not GPU execution times. Record device, power mode and driver alongside each report. Compare like-for-like backend, scene and resolution. Adapter strings alone cannot establish physical GPU access.
 
 Linux Chromium with Vulkan SwiftShader passed the five-frame 640 × 360 export check for both backends. A textured WebGPU indirect draw passed validation and a separate WebGL2 run enabled temporal AA, moving geometry, grass and clouds together. No physical GPU measurements were available.
+
+
+### WebGPU lighting and adaptive quality
+
+The camera and two texel-snapped light views run independent visibility queries and compute compaction. Each consumes the compacted instance buffer before the next pass overwrites it. The two depth layers share a comparison sampler. Shadow boundaries blend into the next cascade or unshadowed light. Masked geometry currently casts solid shadows.
+
+The scene and sky write linear RGBA16F. The water mask in alpha selects a 16-step screen-space reflection search using camera depth. Misses retain the procedural sky reflection. Offscreen objects cannot appear in screen-space reflections. Water is opaque. Bloom extracts highlights at quarter width and height. The presentation pass applies exposure, optional glow, filmic tone mapping and display encoding. This path does not implement WebGL2 FXAA or temporal AA.
+
+The world uses one detail controller across both graphics backends. Adaptive starts from browser memory, logical core count and software-renderer hints, then adjusts scale and detail from measurements. Fixed quality settings override those adjustments. On WebGPU, optional timestamp queries span the first shadow render pass through presentation, excluding initial culling. Readback skips busy samples. When timestamps are unavailable, slow callback intervals above 20 ms supplement CPU submission time and may include browser throttling. Reflections run at adaptive detail 0.7 and above or on balanced and ultra. The benchmark has independent fixed resolution settings.
+
+### Streaming budgets and asset loading
+
+Startup and world regeneration synchronously build a radius-one landing area. The worker takes over with one, two or four jobs per update and up to eight outstanding jobs including stale work. Late results are ignored after changes to visibility, LOD, density or world generation. A margin of 8% of tile width around LOD thresholds reduces mesh churn. Old geometry remains visible during replacement when the tile fits the budget.
+
+The 2, 4 or 6 MiB terrain budget covers resident CPU geometry and prop arrays only. Admission reserves mesh bytes and 12 KiB per prop-bearing tile based on the maximum scatter density. Closer tiles take priority over the eviction ring. The budget excludes GPU allocations, workers, transient merged batches, collisions, JS metadata and user imports. Local glTF parsing uses a separate module worker with transferable geometry and restores immutable material descriptors. The main thread handles texture upload. Browsers without module workers fall back to local parsing.

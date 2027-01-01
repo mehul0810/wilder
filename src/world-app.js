@@ -9,7 +9,7 @@ import { TIME_PRESETS } from './sky.js';
 import { WeatherSystem } from './weather.js';
 import { TerrainPhysics } from './physics.js';
 import { AmbientAudio } from './audio.js';
-import { GltfLoader } from './gltf-loader.js';
+import { importModel } from './model-import.js';
 import { deserializeWorldState, encodeWorldParams, parseWorldParams, serializeWorldState } from './scene-format.js';
 import { WorldCameraController } from './world-controller.js';
 import { planeMesh } from './mesh.js';
@@ -89,7 +89,7 @@ const glRenderer = new WebGL2Renderer({
   fxaa: true,
   far: 1200,
 });
-const gpuRenderer = new WebGPURenderer({ camera, quality: 'ultra', atmosphere });
+const gpuRenderer = new WebGPURenderer({ camera, quality: 'ultra', atmosphere, detailController });
 
 const terrainMaterial = {
   name: 'WorldTerrain',
@@ -242,9 +242,11 @@ function fallback(ctx) {
   ctx.fillText('Canvas 2D fallback is active.', 40, 130);
 }
 
-// Initial synchronous warm-start around launch camera vista.
-streamer.update(camera.position[0], camera.position[2], { ...detailController.settings(), immediate: true });
-syncChunkEntities();
+// Limit the synchronous landing area. Subsequent ticks expand it asynchronously.
+function warmStart(){
+  streamer.update(camera.position[0],camera.position[2],{...detailController.settings(),viewRadius:1,immediate:true});
+  syncChunkEntities();
+}
 
 let hudTimer = 0;
 scene.addSystem({
@@ -314,9 +316,9 @@ scene.addSystem({
         `Adaptive: detail ${Math.round(d.detailFactor * 100)}% · res ${Math.round(d.resolutionScale * 100)}% (${d.lastAction}, #${d.adjustments})`,
         `World: ${ws.chunksLoaded} ch · LOD [${ws.lodCounts.join('/')}] · ${ws.workerActive ? `worker(${ws.pendingJobs})` : 'sync'} · ev ${ws.evicted}`,
         `Budgets: view ${d.viewRadius} ch · LOD ×${d.lodScale} · props ${Math.round(d.propDensity * 100)}% @ ${d.propDistance}m`,
-        selected === "webgpu" ? "Post: basic WebGPU shading" : `Post: CSM ${rs.shadowSize}px · bloom ${d.bloomEnabled && glRenderer.bloomEnabled ? 'on' : 'off'} · FXAA ${glRenderer.fxaaEnabled ? 'on' : 'off'}`,
+        selected === "webgpu" ? `Post: CSM ${rs.shadowSize}px · bloom ${rs.bloom ? 'on':'off'} · SSR ${rs.reflections?'on':'off'} · HDR` : `Post: CSM ${rs.shadowSize}px · bloom ${d.bloomEnabled && glRenderer.bloomEnabled ? 'on' : 'off'} · FXAA ${glRenderer.fxaaEnabled ? 'on' : 'off'}`,
         selected === "webgpu" ? `Draw: ${rs.drawCalls} calls · ${rs.triangles} non-instanced tris · ${rs.instances} prop candidates` : `Draw: ${rs.drawCalls} calls · ${rs.triangles.toLocaleString()} tris · ${rs.instances.toLocaleString()} inst · ${rs.culled} culled`,
-        `Weather: ${weather.presetName} (wet ${Math.round(wState.wetness * 100)}%) · Memory: ${ws.estimatedMB} MB`,
+        `Weather: ${weather.presetName} (wet ${Math.round(wState.wetness * 100)}%) · Terrain: ${ws.estimatedMB}/${ws.budgetMB} MiB`,
         `Camera: (${px.toFixed(1)}, ${camera.position[1].toFixed(1)}, ${pz.toFixed(1)}) · ${biome}`,
         `FPS tracks browser callbacks. GPU time appears when available.`,
       ].join('\n');
@@ -335,7 +337,17 @@ const engine = new GameEngine({
   renderers: [gpuRenderer, glRenderer, new Canvas2DRenderer(fallback, { quality: 'ultra' })],
 });
 const selected = await engine.initialize(canvas);
+const budget=detailController.configureDevice({
+  hardwareConcurrency:navigator.hardwareConcurrency,
+  deviceMemory:navigator.deviceMemory,
+  software:engine.renderer.renderStats?.software,
+});
+streamer.maxResidentBytes=budget.terrainMiB*1048576;
+streamer.maxBuildsPerFrame=budget.builds;
+engine.renderer.resize();
+warmStart();
 if (selected === 'webgl2') refreshHeightmap(true);
+fxaaToggle.disabled=selected!=='webgl2';
 engine.start();
 
 // Reflect initial URL-hydrated controls
@@ -357,8 +369,7 @@ function regenerateWorld(newSeed) {
   streamer.setConfig(worldConfig);
   camera.setWorldConfig(worldConfig);
   lastChunkSignature = '';
-  streamer.update(camera.position[0], camera.position[2], { ...detailController.settings(), immediate: true });
-  syncChunkEntities();
+  warmStart();
   refreshHeightmap(true);
 }
 
@@ -394,7 +405,7 @@ fogSlider.addEventListener('input', () => { manualWeatherOverride = true; atmosp
 windSlider.addEventListener('input', () => { manualWeatherOverride = true; atmosphere.windSpeed = parseFloat(windSlider.value); });
 exposureSlider.addEventListener('input', () => { atmosphere.exposure = parseFloat(exposureSlider.value); });
 fxaaToggle.addEventListener('change', () => { glRenderer.fxaaEnabled = fxaaToggle.checked; });
-bloomToggle.addEventListener('change', () => { glRenderer.bloomEnabled = bloomToggle.checked; });
+bloomToggle.addEventListener('change', () => { gpuRenderer.bloomEnabled = glRenderer.bloomEnabled = bloomToggle.checked; });
 audioBtn.addEventListener('click', async () => {
   const on = await audio.toggle();
   audioBtn.textContent = on ? 'Audio On' : 'Audio Off';
@@ -405,8 +416,7 @@ waterSlider.addEventListener('input', () => {
   streamer.setConfig(worldConfig);
   physics.setWorldConfig(worldConfig);
   lastChunkSignature = '';
-  streamer.update(camera.position[0], camera.position[2], { ...detailController.settings(), immediate: true });
-  syncChunkEntities();
+  warmStart();
   refreshHeightmap(true);
 });
 seedBtn.addEventListener('click', () => regenerateWorld(Math.floor(1000 + Math.random() * 89999)));
@@ -415,7 +425,8 @@ placeGltfInput.addEventListener('change', async () => {
   const file = placeGltfInput.files?.[0];
   if (!file || selected === 'canvas2d') return;
   try {
-    const model = await new GltfLoader().loadFile(file);
+    placeGltfInput.disabled = true;
+    const model = await importModel(file);
     const release = await engine.renderer.prepareModel(model);
     placedReleases.push(release);
     const dir = camera.forwardVector();
@@ -437,6 +448,7 @@ placeGltfInput.addEventListener('change', async () => {
     hudBadge.textContent = `glTF error: ${err.message}`;
   } finally {
     placeGltfInput.value = '';
+    placeGltfInput.disabled = false;
   }
 });
 
@@ -497,10 +509,11 @@ loadInput.addEventListener('change', async () => {
     modeSelect.value = state.qualityMode;
     glRenderer.fxaaEnabled = state.post.fxaa;
     fxaaToggle.checked = state.post.fxaa;
-    glRenderer.bloomEnabled = state.post.bloom;
+    gpuRenderer.bloomEnabled = glRenderer.bloomEnabled = state.post.bloom;
     bloomToggle.checked = state.post.bloom;
-    regenerateWorld(state.world.seed);
+    engine.renderer.resize();
     camera.applyState(state.camera);
+    regenerateWorld(state.world.seed);
     camSelect.value = camera.mode;
   } catch (err) {
     hudBadge.textContent = `Load error: ${err.message}`;

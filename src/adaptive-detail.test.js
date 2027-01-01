@@ -27,3 +27,22 @@ test('fixed presets ignore frame-time degradation and validate unknown modes', (
   assert.equal(ultra.settings().viewRadius, 5);
   assert.throws(() => new AdaptiveDetailController('mythic'));
 });
+
+test('device budget seeds adaptive mode without overriding manual presets', () => {
+  const c = new AdaptiveDetailController();
+  const budget = c.configureDevice({
+    deviceMemory: 8,
+    hardwareConcurrency: 16,
+    software: true,
+  });
+  assert.equal(budget.terrainMiB, 2);
+  assert.equal(c.settings().resolutionScale, 0.6);
+  assert.equal(c.settings().shadowSize, 1024);
+  c.setMode('ultra');
+  assert.equal(c.settings().resolutionScale, 1);
+  assert.equal(c.settings().shadowSize, 2048);
+  c.setMode('adaptive');
+  assert.equal(c.settings().resolutionScale, 0.6);
+  for (let i = 0; i < 120; i++) c.update(4);
+  assert.ok(c.settings().resolutionScale > 0.6);
+});
