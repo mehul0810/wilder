@@ -36,7 +36,6 @@ fn cloudNoise(p:vec2f) -> f32 {
     let cloud=frame.skyHorizon.rgb*.68+frame.lightColor.rgb*(.14+.35*pow(mu,5.));
     sky=mix(sky,cloud,coverage*smoothstep(.02,.18,d.y));
   }
-  let mapped=(sky*(2.51*sky+.03))/(sky*(2.43*sky+.59)+.14);
-  return vec4f(pow(clamp(mapped,vec3f(0.),vec3f(1.)),vec3f(1./2.2)),1.);
+  return vec4f(sky,1.);
 }
 `;

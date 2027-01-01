@@ -1,3 +1,6 @@
+import { GpuTimer } from './gpu-timer.js';
+import { GpuPost } from './gpu-post.js';
+import { GpuShadows, shadowShader } from './gpu-shadows.js';
 import { gpuSky } from './gpu-sky.js';
 import { GpuMaterials } from './gpu-materials.js';
 import { PropBatch, cullShader } from './gpu-props.js';
@@ -104,7 +107,10 @@ fn fs(in : VSOut) -> @location(0) vec4<f32> {
   let f0=mix(vec3f(.04),albedo,mr.y);
   let F=f0+(1.-f0)*pow(1.-clamp(dot(V,H),0.,1.),5.);
   let diffuse=(1.-F)*albedo*(1.-mr.y);
-  var col=diffuse*amb+f0*amb*(1.-.6*mr.x)+(diffuse/3.14159+D*G*F)*frame.lightColor.rgb*ndl+emission;
+  let reflected=reflect(-V,N);
+  let env=mix(frame.skyHorizon.rgb,frame.skyZenith.rgb,max(reflected.y,0.));
+  let lit=sunlight(in.worldPos,ndl);
+  var col=diffuse*amb+f0*mix(env,amb,mr.x)+lit*(diffuse/3.14159+D*G*F)*frame.lightColor.rgb*ndl+emission;
   if (obj.surface.z > .5) {
     let grass = mix(vec3f(.09,.18,.04),vec3f(.3,.26,.22),smoothstep(.1,.55,1.-N.y));
     col *= mix(grass,vec3f(.89,.93,.98),smoothstep(56.,85.,in.worldPos.y)*smoothstep(.5,.95,N.y));
@@ -116,18 +122,24 @@ fn fs(in : VSOut) -> @location(0) vec4<f32> {
     let v = normalize(delta);
     let fresnel = .02+.98*pow(1.-clamp(dot(n,v),0.,1.),5.);
     let sky = mix(frame.skyHorizon.rgb,frame.skyZenith.rgb,max(reflect(-v,n).y,0.));
-    col = mix(col,sky,fresnel)+frame.lightColor.rgb*pow(max(dot(reflect(-v,n),L),0.),180.);
+    col = mix(col,sky,fresnel)+lit*frame.lightColor.rgb*pow(max(dot(reflect(-v,n),L),0.),180.);
   }
   col = mix(frame.skyHorizon.rgb,col,exp(-length(delta)*frame.weather.z));
-  let mapped = (col * (2.51 * col + 0.03)) / (col * (2.43 * col + 0.59) + 0.14);
-  return vec4<f32>(pow(clamp(mapped, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2)), 1.0);
+  return vec4f(col,1.-obj.surface.x);
 }
 `;
 
 export class WebGPURenderer {
-  constructor({ camera, quality = 'balanced', atmosphere = null } = {}) {
+  constructor({
+    camera,
+    quality = 'balanced',
+    detailController = null,
+    atmosphere = null,
+  } = {}) {
     this.name = 'webgpu';
     this.camera = camera;
+    this.detailController = detailController;
+    this.bloomEnabled = true;
     this.quality = new AdaptiveResolution(quality);
     this.atmosphere = atmosphere ?? { hour: 16.5, azimuth: 232 };
     this.device = null;
@@ -164,7 +176,11 @@ export class WebGPURenderer {
       !!adapter.info?.isFallbackAdapter ||
       /swiftshader|llvmpipe/i.test(this.renderStats.gpu);
     this.canvas = canvas;
-    this.device = await adapter.requestDevice();
+    const timestamps = adapter.features.has('timestamp-query');
+    this.device = await adapter.requestDevice({
+      requiredFeatures: timestamps ? ['timestamp-query'] : [],
+    });
+    if (timestamps) this.timer = new GpuTimer(this.device);
     this.compute = await this.device.createComputePipelineAsync({
       layout: 'auto',
       compute: {
@@ -190,43 +206,46 @@ export class WebGPURenderer {
       alphaMode: 'opaque',
     });
 
-    const module = this.device.createShaderModule({ code: WGSL_MESH + gpuSky });
+    const module = this.device.createShaderModule({
+      code: WGSL_MESH + gpuSky + shadowShader,
+    });
+    const vertex = {
+      module,
+      entryPoint: 'vs',
+      buffers: [
+        {
+          arrayStride: 12,
+          attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }],
+        },
+        {
+          arrayStride: 12,
+          attributes: [{ shaderLocation: 1, offset: 0, format: 'float32x3' }],
+        },
+        {
+          arrayStride: 32,
+          stepMode: 'instance',
+          attributes: [
+            { shaderLocation: 2, offset: 0, format: 'float32x4' },
+            { shaderLocation: 3, offset: 16, format: 'float32x4' },
+          ],
+        },
+        {
+          arrayStride: 12,
+          attributes: [{ shaderLocation: 4, offset: 0, format: 'float32x3' }],
+        },
+        {
+          arrayStride: 8,
+          attributes: [{ shaderLocation: 5, offset: 0, format: 'float32x2' }],
+        },
+      ],
+    };
     this.pipeline = await this.device.createRenderPipelineAsync({
       layout: 'auto',
-      vertex: {
-        module,
-        entryPoint: 'vs',
-        buffers: [
-          {
-            arrayStride: 12,
-            attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }],
-          },
-          {
-            arrayStride: 12,
-            attributes: [{ shaderLocation: 1, offset: 0, format: 'float32x3' }],
-          },
-          {
-            arrayStride: 32,
-            stepMode: 'instance',
-            attributes: [
-              { shaderLocation: 2, offset: 0, format: 'float32x4' },
-              { shaderLocation: 3, offset: 16, format: 'float32x4' },
-            ],
-          },
-          {
-            arrayStride: 12,
-            attributes: [{ shaderLocation: 4, offset: 0, format: 'float32x3' }],
-          },
-          {
-            arrayStride: 8,
-            attributes: [{ shaderLocation: 5, offset: 0, format: 'float32x2' }],
-          },
-        ],
-      },
+      vertex,
       fragment: {
         module,
         entryPoint: 'fs',
-        targets: [{ format: this.format }],
+        targets: [{ format: 'rgba16float' }],
       },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
       depthStencil: {
@@ -242,7 +261,7 @@ export class WebGPURenderer {
       fragment: {
         module,
         entryPoint: 'skyFS',
-        targets: [{ format: this.format }],
+        targets: [{ format: 'rgba16float' }],
       },
       depthStencil: {
         format: 'depth24plus',
@@ -250,6 +269,11 @@ export class WebGPURenderer {
         depthCompare: 'less-equal',
       },
     });
+    this.post = new GpuPost();
+    await this.post.initialize(this.device, this.format);
+    this.shadows = new GpuShadows();
+    await this.shadows.initialize(this.device, vertex, this.pipeline);
+    this.renderStats.hdr = true;
     this.materials = new GpuMaterials(
       this.device,
       this.pipeline.getBindGroupLayout(2),
@@ -267,13 +291,19 @@ export class WebGPURenderer {
       entries: [{ binding: 0, resource: { buffer: this.frameBuffer } }],
     });
     this.resize();
+    this.observer = new ResizeObserver(() => this.resize());
+    this.observer.observe(canvas);
   }
 
   resize() {
     if (!this.device || !this.canvas) return;
     const w = this.canvas.clientWidth || 960;
     const h = this.canvas.clientHeight || 540;
-    const d = this.quality.dimensions(w, h, globalThis.devicePixelRatio || 1);
+    const d = (this.detailController?.resolution ?? this.quality).dimensions(
+      w,
+      h,
+      globalThis.devicePixelRatio || 1,
+    );
     if (
       this.canvas.width !== d.width ||
       this.canvas.height !== d.height ||
@@ -285,8 +315,15 @@ export class WebGPURenderer {
       this.depthTex = this.device.createTexture({
         size: [d.width, d.height],
         format: 'depth24plus',
-        usage: GPUTextureUsage.RENDER_ATTACHMENT,
+        usage:
+          GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
       });
+      this.post.resize(
+        d.width,
+        d.height,
+        this.depthTex.createView(),
+        this.frameBuffer,
+      );
     }
   }
 
@@ -366,15 +403,22 @@ export class WebGPURenderer {
   }
 
   render(scene, _alpha, metrics) {
-    if (this.quality.update(metrics.p95)) this.resize();
+    this.renderStats.gpuMs = this.timer?.ms ?? null;
+    const pressure =
+      this.renderStats.gpuMs ?? (metrics.frameP95 > 20 ? metrics.frameP95 : 0);
+    const cost = Math.max(metrics.p95, pressure);
+    if ((this.detailController ?? this.quality).update(cost)) this.resize();
+    const detail = this.detailController?.settings();
     const dev = this.device;
     const c = this.camera.pose ?? this.camera;
     const sun = computeSunState(
       this.atmosphere.hour ?? 16.5,
       this.atmosphere.azimuth ?? 232,
     );
+    const near = 0.25,
+      far = 1200;
     const vp = multiplyMat4(
-      perspective(c.fov, this.canvas.width / this.canvas.height, 0.25, 1200),
+      perspective(c.fov, this.canvas.width / this.canvas.height, near, far),
       lookAt(c.position, c.target),
     );
     const frameData = new Float32Array(40);
@@ -412,41 +456,110 @@ export class WebGPURenderer {
       this.batches.delete(e);
     }
     const visible = scene.visible?.(vp) ?? [...scene.entities.values()];
-    const active = [];
-    let candidates = 0;
-    for (const e of visible) {
-      if (!e.instances?.length || !e.mesh || !e.material || e.material.water)
-        continue;
-      if (!this.batches.has(e)) {
-        const batch = new PropBatch(
-          dev,
-          this.compute,
-          this.frameBuffer,
-          e.mesh,
-          e.instances,
-        );
-        this.batches.set(
-          e,
-          Object.assign(batch, { data: e.instances, mesh: e.mesh }),
-        );
+    // Each pass reuses the same compacted buffers in command order. Shadow
+    // casters outside the camera frustum remain visible to the light.
+    const cull = (entities, frame) => {
+      const active = [];
+      let candidates = 0;
+      for (const e of entities) {
+        if (!e.instances?.length || !e.mesh || !e.material || e.material.water)
+          continue;
+        if (!this.batches.has(e)) {
+          const batch = new PropBatch(dev, this.compute, e.mesh, e.instances);
+          this.batches.set(
+            e,
+            Object.assign(batch, { data: e.instances, mesh: e.mesh }),
+          );
+        }
+        active.push(this.batches.get(e));
+        enc.clearBuffer(this.batches.get(e).args, 4, 4);
+        candidates += e.instances.length / 8;
       }
-      active.push(this.batches.get(e));
-      enc.clearBuffer(this.batches.get(e).args, 4, 4);
-      candidates += e.instances.length / 8;
-    }
-    if (candidates) {
-      const compute = enc.beginComputePass();
-      compute.setPipeline(this.compute);
-      for (const batch of active) {
-        compute.setBindGroup(0, batch.group);
-        compute.dispatchWorkgroups(batch.groups);
+      if (candidates) {
+        const compute = enc.beginComputePass();
+        compute.setPipeline(this.compute);
+        for (const batch of active) {
+          compute.setBindGroup(0, batch.binding(dev, frame));
+          compute.dispatchWorkgroups(batch.groups);
+        }
+        compute.end();
       }
-      compute.end();
-    }
+      return candidates;
+    };
+    const draw = (pass, e, shadow = true) => {
+      const m = this.uploadMesh(e.mesh);
+      const batch = this.batches.get(e);
+      const model = batch
+        ? transform([0, 0, 0], [1, 1, 1])
+        : (e.modelMatrix ?? transform(e.position, e.scale));
+      if (!this.objects.has(e)) {
+        const buffer = dev.createBuffer({
+          size: 128,
+          usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        });
+        const bind = dev.createBindGroup({
+          layout: this.pipeline.getBindGroupLayout(1),
+          entries: [{ binding: 0, resource: { buffer } }],
+        });
+        const shadowBind = dev.createBindGroup({
+          layout: this.shadows.pipeline.getBindGroupLayout(1),
+          entries: [{ binding: 0, resource: { buffer } }],
+        });
+        this.objects.set(e, {
+          buffer,
+          bind,
+          shadowBind,
+          data: new Float32Array(32),
+        });
+      }
+      const obj = this.objects.get(e);
+      if (obj.frame !== frameData) {
+        obj.frame = frameData;
+        obj.data.set(model);
+        obj.data.set(e.material.baseColorFactor ?? [0.6, 0.6, 0.6, 1], 16);
+        obj.data[20] = e.material.water ? 1 : 0;
+        obj.data[22] = e.material.terrain ? 1 : 0;
+        obj.data[21] = e.material.windAmp ?? 0;
+        const mat = e.material;
+        obj.data[24] = mat.roughnessFactor ?? 0.85;
+        obj.data[25] = mat.metallicFactor ?? 0;
+        obj.data[26] = mat.textures?.normal ? (mat.normalScale ?? 1) : 0;
+        obj.data[27] = mat.alphaMode === 'MASK' ? (mat.alphaCutoff ?? 0.5) : 0;
+        obj.data.set(mat.emissiveFactor ?? [0, 0, 0], 28);
+        dev.queue.writeBuffer(obj.buffer, 0, obj.data);
+      }
+      if (!shadow)
+        pass.setBindGroup(
+          2,
+          this.materials.bindings.get(e.material) ?? this.materials.fallback,
+        );
+      pass.setVertexBuffer(4, m.uv);
+      pass.setBindGroup(1, shadow ? obj.shadowBind : obj.bind);
+      pass.setVertexBuffer(2, batch?.output ?? this.identity);
+      pass.setVertexBuffer(0, m.pos);
+      pass.setVertexBuffer(1, m.norm);
+      pass.setVertexBuffer(3, m.color);
+      pass.setIndexBuffer(m.idx, m.format);
+      if (batch) pass.drawIndexedIndirect(batch.args, 0);
+      else pass.drawIndexed(m.count);
+    };
+    const timing = this.timer?.begin();
+    const shadowDraws = this.shadows.render(
+      enc,
+      scene,
+      c,
+      sun.activeLightDir,
+      frameData,
+      detail,
+      draw,
+      cull,
+      timing,
+    );
+    const candidates = cull(visible, this.frameBuffer);
     const pass = enc.beginRenderPass({
       colorAttachments: [
         {
-          view: this.context.getCurrentTexture().createView(),
+          view: this.post.view,
           loadOp: 'clear',
           storeOp: 'store',
           clearValue: {
@@ -466,67 +579,47 @@ export class WebGPURenderer {
     });
     pass.setPipeline(this.pipeline);
     pass.setBindGroup(0, this.frameBind);
+    pass.setBindGroup(3, this.shadows.bind);
 
     let draws = 0;
     let tris = 0;
     for (const e of visible) {
       if (!e.mesh || !e.material || e.instances?.length === 0) continue;
-      const m = this.uploadMesh(e.mesh);
-      const batch = this.batches.get(e);
-      const model = batch
-        ? transform([0, 0, 0], [1, 1, 1])
-        : (e.modelMatrix ?? transform(e.position, e.scale));
-      if (!this.objects.has(e)) {
-        const buffer = dev.createBuffer({
-          size: 128,
-          usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-        });
-        const bind = dev.createBindGroup({
-          layout: this.pipeline.getBindGroupLayout(1),
-          entries: [{ binding: 0, resource: { buffer } }],
-        });
-        this.objects.set(e, { buffer, bind, data: new Float32Array(32) });
-      }
-      const obj = this.objects.get(e);
-      obj.data.set(model);
-      obj.data.set(e.material.baseColorFactor ?? [0.6, 0.6, 0.6, 1], 16);
-      obj.data[20] = e.material.water ? 1 : 0;
-      obj.data[22] = e.material.terrain ? 1 : 0;
-      obj.data[21] = e.material.windAmp ?? 0;
-      const mat = e.material;
-      obj.data[24] = mat.roughnessFactor ?? 0.85;
-      obj.data[25] = mat.metallicFactor ?? 0;
-      obj.data[26] = mat.textures?.normal ? (mat.normalScale ?? 1) : 0;
-      obj.data[27] = mat.alphaMode === 'MASK' ? (mat.alphaCutoff ?? 0.5) : 0;
-      obj.data.set(mat.emissiveFactor ?? [0, 0, 0], 28);
-      pass.setBindGroup(
-        2,
-        this.materials.bindings.get(mat) ?? this.materials.fallback,
-      );
-      pass.setVertexBuffer(4, m.uv);
-      dev.queue.writeBuffer(obj.buffer, 0, obj.data);
-      pass.setBindGroup(1, obj.bind);
-      pass.setVertexBuffer(2, batch?.output ?? this.identity);
-      pass.setVertexBuffer(0, m.pos);
-      pass.setVertexBuffer(1, m.norm);
-      pass.setVertexBuffer(3, m.color);
-      pass.setIndexBuffer(m.idx, m.format);
-      if (batch) pass.drawIndexedIndirect(batch.args, 0);
-      else pass.drawIndexed(m.count);
+      draw(pass, e, false);
       draws++;
-      if (!batch) tris += m.count / 3;
+      if (!e.instances) tris += e.mesh.indices.length / 3;
     }
     pass.setPipeline(this.skyPipeline);
     pass.setBindGroup(0, this.skyBind);
     pass.draw(3);
     pass.end();
+    const bloom = this.bloomEnabled && (detail?.bloomEnabled ?? true);
+    this.renderStats.reflections =
+      !detail ||
+      (detail.auto
+        ? detail.detailFactor >= 0.7
+        : detail.mode !== 'performance');
+    this.post.compose(
+      enc,
+      this.context.getCurrentTexture().createView(),
+      sun.exposure * (this.atmosphere.exposure ?? 1),
+      bloom,
+      timing,
+      this.renderStats.reflections ? near : 0,
+      far,
+    );
+    this.renderStats.shadowSize = this.shadows.size;
+    this.renderStats.bloom = bloom;
+    if (timing) this.timer.encode(enc);
     dev.queue.submit([enc.finish()]);
+    if (timing) this.timer.collect();
     this.renderStats.instances = candidates;
-    this.renderStats.drawCalls = draws + 1;
+    this.renderStats.drawCalls = draws + shadowDraws + (bloom ? 3 : 2);
     this.renderStats.triangles = Math.round(tris);
   }
 
   dispose() {
+    this.observer?.disconnect();
     this.batches.clear();
     this.objects.clear();
     this.depthTex?.destroy();

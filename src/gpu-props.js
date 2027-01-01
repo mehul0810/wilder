@@ -36,7 +36,7 @@ export function propRadius(positions) {
 }
 
 export class PropBatch {
-  constructor(device, pipeline, frame, mesh, data) {
+  constructor(device, pipeline, mesh, data) {
     const U = GPUBufferUsage;
     const buffer = (size, usage) => device.createBuffer({ size, usage });
     this.input = buffer(data.byteLength, U.STORAGE | U.COPY_DST);
@@ -54,13 +54,23 @@ export class PropBatch {
       0,
       new Float32Array([propRadius(mesh.positions)]),
     );
-    this.group = device.createBindGroup({
-      layout: pipeline.getBindGroupLayout(0),
-      entries: [frame, this.input, this.output, this.args, this.radius].map(
-        (buffer, binding) => ({ binding, resource: { buffer } }),
-      ),
-    });
+    this.layout = pipeline.getBindGroupLayout(0);
+    this.bindings = new WeakMap();
     this.groups = Math.ceil(data.length / 8 / 64);
+  }
+  binding(device, frame) {
+    if (!this.bindings.has(frame)) {
+      this.bindings.set(
+        frame,
+        device.createBindGroup({
+          layout: this.layout,
+          entries: [frame, this.input, this.output, this.args, this.radius].map(
+            (buffer, binding) => ({ binding, resource: { buffer } }),
+          ),
+        }),
+      );
+    }
+    return this.bindings.get(frame);
   }
   dispose() {
     for (const b of [this.input, this.output, this.args, this.radius])

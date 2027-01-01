@@ -1,0 +1,153 @@
+// Linear HDR until the final presentation pass. The bloom pass runs at quarter resolution.
+const shader = `
+@group(0) @binding(0) var scene: texture_2d<f32>;
+@group(0) @binding(1) var linearSampler: sampler;
+@group(0) @binding(2) var glow: texture_2d<f32>;
+@group(0) @binding(3) var<uniform> options: vec4f;
+@group(0) @binding(4) var depthMap: texture_depth_2d;
+struct Camera { vp:mat4x4f, light:vec4f, tint:vec4f, zenith:vec4f, horizon:vec4f, eye:vec4f, weather:vec4f }
+@group(0) @binding(5) var<uniform> camera:Camera;
+
+// Match the mesh pass's perspective near/far planes and wave normals.
+fn distanceAt(pixel:vec2i)->f32{
+  let depth=textureLoad(depthMap,pixel,0);
+  return options.z/(1.-depth*(1.-options.z/options.w));
+}
+fn reflectWater(uv:vec2f,base:vec3f)->vec3f{
+  let size=vec2f(textureDimensions(scene));
+  let ndc=uv*vec2f(2.,-2.)+vec2f(-1.,1.);
+  let rows=transpose(camera.vp);
+  let x=rows[0].xyz;
+  let y=rows[1].xyz;
+  let ray=rows[3].xyz+x*ndc.x/dot(x,x)+y*ndc.y/dot(y,y);
+  let origin=camera.eye.xyz+ray*distanceAt(vec2i(uv*size));
+  let wave=origin.xz*vec2f(.67,.91)+camera.weather.x*vec2f(.8,-1.2);
+  let n=normalize(vec3f(.07*sin(wave.x),1.,.06*cos(wave.y)));
+  let v=normalize(ray);
+  let dir=reflect(v,n);
+  let fresnel=.02+.98*pow(1.-clamp(dot(-v,n),0.,1.),5.);
+  for(var i=1;i<=16;i++){
+    let p=camera.vp*vec4f(origin+dir*(.36*f32(i*i)),1.);
+    if(p.w<=0.){break;}
+    let hit=p.xy/p.w*vec2f(.5,-.5)+.5;
+    let edge=min(hit,1.-hit);
+    if(min(edge.x,edge.y)<=0.){break;}
+    let pixel=vec2i(hit*size);
+    let gap=p.w-distanceAt(pixel);
+    if(gap>=0. && gap<.75*f32(i)){
+      let sampleColor=textureLoad(scene,pixel,0);
+      if(sampleColor.a>.5){
+        let weight=smoothstep(0.,.08,min(edge.x,edge.y))*fresnel;
+        return mix(base,sampleColor.rgb,weight);
+      }
+    }
+  }
+  return base;
+}
+struct Quad { @builtin(position) p:vec4f, @location(0) uv:vec2f }
+@vertex fn quad(@builtin(vertex_index) i:u32)->Quad{
+  let p=vec2f(select(-1.,3.,i==1u),select(-1.,3.,i==2u));
+  return Quad(vec4f(p,0.,1.),p*vec2f(.5,-.5)+.5);
+}
+@fragment fn extract(q:Quad)->@location(0) vec4f{
+  let step=1./vec2f(textureDimensions(scene));
+  var sum=vec3f(0.);
+  for(var y=-1;y<=1;y+=2){for(var x=-1;x<=1;x+=2){
+    let c=textureSampleLevel(scene,linearSampler,q.uv+vec2f(f32(x),f32(y))*step,0.).rgb;
+    sum+=max(c-1.,vec3f(0.));
+  }}
+  return vec4f(sum*.25,1.);
+}
+@fragment fn present(q:Quad)->@location(0) vec4f{
+  let pixel=textureSample(scene,linearSampler,q.uv);
+  var c=pixel.rgb;
+  if(pixel.a<.5 && options.z>0.){c=reflectWater(q.uv,c);}
+  if(options.y>0.){
+    let step=1.5/vec2f(textureDimensions(glow));
+    var sum=vec3f(0.);
+    for(var y=-1;y<=1;y++){for(var x=-1;x<=1;x++){
+      let weight=f32((2-abs(x))*(2-abs(y)));
+      sum+=weight*textureSampleLevel(glow,linearSampler,q.uv+vec2f(f32(x),f32(y))*step,0.).rgb;
+    }}
+    c+=sum*(options.y/16.);
+  }
+  c=clamp(c*options.x,vec3f(0.),vec3f(1000.));
+  let mapped=(c*(2.51*c+.03))/(c*(2.43*c+.59)+.14);
+  return vec4f(pow(clamp(mapped,vec3f(0.),vec3f(1.)),vec3f(1./2.2)),1.);
+}`;
+
+export class GpuPost {
+  async initialize(device, format) {
+    this.device = device;
+    const module = device.createShaderModule({ code: shader });
+    const pipeline = (entryPoint, format) =>
+      device.createRenderPipelineAsync({
+        layout: 'auto',
+        vertex: { module, entryPoint: 'quad' },
+        fragment: { module, entryPoint, targets: [{ format }] },
+      });
+    this.extract = await pipeline('extract', 'rgba16float');
+    this.present = await pipeline('present', format);
+    this.sampler = device.createSampler({
+      minFilter: 'linear',
+      magFilter: 'linear',
+    });
+    this.options = device.createBuffer({
+      size: 16,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+  }
+  resize(width, height, depth, frame) {
+    const d = this.device;
+    this.scene?.destroy();
+    this.glow?.destroy();
+    const target = (w, h) =>
+      d.createTexture({
+        size: [w, h],
+        format: 'rgba16float',
+        usage:
+          GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+      });
+    this.scene = target(width, height);
+    this.glow = target(Math.max(1, width >> 2), Math.max(1, height >> 2));
+    this.view = this.scene.createView();
+    this.bloomView = this.glow.createView();
+    const entries = [
+      { binding: 0, resource: this.view },
+      { binding: 1, resource: this.sampler },
+    ];
+    this.extractGroup = d.createBindGroup({
+      layout: this.extract.getBindGroupLayout(0),
+      entries,
+    });
+    this.presentGroup = d.createBindGroup({
+      layout: this.present.getBindGroupLayout(0),
+      entries: [
+        ...entries,
+        { binding: 2, resource: this.bloomView },
+        { binding: 3, resource: { buffer: this.options } },
+        { binding: 4, resource: depth },
+        { binding: 5, resource: { buffer: frame } },
+      ],
+    });
+  }
+  compose(enc, output, exposure, bloom, timing, near, far) {
+    this.device.queue.writeBuffer(
+      this.options,
+      0,
+      new Float32Array([exposure, bloom ? 0.24 : 0, near, far]),
+    );
+    const draw = (view, pipeline, group) => {
+      const pass = enc.beginRenderPass({
+        timestampWrites: pipeline === this.present ? timing?.end : undefined,
+        colorAttachments: [{ view, loadOp: 'clear', storeOp: 'store' }],
+      });
+      pass.setPipeline(pipeline);
+      pass.setBindGroup(0, group);
+      pass.draw(3);
+      pass.end();
+    };
+    if (bloom) draw(this.bloomView, this.extract, this.extractGroup);
+    draw(output, this.present, this.presentGroup);
+  }
+}
