@@ -2,7 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULT_WORLD_CONFIG } from './noise.js';
 import { scatterChunkProps } from './props.js';
-import { buildChunkMesh, buildHeightmapRGBA, chooseChunkLod, LOD_SEGMENTS, WorldStreamer } from './world.js';
+import {
+  buildChunkMesh,
+  buildHeightmapRGBA,
+  chooseChunkLod,
+  LOD_SEGMENTS,
+  WorldStreamer,
+} from './world.js';
 
 test('chooseChunkLod selects finer detail near camera and respects lodScale', () => {
   assert.equal(chooseChunkLod(10, 1.0), 0);
@@ -30,8 +36,12 @@ test('buildChunkMesh produces finite skirted geometry, AABB bounds, and valid in
 });
 
 test('scatterChunkProps is deterministic and includes reeds and impostors', () => {
-  const a = scatterChunkProps(0, -1, 64, DEFAULT_WORLD_CONFIG, { density: 0.8 });
-  const b = scatterChunkProps(0, -1, 64, DEFAULT_WORLD_CONFIG, { density: 0.8 });
+  const a = scatterChunkProps(0, -1, 64, DEFAULT_WORLD_CONFIG, {
+    density: 0.8,
+  });
+  const b = scatterChunkProps(0, -1, 64, DEFAULT_WORLD_CONFIG, {
+    density: 0.8,
+  });
   for (const key of ['pine', 'oak', 'rock', 'grass', 'reeds', 'impostor']) {
     assert.deepEqual(a[key], b[key]);
     assert.equal(a[key].length % 8, 0);
@@ -52,14 +62,69 @@ test('WorldStreamer respects per-frame build budget and evicts far chunks', () =
     maxBuildsPerFrame: 2,
     onEvictChunk: (c) => evicted.push(c.key),
   });
-  const builtFirst = streamer.update(0, 0, { viewRadius: 2, lodScale: 1.0, propDensity: 0.6, propDistance: 120 });
+  const builtFirst = streamer.update(0, 0, {
+    viewRadius: 2,
+    lodScale: 1.0,
+    propDensity: 0.6,
+    propDistance: 120,
+  });
   assert.equal(builtFirst, 2);
-  streamer.update(0, 0, { viewRadius: 2, lodScale: 1.0, propDensity: 0.6, propDistance: 120, immediate: true });
+  streamer.update(0, 0, {
+    viewRadius: 2,
+    lodScale: 1.0,
+    propDensity: 0.6,
+    propDistance: 120,
+    immediate: true,
+  });
   const stats = streamer.stats();
   assert.ok(stats.chunksLoaded > 5);
   assert.ok(stats.triangles > 0);
 
-  streamer.update(1200, 1200, { viewRadius: 2, lodScale: 1.0, propDensity: 0.6, propDistance: 120 });
+  streamer.update(1200, 1200, {
+    viewRadius: 2,
+    lodScale: 1.0,
+    propDensity: 0.6,
+    propDistance: 120,
+  });
   assert.ok(evicted.length > 0);
   assert.ok(streamer.stats().evicted > 0);
+});
+
+test('worker dispatch is bounded and late arrivals cannot resurrect evicted tiles', () => {
+  const jobs = [];
+  const s = new WorldStreamer({ maxBuildsPerFrame: 2 });
+  s.worker = { postMessage: (job) => jobs.push(job) };
+  assert.equal(s.update(0, 0), 2);
+  const old = jobs[0];
+  s.update(800, 800);
+  s.handleWorkerResult({ ...old, mesh: buildChunkMesh(old.cx, old.cz, 64, 6) });
+  assert.equal(s.chunks.size, 0);
+  for (let i = 1; i <= 10; i++) s.update(i * 800, i * 800);
+  assert.equal(s.inFlight.size, 8);
+  assert.equal(jobs.length, 9);
+});
+
+test('resident byte budget limits traversal and releases excluded props', () => {
+  const maxResidentBytes = 270000;
+  const s = new WorldStreamer({ maxResidentBytes });
+  for (const x of [0, 65, -60, 900]) {
+    s.update(x, 0, { viewRadius: 5, immediate: true });
+    assert.ok(s.stats().residentBytes <= maxResidentBytes);
+    assert.ok(s.chunks.has(s.key(Math.floor(x / 64), 0)));
+  }
+  s.update(900, 0, { propDistance: -200, immediate: true });
+  assert.ok([...s.chunks.values()].every((c) => !c.props));
+});
+
+test('LOD hysteresis holds the current mesh during small boundary crossings', () => {
+  const s = new WorldStreamer();
+  const sample = (distance) => {
+    s.update(32 + distance, 32, { viewRadius: 2, immediate: true });
+    return s.chunks.get('0,0').mesh;
+  };
+  const near = sample(90);
+  assert.equal(sample(94), near);
+  const far = sample(100);
+  assert.notEqual(far, near);
+  assert.equal(sample(91), far);
 });

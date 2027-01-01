@@ -43,3 +43,11 @@ test('local imports cannot fetch sidecar files',async()=>{
   json.buffers[0].uri='outside.bin';
   await assert.rejects(new GltfLoader().loadFile(new Blob([JSON.stringify(json)])),/self-contained/);
 });
+
+import { restoreMaterials } from './model-import.js';
+test('worker transfer restores shared immutable material descriptors',()=>{
+  const model = new GltfLoader().parse(fixture(),[binary()]);
+  const restored = restoreMaterials(structuredClone(model));
+  assert.equal(restored.entities[0].material,restored.materials[0]);
+  assert.ok(Object.isFrozen(restored.materials[0].baseColorFactor));
+});

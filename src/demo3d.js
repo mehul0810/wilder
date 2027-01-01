@@ -5,7 +5,7 @@ import { WebGL2Renderer } from './webgl2-renderer.js';
 import { sphereMesh, planeMesh } from './mesh.js';
 import { createPbrMaterial } from './material.js';
 import { CinematicCamera } from './cinematic-camera.js';
-import { GltfLoader } from './gltf-loader.js';
+import { importModel } from './model-import.js';
 const canvas = document.querySelector('#scene3d'),
   stats = document.querySelector('#stats'),
   scene = new Scene(),
@@ -107,7 +107,7 @@ assetInput.addEventListener('change', async () => {
   stats.textContent = `Loading ${file.name}…`;
   assetInput.disabled = true;
   try {
-    const model = await new GltfLoader().loadFile(file);
+    const model = await importModel(file);
     const next = await renderer.prepareModel(model);
     renderer.post.invalidateHistory();
     release?.();

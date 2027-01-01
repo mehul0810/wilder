@@ -38,7 +38,13 @@ export function computeBounds(positions) {
  * Bake a centered RGBA8 heightfield grid (R/G = 16-bit encoded height in [-40, 120]m)
  * for exact water depth, Beer-Lambert absorption, shoreline foam, and wet rock bands.
  */
-export function buildHeightmapRGBA(centerX, centerZ, span = 640, size = 192, config = DEFAULT_WORLD_CONFIG) {
+export function buildHeightmapRGBA(
+  centerX,
+  centerZ,
+  span = 640,
+  size = 192,
+  config = DEFAULT_WORLD_CONFIG,
+) {
   const data = new Uint8Array(size * size * 4);
   const minH = -40;
   const maxH = 120;
@@ -65,7 +71,13 @@ export function buildHeightmapRGBA(centerX, centerZ, span = 640, size = 192, con
  * Build a skirted terrain chunk mesh in world space (positions, normals, uvs, indices, bounds).
  * Downward skirts around all four borders eliminate cracks between neighboring LOD tiers.
  */
-export function buildChunkMesh(cx, cz, chunkSize, segments, config = DEFAULT_WORLD_CONFIG) {
+export function buildChunkMesh(
+  cx,
+  cz,
+  chunkSize,
+  segments,
+  config = DEFAULT_WORLD_CONFIG,
+) {
   const x0 = cx * chunkSize;
   const z0 = cz * chunkSize;
   const step = chunkSize / segments;
@@ -161,16 +173,35 @@ export function buildChunkMesh(cx, cz, chunkSize, segments, config = DEFAULT_WOR
   return { positions, normals, uvs, indices, bounds: computeBounds(positions) };
 }
 
+// Geometry layout is 8 float components per vertex and 3 uint32s per triangle.
+// At maximum density a tile has <= 8² tree pairs and 15² grass instances.
+export function tileBudget(lod, props) {
+  const n = LOD_SEGMENTS[lod];
+  return (
+    32 * ((n + 1) ** 2 + 4 * (n + 1)) +
+    24 * (n * n + 4 * n) +
+    (props ? 12288 : 0)
+  );
+}
+
 export class WorldStreamer {
   constructor({
     chunkSize = 64,
     config = DEFAULT_WORLD_CONFIG,
     maxBuildsPerFrame = 4,
+    maxResidentBytes = 6 * 1024 * 1024,
     onEvictChunk = null,
     useWorker = false,
   } = {}) {
     this.chunkSize = chunkSize;
     this.config = { ...DEFAULT_WORLD_CONFIG, ...config };
+    if (
+      !Number.isSafeInteger(maxResidentBytes) ||
+      maxResidentBytes < tileBudget(0, true)
+    )
+      throw new RangeError('Budget must fit a near terrain tile with props');
+    this.maxResidentBytes = maxResidentBytes;
+    this.inFlight = new Set();
     this.maxBuildsPerFrame = maxBuildsPerFrame;
     this.onEvictChunk = onEvictChunk;
     this.chunks = new Map();
@@ -183,12 +214,16 @@ export class WorldStreamer {
 
     if (useWorker && typeof Worker !== 'undefined') {
       try {
-        this.worker = new Worker(new URL('./world-worker.js', import.meta.url), { type: 'module' });
+        this.worker = new Worker(
+          new URL('./world-worker.js', import.meta.url),
+          { type: 'module' },
+        );
         this.worker.onmessage = (e) => this.handleWorkerResult(e.data);
         this.worker.onerror = () => {
           this.worker?.terminate();
           this.worker = null;
           this.pending.clear();
+          this.inFlight.clear();
         };
       } catch {
         this.worker = null;
@@ -215,15 +250,20 @@ export class WorldStreamer {
   }
 
   handleWorkerResult(msg) {
+    this.inFlight.delete(msg.id);
     const key = this.key(msg.cx, msg.cz);
     const job = this.pending.get(key);
     if (!job || job.id !== msg.id || job.generation !== this.generation) return;
     this.pending.delete(key);
 
     const existing = this.chunks.get(key);
-    const mesh = msg.mesh ? { ...msg.mesh, bounds: computeBounds(msg.mesh.positions) } : existing?.mesh;
+    const mesh = msg.mesh
+      ? { ...msg.mesh, bounds: computeBounds(msg.mesh.positions) }
+      : existing?.mesh;
     if (!mesh) return;
-    const props = msg.props ?? existing?.props ?? null;
+    const props = job.wantsProps
+      ? (msg.props ?? existing?.props ?? null)
+      : null;
 
     if (existing && existing.mesh !== mesh) {
       this.onEvictChunk?.(existing);
@@ -247,7 +287,17 @@ export class WorldStreamer {
    * Update resident chunks around world camera position (x, z).
    * Dispatches off-thread jobs when Web Worker is enabled (except `immediate` warm start).
    */
-  update(camX, camZ, { viewRadius = 4, lodScale = 1.0, propDensity = 0.85, propDistance = 195, immediate = false } = {}) {
+  update(
+    camX,
+    camZ,
+    {
+      viewRadius = 4,
+      lodScale = 1.0,
+      propDensity = 0.85,
+      propDistance = 195,
+      immediate = false,
+    } = {},
+  ) {
     const t0 = typeof performance !== 'undefined' ? performance.now() : 0;
     const centerX = Math.floor(camX / this.chunkSize);
     const centerZ = Math.floor(camZ / this.chunkSize);
@@ -261,32 +311,97 @@ export class WorldStreamer {
         const chunkCenterZ = (cz + 0.5) * this.chunkSize;
         const dist = Math.hypot(chunkCenterX - camX, chunkCenterZ - camZ);
         if (dist > (viewRadius + 0.65) * this.chunkSize) continue;
-        const lod = chooseChunkLod(dist, lodScale);
+        const previous = this.chunks.get(this.key(cx, cz))?.lod;
+        let lod = chooseChunkLod(dist, lodScale);
+        // Avoid exchanging the same mesh repeatedly at a ring boundary.
+        if (previous !== undefined && previous !== lod) {
+          const margin = this.chunkSize * 0.08;
+          lod = chooseChunkLod(
+            dist + (previous < lod ? -margin : margin),
+            lodScale,
+          );
+        }
         needed.push({ cx, cz, key: this.key(cx, cz), dist, lod });
       }
     }
 
-    needed.sort((a, b) => a.dist - b.dist);
+    const centerKey = this.key(centerX, centerZ);
+    needed.sort(
+      (a, b) =>
+        a.dist - b.dist ||
+        Number(b.key === centerKey) - Number(a.key === centerKey),
+    );
 
     const budget = immediate ? Infinity : this.maxBuildsPerFrame;
     let built = 0;
     const activeKeys = new Set();
-
+    const densityKey = Math.round(propDensity * 10);
+    let reserved = 0;
+    // Reserve the nearest tiles first. Keep an old LOD visible until its replacement arrives.
     for (const item of needed) {
-      activeKeys.add(item.key);
       const existing = this.chunks.get(item.key);
-      const wantsProps = item.dist <= propDistance + this.chunkSize * 1.4;
-      const densityKey = Math.round(propDensity * 10);
-
-      if (existing && existing.lod === item.lod && (!wantsProps || existing.densityKey === densityKey)) {
-        existing.distance = item.dist;
+      item.wantsProps = item.dist <= propDistance + this.chunkSize * 1.4;
+      const bytes = Math.max(
+        tileBudget(item.lod, item.wantsProps),
+        existing ? tileBudget(existing.lod, !!existing.props) : 0,
+      );
+      if (reserved + bytes > this.maxResidentBytes) break;
+      reserved += bytes;
+      activeKeys.add(item.key);
+    }
+    for (const key of this.pending.keys()) {
+      if (immediate || !activeKeys.has(key)) this.pending.delete(key);
+    }
+    // Only keep the outer hysteresis ring when it fits alongside all scheduled work.
+    const evictDist = (viewRadius + 1.25) * this.chunkSize;
+    for (const [key, chunk] of this.chunks) {
+      if (activeKeys.has(key)) continue;
+      const dist = Math.hypot(
+        (chunk.cx + 0.5) * this.chunkSize - camX,
+        (chunk.cz + 0.5) * this.chunkSize - camZ,
+      );
+      const bytes = tileBudget(chunk.lod, !!chunk.props);
+      if (dist <= evictDist && reserved + bytes <= this.maxResidentBytes) {
+        reserved += bytes;
         continue;
       }
+      this.onEvictChunk?.(chunk);
+      this.chunks.delete(key);
+      this.evictedCount++;
+    }
 
+    for (const item of needed) {
+      if (!activeKeys.has(item.key)) break;
+      const existing = this.chunks.get(item.key);
+      const wantsProps = item.wantsProps;
+      const pending = this.pending.get(item.key);
+      if (
+        pending &&
+        (pending.lod !== item.lod ||
+          pending.wantsProps !== wantsProps ||
+          (wantsProps && pending.densityKey !== densityKey))
+      )
+        this.pending.delete(item.key);
+      if (existing) {
+        existing.distance = item.dist;
+        if (!wantsProps && existing.props) {
+          existing.props = null;
+          existing.densityKey = -1;
+          existing.version++;
+        }
+        if (
+          existing.lod === item.lod &&
+          (!wantsProps || existing.densityKey === densityKey)
+        )
+          continue;
+      }
+      if (built >= budget) continue;
       if (this.worker && !immediate) {
-        if (this.pending.has(item.key) || this.pending.size >= 8) continue;
+        if (this.pending.has(item.key) || this.inFlight.size >= 8) continue;
         const id = ++this.jobSeq;
+        this.inFlight.add(id);
         this.pending.set(item.key, {
+          lod: item.lod,
           id,
           generation: this.generation,
           dist: item.dist,
@@ -301,27 +416,34 @@ export class WorldStreamer {
           lod: item.lod,
           config: this.config,
           needMesh: !existing || existing.lod !== item.lod,
-          wantsProps: wantsProps && (!existing || existing.densityKey !== densityKey || !existing.props),
+          wantsProps:
+            wantsProps &&
+            (!existing ||
+              existing.densityKey !== densityKey ||
+              !existing.props),
           density: propDensity,
         });
         built++;
         continue;
       }
 
-      if (built >= budget) {
-        if (existing) existing.distance = item.dist;
-        continue;
-      }
-
       const mesh =
         existing && existing.lod === item.lod
           ? existing.mesh
-          : buildChunkMesh(item.cx, item.cz, this.chunkSize, LOD_SEGMENTS[item.lod], this.config);
+          : buildChunkMesh(
+              item.cx,
+              item.cz,
+              this.chunkSize,
+              LOD_SEGMENTS[item.lod],
+              this.config,
+            );
 
       const props = wantsProps
         ? existing && existing.densityKey === densityKey && existing.props
           ? existing.props
-          : scatterChunkProps(item.cx, item.cz, this.chunkSize, this.config, { density: propDensity })
+          : scatterChunkProps(item.cx, item.cz, this.chunkSize, this.config, {
+              density: propDensity,
+            })
         : null;
 
       if (existing && existing.mesh !== mesh) {
@@ -344,20 +466,8 @@ export class WorldStreamer {
       built++;
     }
 
-    const evictDist = (viewRadius + 1.25) * this.chunkSize;
-    for (const [key, chunk] of this.chunks) {
-      if (activeKeys.has(key)) continue;
-      const chunkCenterX = (chunk.cx + 0.5) * this.chunkSize;
-      const chunkCenterZ = (chunk.cz + 0.5) * this.chunkSize;
-      if (Math.hypot(chunkCenterX - camX, chunkCenterZ - camZ) > evictDist) {
-        this.onEvictChunk?.(chunk);
-        this.chunks.delete(key);
-        this.pending.delete(key);
-        this.evictedCount++;
-      }
-    }
-
-    this.lastBuildMs = (typeof performance !== 'undefined' ? performance.now() : 0) - t0;
+    this.lastBuildMs =
+      (typeof performance !== 'undefined' ? performance.now() : 0) - t0;
     return built;
   }
 
@@ -387,6 +497,8 @@ export class WorldStreamer {
       triangles,
       instances,
       evicted: this.evictedCount,
+      residentBytes: bytes,
+      budgetMB: this.maxResidentBytes / 1048576,
       estimatedMB: Number((bytes / (1024 * 1024)).toFixed(2)),
       lastBuildMs: Number(this.lastBuildMs.toFixed(2)),
       workerActive: !!this.worker,
@@ -397,6 +509,7 @@ export class WorldStreamer {
   dispose() {
     this.worker?.terminate();
     this.worker = null;
+    this.inFlight.clear();
     this.clear();
   }
 }
