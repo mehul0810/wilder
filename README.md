@@ -1,0 +1,11 @@
+# Wilder
+
+Wilder explores a modular, AI-native, hardware-adaptive game engine for browser games. The long-term target is performant, photorealistic open-world simulation; the first goal is a compact, measurable browser foundation.
+
+## Start
+
+Serve this folder with any static HTTP server and open `index.html`. The reference scene uses Canvas 2D so it remains runnable without a rendering dependency. WebGPU/WebGL2 capability detection is exposed separately; it does not claim either backend is implemented.
+
+## First milestone
+
+See [docs/PLAN.md](docs/PLAN.md) for architecture, capability matrix, and milestones.
