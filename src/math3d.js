@@ -1,0 +1,4 @@
+export function perspective(fovDegrees,aspect,near=.1,far=1000){const f=1/Math.tan(fovDegrees*Math.PI/360),nf=1/(near-far);return new Float32Array([f/aspect,0,0,0,0,f,0,0,0,0,(far+near)*nf,-1,0,0,2*far*near*nf,0])}
+export function lookAt(eye,target,up=[0,1,0]){const z=norm([eye[0]-target[0],eye[1]-target[1],eye[2]-target[2]]),x=norm(cross(up,z)),y=cross(z,x);return new Float32Array([x[0],y[0],z[0],0,x[1],y[1],z[1],0,x[2],y[2],z[2],0,-dot(x,eye),-dot(y,eye),-dot(z,eye),1])}
+export function transform(position=[0,0,0],scale=[1,1,1]){return new Float32Array([scale[0],0,0,0,0,scale[1],0,0,0,0,scale[2],0,position[0],position[1],position[2],1])}
+const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2],cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]],norm=a=>{const l=Math.hypot(...a)||1;return a.map(v=>v/l)};

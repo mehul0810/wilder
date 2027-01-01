@@ -1,0 +1,14 @@
+import {GameEngine,Scene,Canvas2DRenderer} from './engine.js';
+import {WebGL2Renderer} from './webgl2-renderer.js';
+import {sphereMesh,planeMesh} from './mesh.js';
+import {createPbrMaterial} from './material.js';
+import {CinematicCamera} from './cinematic-camera.js';
+const canvas=document.querySelector('#scene3d'),stats=document.querySelector('#stats'),scene=new Scene();
+const camera=new CinematicCamera([{time:0,position:[0,3.2,8],target:[0,1,0],fov:42},{time:5,position:[5,2.7,6],target:[0,1,0],fov:38},{time:10,position:[0,3.2,8],target:[0,1,0],fov:42}],{loop:true}).play();
+scene.addSystem({update(_scene,dt){camera.update(dt)},dispose(){camera.pause()}});
+const sphere=sphereMesh(32,48),floor=planeMesh(),materials=[createPbrMaterial({name:'Porcelain',baseColorFactor:[.72,.78,.8,1],metallicFactor:0,roughnessFactor:.16}),createPbrMaterial({name:'Brushed copper',baseColorFactor:[.78,.24,.09,1],metallicFactor:.88,roughnessFactor:.32}),createPbrMaterial({name:'Dark stone',baseColorFactor:[.12,.18,.22,1],metallicFactor:.05,roughnessFactor:.82})];
+for(let i=0;i<3;i++)scene.add({mesh:sphere,material:materials[i],position:[(i-1)*2.4,1,0],scale:[1,1,1]});
+scene.add({mesh:floor,material:createPbrMaterial({name:'Ground',baseColorFactor:[.18,.24,.2,1],metallicFactor:0,roughnessFactor:.9}),position:[0,0,0],scale:[7,1,5]});
+function fallback(ctx){ctx.fillStyle='#101923';ctx.fillRect(0,0,960,540);ctx.fillStyle='#d7dfe6';ctx.font='24px system-ui';ctx.fillText('WebGL2 is unavailable on this device',40,100);ctx.font='16px system-ui';ctx.fillText('The renderer contract selected the Canvas 2D fallback.',40,136)}
+const renderer=new WebGL2Renderer({camera,quality:'ultra'}),engine=new GameEngine({scene,renderers:[renderer,new Canvas2DRenderer(fallback,{quality:'ultra'})]});
+const selected=await engine.initialize(canvas);stats.textContent=`Renderer: ${selected} · resolution profile: ultra, capped at 3840 × 2160 · CPU frame timing only`;engine.start();

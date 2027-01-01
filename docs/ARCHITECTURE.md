@@ -18,7 +18,7 @@ Renderer contract: WebGPU → WebGL2 → Canvas2D fallback
 Browser APIs and device
 ```
 
-The renderer is selected through a contract and can be replaced without changing scenes or gameplay systems. Canvas 2D is the current working backend. WebGPU and WebGL2 candidates must pass initialization before selection. Capability presence alone does not prove that an adapter or context is usable.
+The renderer is selected through a contract and can be replaced without changing scenes or gameplay systems. Canvas 2D is the reliable fallback. A first WebGL2 renderer now draws indexed meshes with a PBR-style direct-light shader and filmic output curve. WebGPU remains a future backend. Every candidate must pass initialization before selection. Capability presence alone does not prove that an adapter or context is usable.
 
 ## Contracts and ownership
 
@@ -47,6 +47,7 @@ The renderer is selected through a contract and can be replaced without changing
 - A future 3D pipeline should use glTF metallic-roughness materials, image-based lighting, shadow tiers, exposure and tone mapping, and temporal anti-aliasing or upscaling only where device benchmarks justify their cost. Use KTX2/Basis textures to reduce transfer and GPU memory where supported, with fallbacks.
 - `createPbrMaterial` is the first immutable material data contract. It follows glTF's metallic-roughness values and keeps texture URIs and color encoding separate from GPU resources.
 - Photo-real output depends on asset quality, lighting, material response, camera, and post processing together. The Canvas 2D scene is a camera and resolution API demo, not a photoreal renderer.
+- The [3D material study](../3d-demo.html) is a renderer proof. It has no image-based lighting, shadows, temporal anti-aliasing, glTF loader, or photoreal authored asset. Its direct-light shader is not a complete physically based BRDF implementation.
 
 ## Research references
 
@@ -62,4 +63,4 @@ Compare equivalent workloads on the same browser and device. Record initializati
 
 ## Current limits
 
-The first runtime contracts and Canvas 2D adapter are implemented. There are no 3D renderer adapters, editor, asset loader, input service, physics integration, or saved scene format yet. Renderer benchmark measurements from virtualized or throttled browsers are wiring checks only.
+The runtime has Canvas 2D and an initial WebGL2 renderer. There is no WebGPU backend, glTF/KTX2 asset loader, image-based lighting, shadows, temporal anti-aliasing, editor, physics integration, or saved scene format yet. Renderer benchmark measurements from virtualized or throttled browsers are wiring checks only.

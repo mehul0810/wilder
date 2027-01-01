@@ -10,4 +10,4 @@ Serve this folder with any static HTTP server and open `index.html`. The referen
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for runtime boundaries and design rules. See [docs/PLAN.md](docs/PLAN.md) for capability status and milestones.
 
-The first gameplay APIs are in `src/input.js` and `src/camera.js`. The reference scene uses them through the scene system loop.
+The first gameplay APIs are in `src/input.js` and `src/camera.js`. The reference scene uses them through the scene system loop. Open [3d-demo.html](3d-demo.html) to see the early WebGL2 material study and renderer fallback.
