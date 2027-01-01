@@ -125,6 +125,18 @@ out vec4 shadowPos1;
 out float vFade;
 uniform mat4 previousMVP;
 out vec4 previousClip;
+uniform vec3 previousWind;
+
+vec3 propPosition(float time,float speed,float ca,float sa){
+  vec3 local = position * instPosScale.w;
+  if(uWindAmp > .001){
+    float phase = dot(instPosScale.xz,vec2(.13,.17));
+    float sway = sin(time*(1.35+speed*.5)+phase+position.y*.55)
+      + .45*sin(time*(2.6+speed*.9)+phase*1.9+position.x*1.4);
+    local.xz += vec2(.16,.09)*sway*uWindAmp*speed*max(local.y,0.);
+  }
+  return vec3(local.x*ca-local.z*sa,local.y,local.x*sa+local.z*ca)+instPosScale.xyz;
+}
 
 void main() {
   texCoord = uv;
@@ -133,24 +145,15 @@ void main() {
   vec3 nLocal = normal;
 
   if (uInstanced) {
-    float s = instPosScale.w;
     float rot = instRotTint.x;
     float ca = cos(rot);
     float sa = sin(rot);
-    vec3 local = position * s;
-
-    if (uWindAmp > 0.001) {
-      float phase = instPosScale.x * 0.13 + instPosScale.z * 0.17;
-      float bend = max(position.y, 0.0);
-      float sway = sin(uTime * (1.35 + uWindSpeed * 0.5) + phase + position.y * 0.55)
-        + 0.45 * sin(uTime * (2.6 + uWindSpeed * 0.9) + phase * 1.9 + position.x * 1.4);
-      local.x += sway * uWindAmp * uWindSpeed * bend * 0.16 * s;
-      local.z += sway * uWindAmp * uWindSpeed * bend * 0.09 * s;
+    worldP = vec4(propPosition(uTime,uWindSpeed,ca,sa),1.);
+    previousClip = vec4(0.);
+    if (previousWind.z > .5) {
+      previousClip = previousMVP * vec4(propPosition(previousWind.x,previousWind.y,ca,sa),1.);
     }
-
-    vec3 rotated = vec3(local.x * ca - local.z * sa, local.y, local.x * sa + local.z * ca);
     nLocal = vec3(normal.x * ca - normal.z * sa, normal.y, normal.x * sa + normal.z * ca);
-    worldP = vec4(rotated + instPosScale.xyz, 1.0);
     vColor *= instRotTint.yzw;
     float dist = length(worldP.xyz - eye);
     float fadeIn = uFadeInEnd > uFadeInStart ? smoothstep(uFadeInStart, uFadeInEnd, dist) : 1.0;
@@ -167,7 +170,7 @@ void main() {
   shadowPos0 = lightVP0 * worldP;
   shadowPos1 = lightVP1 * worldP;
   gl_Position = projection * view * worldP;
-  previousClip = uInstanced ? vec4(0.) : previousMVP * vec4(position,1.);
+  if (!uInstanced) previousClip = previousMVP * vec4(position,1.);
 }`;
 
 const fragment = `#version 300 es
@@ -648,7 +651,7 @@ export class WebGL2Renderer {
       this.locations[name] = gl.getAttribLocation(this.program, name);
     }
     for (const name of [
-      'previousMVP', 'mapMask', 'emissive', 'projection', 'view', 'model', 'normalMatrix',
+      'previousWind', 'previousMVP', 'mapMask', 'emissive', 'projection', 'view', 'model', 'normalMatrix',
       'lightVP0', 'lightVP1', 'baseColor', 'eye', 'metallic', 'roughness',
       'panorama', 'hasPanorama', 'shadowMap0', 'shadowMap1', 'shadowsEnabled',
       'uHeightMap', 'uHasHeightMap', 'uHmCenter', 'uHmSpan', 'uHmMinH', 'uHmMaxH',
@@ -1114,6 +1117,12 @@ export class WebGL2Renderer {
         }
         const isImpostor = !!e.material.impostor;
         const m = this.bindGeometry(e.mesh, this.locations, e.instances);
+        const old = nextModels && this.post.models.get(e);
+        if (old && old.instances === e.instances && old.mesh === e.mesh) {
+          gl.uniform3f(this.locations.previousWind,old.time,old.speed,1);
+          gl.uniformMatrix4fv(this.locations.previousMVP,false,this.post.previousVP);
+        } else gl.uniform3f(this.locations.previousWind,0,0,0);
+        nextModels?.set(e,{instances:e.instances,mesh:e.mesh,time,speed:this.atmosphere.windSpeed??1});
         gl.uniform1i(this.locations.uInstanced, 1);
         gl.uniform1i(this.locations.uHasColor, m.color ? 1 : 0);
         gl.uniform1i(this.locations.uSurfaceMode, mode);

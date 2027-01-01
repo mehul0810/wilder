@@ -1,3 +1,4 @@
+import { createPropArchetypes } from './props.js';
 import { decodeRadiance } from './radiance.js';
 import { GameEngine, Scene, Canvas2DRenderer } from './engine.js';
 import { WebGL2Renderer } from './webgl2-renderer.js';
@@ -154,7 +155,7 @@ taa.onchange = () => {
   renderer.temporalEnabled = taa.checked;
   requestAnimationFrame(() => {
     taa.checked = Boolean(renderer.post.history);
-    stats.textContent = taa.checked ? 'Temporal AA · rigid mesh motion' : 'FXAA';
+    stats.textContent = taa.checked ? 'Temporal AA · mesh and wind motion' : 'FXAA';
   });
 };
 
@@ -162,5 +163,26 @@ const clouds = document.querySelector('#clouds');
 clouds.disabled = selected !== 'webgl2';
 clouds.onchange = () => {
   renderer.atmosphere.volumetric = clouds.checked;
+  renderer.post.invalidateHistory();
+};
+
+const foliage = document.querySelector('#foliage');
+foliage.disabled = selected !== 'webgl2';
+let grass;
+foliage.onchange = () => {
+  if (foliage.checked) {
+    const instances = new Float32Array(48*8);
+    for (let i=0;i<48;i++) {
+      instances.set([(i%16-7.5)*.31,0,1.65+.21*Math.floor(i/16),1.15,i*.73,1,1,1],i*8);
+    }
+    grass = scene.add({...createPropArchetypes().grass,instances});
+    renderer.atmosphere.windSpeed = 1.6;
+  } else {
+    const e=scene.entities.get(grass);
+    renderer.releaseInstances(e.instances);
+    renderer.releaseMesh(e.mesh);
+    scene.remove(grass);
+    renderer.atmosphere.windSpeed = 0;
+  }
   renderer.post.invalidateHistory();
 };
