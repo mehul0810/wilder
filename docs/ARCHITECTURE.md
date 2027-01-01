@@ -44,12 +44,12 @@ The renderer is selected through a contract and can be replaced without changing
 
 - `CinematicCamera` samples time-based 3D position, target, and field-of-view keyframes with smooth interpolation, seek, pause, and looping. The meadow maps these camera poses to its 2D canvas view. A 3D backend can consume the same pose directly.
 - `AdaptiveResolution` defines performance, balanced, and ultra profiles. Ultra caps backing resolution at 3840 × 2160. It lowers render scale after sustained frame-budget misses and restores quality in smaller steps when headroom returns. A 4K cap is a maximum output size, not a promise of 4K rendering on every device.
-- The WebGL2 path now renders glTF-style metallic-roughness factors, a procedural sky approximation, a directional shadow map, and filmic tone mapping. True image-based lighting, sampled material textures, and temporal anti-aliasing remain separate renderer features.
-- `GltfLoader` accepts glTF 2 JSON and GLB 2 binary scenes, triangle primitives, common float position/normal attributes, unsigned indices, node hierarchy transforms, and core metallic-roughness factors. Sparse accessors, non-triangle primitives, skinning, morph targets, animation, texture decode, and extensions beyond texture source reference are unsupported. KTX2/Basis texture decode needs a decoder integration with explicit fallback policy.
+- The WebGL2 path now renders glTF-style metallic-roughness factors, a procedural sky approximation, a directional shadow map, and filmic tone mapping. True image-based lighting and temporal anti-aliasing remain separate renderer features.
+- `GltfLoader` accepts glTF 2 JSON and GLB 2 binary scenes, triangle primitives, common float position/normal attributes, unsigned indices, node hierarchy transforms, and core metallic-roughness factors. Sparse accessors, non-triangle primitives, skinning, morph targets, animation, and required texture extensions are unsupported. KTX2/Basis texture decode needs a decoder integration with explicit fallback policy.
 - Keep KTX2/Basis texture use optional to reduce transfer and GPU memory on capable clients. Image-based lighting needs prefiltered environment maps and is an important next material step. Add temporal anti-aliasing only with motion vectors, history invalidation, and measured ghosting/performance checks.
 - `createPbrMaterial` is the first immutable material data contract. It follows glTF's metallic-roughness values and keeps texture URIs and color encoding separate from GPU resources.
 - Photo-real output depends on asset quality, lighting, material response, camera, and post processing together. The Canvas 2D scene is a camera and resolution API demo, not a photoreal renderer.
-- The [3D material study](../3d-demo.html) demonstrates the first WebGL2 material/shadow path and glTF/GLB geometry import. It has no image-based lighting or temporal anti-aliasing, does not sample imported textures, and has no photoreal authored asset. Its direct-light shader is not a complete physically based BRDF implementation.
+- The [3D material study](../3d-demo.html) demonstrates the first WebGL2 material/shadow path and glTF/GLB geometry import. It has no image-based lighting or temporal anti-aliasing, and has no photoreal authored asset. Its direct-light shader is not a complete physically based BRDF implementation.
 
 ## Research references
 
@@ -66,3 +66,9 @@ Compare equivalent workloads on the same browser and device. Record initializati
 ## Current limits
 
 The runtime has Canvas 2D and an initial WebGL2 renderer. There is no WebGPU backend, KTX2 decoder, image-based lighting, temporal anti-aliasing, editor, physics integration, or saved scene format yet. Renderer benchmark measurements from virtualized or throttled browsers are wiring checks only.
+
+### Textured model lifecycle
+
+Use `await loader.loadFile(file)` for self-contained GLB or glTF. URL loads can also resolve sidecar files. Call `const release = await renderer.prepareModel(model)` before adding the entities. Remove those entities and call `release()` when replacing the model. Decoding happens during preparation, outside the draw loop. Bitmaps close after upload. Textures are shared per model by URI and encoding.
+
+The opaque path samples PNG/JPEG images on TEXCOORD_0 with repeat wrapping and mipmaps. Base color and emissive use sRGB decoding. Metallic-roughness uses linear green and blue channels respectively for roughness and metalness. Normal mapping derives a tangent frame from screen derivatives. Authored tangents, normal scale, custom sampler settings, occlusion, alpha modes and additional UV sets remain unsupported.

@@ -28,7 +28,7 @@ Make browser game creation faster through reusable systems and editor tooling, w
 | PBR scene data | Foundation implemented | Immutable metallic-roughness material description with texture color-space metadata |
 | 3D rendering | Initial WebGL2 mesh renderer | Verify shader and material output on GPU, then benchmark mature candidates on desktop/mobile |
 | Material study | Implemented as procedural demo | Use a GPU-capable browser to inspect the direct-light metallic-roughness output |
-| glTF / GLB scene import | Initial geometry/material subset | Import representative real-world glTF 2 assets with texture, transform, and malformed-file checks |
+| glTF / GLB scene import | Geometry, material factors and four sampled maps | Import representative real-world glTF 2 assets with texture, transform, and malformed-file checks |
 | Shadow maps | Initial directional map with 3×3 filtering | Verify acne, bias, and cost on diverse scenes and GPUs |
 | Environment lighting | Procedural sky approximation | Add prefiltered image-based lighting with a fallback and measured memory cost |
 | Open-world streaming | Planned | Test chunk residency, memory, and hitch budgets |
@@ -45,3 +45,5 @@ Make browser game creation faster through reusable systems and editor tooling, w
 ## Validation and risks
 
 Use deterministic unit tests for the clock and lifecycle contracts, plus a browser smoke test for input/rendering and capability reporting. Record browser, device, and whether graphics are physical or software/virtual. A cloud Chromium smoke run returned 21 animation frames over the nominal 10 second Canvas run, with 3.90 ms startup and 0.66 ms mean JavaScript callback time. The low callback count indicates throttling, so treat these as a wiring check only and discard them for performance comparison. WebGL2 was unavailable and WebGPU returned no adapter in this environment. The benchmark still needs GPU timing queries, memory measurement, mobile measurements, and mature-engine comparison on a physical GPU host. Risk: WebGPU availability varies; WebGL2 fallback and graceful capability reporting are required. Risk: “any game” and photorealistic open worlds can expand scope; each milestone needs a bounded reference scene and numeric budgets.
+
+A separate headless Chromium smoke test forced ANGLE SwiftShader in the cloud Linux environment. The demo selected WebGL2. An indexed triangle with four texture slots and a red PNG returned RGBA (238, 33, 42, 255) at center with no GL error. This checks the combined shader and upload path only. Validate each map against reference assets and measure performance on physical devices.

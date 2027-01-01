@@ -5,6 +5,6 @@ const vec=(value,length,name)=>{if(!Array.isArray(value)||value.length!==length|
 export function createPbrMaterial({name='Material',baseColorFactor=[1,1,1,1],metallicFactor=1,roughnessFactor=1,emissiveFactor=[0,0,0],textures={},alphaMode='OPAQUE'}={}){
   if(!['OPAQUE','MASK','BLEND'].includes(alphaMode))throw new Error(`Unsupported alpha mode: ${alphaMode}`);
   const bindings={};
-  for(const [slot,binding] of Object.entries(textures)){if(!binding||typeof binding.uri!=='string'||!binding.uri)throw new TypeError(`Texture ${slot} needs a URI`);bindings[slot]=Object.freeze({uri:binding.uri,fallbackUri:binding.fallbackUri??null,encoding:binding.encoding??(slot==='baseColor'?'srgb':'linear')})}
+  for(const [slot,binding] of Object.entries(textures)){if(!binding||typeof binding.uri!=='string'||!binding.uri)throw new TypeError(`Texture ${slot} needs a URI`);bindings[slot]=Object.freeze({uri:binding.uri,fallbackUri:binding.fallbackUri??null,encoding:binding.encoding??(slot==='baseColor'||slot==='emissive'?'srgb':'linear')})}
   return Object.freeze({name,workflow:'metallic-roughness',baseColorFactor:vec(baseColorFactor,4,'baseColorFactor'),metallicFactor:factor(metallicFactor,'metallicFactor'),roughnessFactor:factor(roughnessFactor,'roughnessFactor'),emissiveFactor:vec(emissiveFactor,3,'emissiveFactor'),alphaMode,textures:Object.freeze(bindings)});
 }
