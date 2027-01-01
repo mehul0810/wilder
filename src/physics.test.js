@@ -27,3 +27,19 @@ test('TerrainPhysics raycastTerrain hits downward terrain surface', () => {
   assert.ok(hit !== null);
   assert.ok(Math.abs(hit.distance - 40) < 0.8);
 });
+
+test('spatial buckets handle negative boundaries, shared cells and streamed replacements', () => {
+  const p = new TerrainPhysics();
+  const props = x => ({ oak: [x, 0, 0, 1, 0, 1, 1, 1] });
+  p.setChunkColliders('a', props(-0.1));
+  p.setChunkColliders('b', props(-7));
+  assert.equal(p.cells.size, 1);
+  assert.ok(p.resolveMove([0, 2.6, 0], 0, 0)[0] > 1);
+  p.setChunkColliders('a', props(90));
+  assert.equal(p.resolveMove([0, 2.6, 0], 0, 0)[0], 0);
+  assert.ok(p.resolveMove([-7, 2.6, 0], -7, 0)[0] > -7);
+  p.removeChunkColliders('b');
+  assert.equal(p.cells.size, 1);
+  p.setWorldConfig(DEFAULT_WORLD_CONFIG);
+  assert.equal(p.cells.size, 0);
+});

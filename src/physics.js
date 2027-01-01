@@ -12,19 +12,19 @@ export class TerrainPhysics {
     this.gravity = gravity;
     this.maxSlope = maxSlope;
     this.playerRadius = playerRadius;
+    this.cells = new Map();
     this.colliders = new Map(); // chunkKey -> Array<{ x, z, radius, height }>
   }
 
   setWorldConfig(config) {
     this.worldConfig = config;
     this.colliders.clear();
+    this.cells.clear();
   }
 
   setChunkColliders(chunkKey, props) {
-    if (!props) {
-      this.colliders.delete(chunkKey);
-      return;
-    }
+    this.removeChunkColliders(chunkKey);
+    if (!props) return;
     const list = [];
     for (const [kind, radius] of [['pine', 0.42], ['oak', 0.5], ['rock', 0.92]]) {
       const arr = props[kind];
@@ -34,10 +34,20 @@ export class TerrainPhysics {
         list.push({ x: arr[i], z: arr[i + 2], radius: radius * s, y: arr[i + 1] });
       }
     }
+    for (const c of list) {
+      c.cell = Math.floor(c.x / 8) + ',' + Math.floor(c.z / 8);
+      if (!this.cells.has(c.cell)) this.cells.set(c.cell, new Set());
+      this.cells.get(c.cell).add(c);
+    }
     this.colliders.set(chunkKey, list);
   }
 
   removeChunkColliders(chunkKey) {
+    for (const c of this.colliders.get(chunkKey) ?? []) {
+      const bucket = this.cells.get(c.cell);
+      bucket.delete(c);
+      if (!bucket.size) this.cells.delete(c.cell);
+    }
     this.colliders.delete(chunkKey);
   }
 
@@ -72,16 +82,20 @@ export class TerrainPhysics {
     // Resolve horizontal overlap against nearby tree trunks and boulders.
     const pr = this.playerRadius;
     const maxDist = 6.0;
-    for (const list of this.colliders.values()) {
-      for (let i = 0; i < list.length; i++) {
-        const c = list[i];
+    // The existing six-unit collision window fits in the adjacent eight-unit cells.
+    const cx = Math.floor(x / 8), cz = Math.floor(z / 8);
+    for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) {
+      const bucket = this.cells.get((cx + i) + ',' + (cz + j));
+      if (!bucket) continue;
+      for (const c of bucket) {
         const dx = x - c.x;
         const dz = z - c.z;
         if (Math.abs(dx) > maxDist || Math.abs(dz) > maxDist) continue;
         const minR = pr + c.radius;
         const d2 = dx * dx + dz * dz;
         if (d2 < minR * minR && Math.abs(pos[1] - eyeHeight - c.y) < 3.5) {
-          const d = Math.sqrt(d2) || 0.001;
+          if (d2 === 0) { x += minR; continue; }
+          const d = Math.sqrt(d2);
           const push = minR - d;
           x += (dx / d) * push;
           z += (dz / d) * push;
