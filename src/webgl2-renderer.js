@@ -200,7 +200,7 @@ uniform float uHmMinH;
 uniform float uHmMaxH;
 uniform vec3 emissive;
 uniform int mapMask;
-uniform int uSurfaceMode; // 0 = standard PBR, 1 = procedural terrain, 2 = animated water
+uniform int uSurfaceMode; // 0 = standard PBR, 1 = procedural terrain, 2 = animated water, 3 = surface grain
 uniform float uWaterLevel;
 uniform float uFoliageWrap;
 uniform float uWetness;
@@ -437,6 +437,11 @@ void main() {
     rough = mix(rough, 0.22, wet * (1.0 - snowMask));
     metal = 0.0;
   } else {
+    if (uSurfaceMode == 3) {
+      float grain = triplanarFbm(worldPosition, N, 12.0) - 0.5;
+      albedo *= 1.0 + 0.55 * grain + 0.24 * (terrainFbm(worldPosition.xz * 0.85) - 0.5);
+      rough = clamp(rough + 0.17 * grain, 0.1, 1.0);
+    }
     if ((mapMask & 1) != 0) {
       vec4 tex = texture(colorMap, texCoord);
       albedo *= tex.rgb;
@@ -556,6 +561,7 @@ export class WebGL2Renderer {
   constructor({
     camera,
     quality = 'balanced',
+    adaptiveResolution = true,
     shadows = true,
     detailController = null,
     atmosphere = null,
@@ -567,6 +573,7 @@ export class WebGL2Renderer {
     this.name = 'webgl2';
     this.camera = camera;
     this.qualityName = quality;
+    this.adaptiveResolution = adaptiveResolution;
     this.detailController = detailController;
     this.quality = detailController ? detailController.resolution : new AdaptiveResolution(quality);
     this.shadows = shadows;
@@ -977,7 +984,7 @@ export class WebGL2Renderer {
       if (this.shadows && detail.shadowSize && detail.shadowSize !== this.shadowSize) {
         this.createShadowTargets(detail.shadowSize);
       }
-    } else if (this.quality.update(frameMetric)) {
+    } else if (this.adaptiveResolution && this.quality.update(frameMetric)) {
       this.resize();
     }
 
@@ -1092,7 +1099,7 @@ export class WebGL2Renderer {
         blendEntities.push(e);
         continue;
       }
-      const mode = e.material.terrain ? 1 : 0;
+      const mode = e.material.terrain ? 1 : e.material.grain ? 3 : 0;
       if (e.instances) {
         const count = e.instances.length / 8;
         if (count < 1) continue;
@@ -1158,7 +1165,7 @@ export class WebGL2Renderer {
         }
         gl.uniformMatrix4fv(this.locations.model, false, model);
         gl.uniformMatrix3fv(this.locations.normalMatrix, false, normalMatrix3(model));
-        if (mode === 0) this.textures.bind(e.material, this.locations);
+        if (mode !== 1) this.textures.bind(e.material, this.locations);
         else {
           gl.uniform1i(this.locations.mapMask, 0);
           gl.uniform3fv(this.locations.emissive, [0, 0, 0]);

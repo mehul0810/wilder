@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Reality Lab · Wilder</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="src/reality.css" />
+  </head>
+  <body>
+    <main>
+      <header>
+        <a href="index.html">W I L D E R</a
+        ><span>REALITY LAB &nbsp; / &nbsp; 01</span>
+      </header>
+      <h1>Cedar Court</h1>
+      <p>
+        100 × 100 m &nbsp; / &nbsp; Synthetic reference scene &nbsp; / &nbsp;
+        WebGL2
+      </p>
+      <div id="stage">
+        <canvas aria-label="Cedar pavilion and streetscape"></canvas
+        ><canvas hidden id="photo" aria-label="Local reference image"></canvas>
+      </div>
+      <output id="status">Preparing scene…</output>
+      <fieldset disabled>
+        <div>
+          <label
+            >View
+            <select id="view">
+              <option>Street</option>
+              <option>Pool</option>
+              <option>Crosswalk</option>
+              <option>Site</option>
+            </select></label
+          >
+          <label
+            >Light
+            <select id="light">
+              <option>Afternoon</option>
+              <option>Morning</option>
+              <option>Sunset</option>
+            </select></label
+          >
+          <button id="play">Play</button><button id="reset">Reset time</button
+          ><button id="capture">Save PNG</button>
+          <button id="run">Measure 120 frames</button>
+        </div>
+        <div>
+          <label
+            >Compare locally
+            <input
+              id="file"
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+          /></label>
+          <label
+            >Reveal <input id="wipe" type="range" value="50" disabled
+          /></label>
+          <button id="clear" disabled>Clear</button>
+        </div>
+      </fieldset>
+      <output id="result"
+        >Use a matched 16:9 photo or offline render. Images stay on this
+        device.</output
+      >
+    </main>
+    <script type="module" src="src/reality.js"></script>
+  </body>
+</html>

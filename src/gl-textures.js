@@ -87,7 +87,7 @@ export class MaterialTextures {
       gl.bindTexture(gl.TEXTURE_2D, maps[i]);
     }
     gl.uniform1i(locations.mapMask, mask);
-    gl.uniform3fv(locations.emissive, material.emissiveFactor);
+    gl.uniform3fv(locations.emissive, material.emissiveFactor ?? [0, 0, 0]);
   }
   dispose() {
     for (const texture of this.owned) this.gl.deleteTexture(texture);

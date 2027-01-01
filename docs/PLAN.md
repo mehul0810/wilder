@@ -67,3 +67,7 @@ Linux Chromium with Vulkan SwiftShader exercised WebGPU HDR, two shadow cascades
 The WebGL2 showcase shares a bounded terrain set across four shots. It builds the valley before playback to keep tile generation out of camera cuts. The lake, mountains and spruce stands are procedural. Automated tests sample the route at 30 Hz for ground and water clearance. Linux Chromium with Vulkan SwiftShader rendered all four shot selections at 640 × 510 with reduced motion enabled. This validates the software rendering path only.
 
 Next, measure startup, peak memory and sustained frame times on physical desktop and mobile GPUs. Review the cliff materials, shoreline reflections and vegetation transitions on those devices before increasing scene density.
+
+### Reality Lab and the first metric site
+
+[Cedar Court](../reality.html) establishes the synthetic 100 m × 100 m baseline. The [realism roadmap](REALITY.md) defines the reference capture protocol and evidence needed before scaling to 1 km². Physical-device tests and matched photography are outstanding.

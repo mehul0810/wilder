@@ -1,0 +1,110 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { Scene } from './engine.js';
+import { buildSite, walkPose, plotSize } from './reference-site.js';
+import { verticalFov, luminanceError, frameStats } from './reality-metrics.js';
+
+test('metric reference scene has a 100 m square footprint and repeatable transforms', () => {
+  const scene = new Scene();
+  const pose = buildSite(scene);
+  const entities = [...scene.entities.values()];
+  assert.equal(plotSize, 100);
+  const ground = entities[0].mesh.positions;
+  for (const axis of [0, 2]) {
+    const values = ground.filter((_, i) => i % 3 === axis);
+    assert.equal(Math.max(...values), 50);
+    assert.equal(Math.min(...values), -50);
+  }
+  for (const { mesh } of entities) {
+    assert.ok(mesh.positions.every(Number.isFinite));
+    assert.ok(mesh.normals.every(Number.isFinite));
+    assert.ok(mesh.indices.every((i) => i < mesh.positions.length / 3));
+  }
+  assert.ok(entities.some((e) => e.material.water));
+  assert.ok(entities.some((e) => e.instances?.length));
+  function snapshot(t) {
+    pose(t);
+    return entities.filter((e) => e.modelMatrix).map((e) => [...e.modelMatrix]);
+  }
+  const initial = snapshot(0);
+  assert.ok(initial.length > 0);
+  assert.notDeepEqual(initial, snapshot(0.2));
+  assert.deepEqual(initial, snapshot(0));
+});
+test('gait preserves leg lengths, ground clearance and stance contact', () => {
+  for (const side of [-1, 1]) {
+    for (let i = 0; i < 240; i++) {
+      const t = i / 120;
+      const { hipY, ankleY, ankleZ, kneeY, kneeZ } = walkPose(t, side);
+      assert.ok(Math.abs(Math.hypot(hipY - kneeY, kneeZ) - 0.45) < 1e-8);
+      assert.ok(
+        Math.abs(Math.hypot(kneeY - ankleY, kneeZ - ankleZ) - 0.45) < 1e-8,
+      );
+      assert.ok(ankleY >= 0.08);
+      if (ankleY === 0.08) {
+        const next = walkPose(t + 0.001, side);
+        if (next.ankleY === 0.08)
+          assert.ok(Math.abs(next.ankleZ - ankleZ + 0.00128) < 1e-8);
+      }
+    }
+  }
+});
+test('camera gate, matched luminance and frame percentiles', () => {
+  assert.equal(verticalFov(10.125), 90);
+  assert.throws(() => verticalFov(0));
+  const black = [0, 0, 0, 255],
+    white = [255, 255, 255, 255];
+  assert.equal(luminanceError(white, white), 0);
+  assert.equal(luminanceError(black, white), 1);
+  assert.throws(() => luminanceError(white, []));
+  assert.deepEqual(frameStats([30, 10, 20]), {
+    frames: 3,
+    medianMs: 20,
+    p95Ms: 30,
+    meanFps: 50,
+  });
+});
+
+test('regression CLI recomputes p95 and rejects mismatched reports', async (t) => {
+  const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { spawnSync } = await import('node:child_process');
+  const dir = mkdtempSync(join(tmpdir(), 'cedar-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const baseline = join(dir, 'baseline.json'),
+    candidate = join(dir, 'candidate.json');
+  function save(path, ms, size = [640, 360]) {
+    writeFileSync(
+      path,
+      JSON.stringify({
+        scene: 'cedar-v1',
+        view: 'Street',
+        camera: { position: [1, 2, 3] },
+        sky: { hour: 12 },
+        backend: 'webgl2',
+        browser: 'test',
+        size,
+        renderer: { gpu: 'test', software: true },
+        intervals: Array(120).fill(ms),
+      }),
+    );
+  }
+  function compare() {
+    return spawnSync(process.execPath, [
+      'tools/compare-reality.js',
+      baseline,
+      candidate,
+      '10',
+    ]).status;
+  }
+  save(baseline, 20);
+  save(candidate, 22);
+  assert.equal(compare(), 0);
+  save(candidate, 23);
+  assert.equal(compare(), 1);
+  save(candidate, 20, [320, 180]);
+  assert.equal(compare(), 2);
+  save(candidate, -1);
+  assert.equal(compare(), 2);
+});

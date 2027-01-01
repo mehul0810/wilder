@@ -6,6 +6,10 @@ Wilder explores a modular, AI-native, hardware-adaptive game engine for browser 
 
 Serve this folder with any static HTTP server and open `index.html`. The reference scene uses Canvas 2D so it remains runnable without a rendering dependency. WebGPU/WebGL2 capability detection is exposed separately; it does not claim either backend is implemented.
 
+## Reality Lab
+
+Open [Cedar Court](reality.html) for a 100 m × 100 m WebGL2 reference scene. Compare a local photo or offline render, save frames and export a fixed-resolution frame pacing report. See the [test protocol and realism roadmap](docs/REALITY.md).
+
 ## Glass Tarn
 
 Open [showcase.html](showcase.html) on the same server for a one-minute WebGL2 flight over an alpine lake. Select a shot to jump between morning light, mist, overcast skies and sunset. Drag the timeline to pause and inspect a frame. Playback starts paused when reduced motion is enabled.
