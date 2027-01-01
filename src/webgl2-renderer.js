@@ -388,7 +388,7 @@ void main() {
     float macro = terrainFbm(worldPosition.xz * 0.022);
     float detail = triplanarFbm(worldPosition, N, 0.18);
     float fine = skyNoise(worldPosition.xz * 1.65);
-    float strata = 0.5 + 0.5 * sin(worldPosition.y * 1.65 + detail * 4.5 + macro * 5.0);
+    float strata = 0.5 + 0.5 * sin(dot(worldPosition, vec3(0.19, 0.83, -0.27)) + detail * 7.5 + macro * 16.0);
 
     float detailFade = 1.0 - smoothstep(45.0, 240.0, dist);
     if (detailFade > 0.02) {
@@ -404,7 +404,7 @@ void main() {
     vec3 forest = vec3(0.055, 0.125, 0.04);
     vec3 heather = vec3(0.19, 0.17, 0.09);
     // Triplanar strata prevent vertical stretching on steep granite walls.
-    vec3 granite = mix(vec3(0.11, 0.12, 0.135), vec3(0.29, 0.27, 0.25), strata * 0.58 + detail * 0.42);
+    vec3 granite = mix(vec3(0.11, 0.12, 0.135), vec3(0.29, 0.27, 0.25), mix(detail, strata, 0.24));
     vec3 snowCol = vec3(0.85, 0.89, 0.95);
 
     vec3 col = mix(wetSand, drySand, smoothstep(-0.4, 1.45, h));

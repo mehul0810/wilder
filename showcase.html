@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Glass Tarn · Wilder</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="src/showcase.css" />
+  </head>
+  <body>
+    <canvas aria-label="A real-time flight over Glass Tarn"></canvas>
+    <header>
+      <a href="index.html" class="brand"
+        ><svg
+          width="37"
+          height="24"
+          viewBox="0 0 37 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2.4"
+        >
+          <path d="M1 3l9 18L19 3l9 18 8-18M14 21l5-10 5 10" /></svg
+        >WILDER</a
+      >
+      <nav>
+        <a href="world.html">World explorer</a
+        ><button id="full">Fullscreen</button>
+      </nav>
+    </header>
+    <main>
+      <div class="label">FIELD STUDY &nbsp; / &nbsp; 01</div>
+      <h1>Glass Tarn</h1>
+      <p id="caption" role="status">Building the valley…</p>
+      <section hidden>
+        <div class="row">
+          <button id="play">Pause</button>
+          <input
+            id="scrub"
+            aria-label="Film position in seconds"
+            type="range"
+            min="0"
+            max="59.99"
+            step=".01"
+            value="0"
+          />
+          <time>00:00 / 01:00</time>
+        </div>
+        <div id="shots" aria-label="Camera shots"></div>
+      </section>
+    </main>
+    <script type="module" src="src/showcase.js"></script>
+  </body>
+</html>

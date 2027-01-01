@@ -113,6 +113,23 @@ export function sampleHeight(x, z, config = DEFAULT_WORLD_CONFIG) {
   const detailRidge = ridged2D(wx * 0.011, wz * 0.011, { seed: seed + 167, octaves: 3 });
   const micro = fbm2D(x * 0.036, z * 0.036, { seed: seed + 211, octaves: 3 });
 
+  if (config.landform === 'tarn') {
+    // A recessed lake with two wooded headlands, backed by a glacial cirque.
+    const shore = Math.hypot((x + warpX * .32) / 86, (z - 8 + warpZ * .25) / 68);
+    const shelf = Math.tanh((shore - 1) * 2.3);
+    const px = x + warpX * .48, pz = z + warpZ * .45;
+    const peaks = Math.max(0,
+      99 - Math.hypot((px+43)*1.08, (pz+174)*.86),
+      74 - Math.hypot((px-45)*1.4, pz+150),
+      65 - Math.hypot(px+133, pz+106),
+      82 - Math.hypot(px-160, pz+85),
+      56 - Math.hypot(px+176, pz-16));
+    const relief = Math.min(1,peaks/36);
+    return shelf*12 + hills*11 + micro*2.2 + peaks +
+      relief*((ridge-.55)*46 + (detailRidge-.55)*33 + micro*18 +
+        13*Math.sin(px*.108 + warpZ*.23 + pz*.036));
+  }
+
   // Natural glacial lake basin near spawn (z ≈ 16, x ≈ 0) surrounded by rising terrain.
   const lakeD = Math.hypot(x / 68, (z - 16) / 54);
   const lakeCarve = Math.exp(-lakeD * lakeD * 1.45) * 16.5;

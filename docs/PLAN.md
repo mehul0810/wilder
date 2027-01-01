@@ -61,3 +61,9 @@ A subsequent headless Chromium verification (ANGLE Vulkan SwiftShader software r
 ### Milestones 2–4 validation
 
 Linux Chromium with Vulkan SwiftShader exercised WebGPU HDR, two shadow cascades, indirect drawing, worker imports, seed changes and the adaptive-to-balanced switch. The HUD switched from 1024 to 2048 shadow resolution, enabled screen-space reflections and reflected the bloom toggle. WebGL2 also rendered the world. Both backends exported five-frame reports at 640 × 360. These are software wiring checks. Physical GPU image comparisons, sustained traversal, frame pacing, 4K performance and mobile memory pressure remain to be measured.
+
+### Glass Tarn cinematic showcase
+
+The WebGL2 showcase shares a bounded terrain set across four shots. It builds the valley before playback to keep tile generation out of camera cuts. The lake, mountains and spruce stands are procedural. Automated tests sample the route at 30 Hz for ground and water clearance. Linux Chromium with Vulkan SwiftShader rendered all four shot selections at 640 × 510 with reduced motion enabled. This validates the software rendering path only.
+
+Next, measure startup, peak memory and sustained frame times on physical desktop and mobile GPUs. Review the cliff materials, shoreline reflections and vegetation transitions on those devices before increasing scene density.

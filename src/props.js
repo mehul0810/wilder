@@ -329,6 +329,7 @@ export function scatterChunkProps(cx, cz, chunkSize, config, { density = 1.0 } =
       }
       if (h < waterLevel + 1.05) continue;
 
+      if (config.landform === 'tarn' && (h > 20 || slope > 0.22)) continue;
       if (slope > 0.22 && slope < 0.62 && r3 < 0.45) {
         const s = 0.85 + r2 * 2.4;
         const shade = 0.72 + r0 * 0.36;
@@ -346,9 +347,9 @@ export function scatterChunkProps(cx, cz, chunkSize, config, { density = 1.0 } =
       }
 
       const treeChance = (moisture > 0.45 ? 0.68 : 0.38) * (h > waterLevel + 20 ? 0.68 : 1.0);
-      if (r3 < treeChance) {
+      if (r3 < (config.landform === 'tarn' ? 0.89 : treeChance)) {
         const tint = 0.72 + r0 * 0.36;
-        if (h > waterLevel + 8.5 || moisture > 0.48) {
+        if (config.landform === 'tarn' || h > waterLevel + 8.5 || moisture > 0.48) {
           const s = 1.05 + r2 * 1.35;
           pine.push(px, h - 0.15, pz, s, rot, tint * 0.86, tint * 1.02, tint * 0.84);
           impostor.push(px, h - 0.2, pz, s * 0.98, rot, tint * 0.84, tint * 0.98, tint * 0.82);
@@ -395,4 +396,27 @@ export function scatterChunkProps(cx, cz, chunkSize, config, { density = 1.0 } =
     reeds: new Float32Array(reeds),
     impostor: new Float32Array(impostor),
   };
+}
+
+// A narrow alpine spruce with irregular, overlapping fans along a golden-angle spiral.
+export function createSpruceMesh() {
+  const out = {positions:[],normals:[],uvs:[],colors:[],indices:[]};
+  addCylinder(out,.19,.04,-1,8.8,6,[.08,.045,.025],[.15,.085,.046]);
+  for(let i=0;i<88;i++){
+    const t=i/88, a=i*2.39996;
+    const width=(.78+.5*hash2D(i,1,61))*Math.pow(1-t,.72)*1.8+.1;
+    const y=1+t*8.6;
+    const shade=.55+.5*hash2D(i,2,17)+t*.25;
+    const vertex=(angle,r,h,f)=>{
+      const x=Math.cos(angle),z=Math.sin(angle);
+      return pushVertex(out,[x*r,y+h,z*r],[x,.55+f*.4,z],[0,0],
+        [.04*shade*f,.113*shade*f,.073*shade*f]);
+    };
+    const tip=vertex(a,0,.9*(1-t)+.26,.54);
+    const left=vertex(a-.62,width*.69,-.21,.72);
+    const end=vertex(a,width,-.33+hash2D(i,4,13)*.52,1.25);
+    const right=vertex(a+.64,width*.72,-.26,.84);
+    out.indices.push(tip,left,end,tip,end,right);
+  }
+  return finalizeGeometry(out.positions,out.normals,out.uvs,out.colors,out.indices);
 }
