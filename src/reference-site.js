@@ -1,5 +1,5 @@
 import { bannerState, bannerMesh, poseBanner } from './banner.js';
-import { roomProbe } from './radiosity.js';
+import { pavilionGrid } from './probe-grid.js';
 import { LightBlockers } from './local-light.js';
 import { siteGeometry } from './site-geometry.js';
 import { createPropArchetypes, createSpruceMesh } from './props.js';
@@ -384,40 +384,7 @@ export function buildSite(scene) {
     plotSize,
   );
   pavilion(geometry);
-  scene.probe = roomProbe(
-    [5, 1.8, -6],
-    [8, 1.6, 4.6],
-    [
-      {
-        p: [5, 0.3, -5],
-        n: [0, 1, 0],
-        color: white,
-        area: 140,
-        exposure: 0.32,
-      },
-      {
-        p: [5, 3.3, -6],
-        n: [0, -1, 0],
-        color: [0.4, 0.18, 0.075],
-        area: 140,
-        exposure: 0,
-      },
-      {
-        p: [5, 1.8, -10.4],
-        n: [0, 0, 1],
-        color: white,
-        area: 48,
-        exposure: 0.23,
-      },
-      {
-        p: [12.9, 1.8, -6],
-        n: [-1, 0, 0],
-        color: white,
-        area: 27,
-        exposure: 0.25,
-      },
-    ],
-  );
+  scene.probe = pavilionGrid();
   street(geometry);
   vehicle(geometry);
   geometry.flush();
@@ -494,6 +461,15 @@ export function buildSite(scene) {
     pose(life ? life.resident.distance / 1.28 : t);
     if (life) poseBanner(banner, life.banner);
     const car = life?.traffic;
+    // Quantized direct-light occluder. Keep the static transfer matrix
+    // and re-evaluate the sun only when traffic crosses a metre boundary.
+    const carZ = Math.round(car?.z ?? 6);
+    if (scene.probeCarZ !== carZ) {
+      scene.probeCarZ = carZ;
+      scene.probeBlockers = [
+        { min: [-12.64, 0.04, carZ - 2.2], max: [-10.76, 1.5, carZ + 2.2] },
+      ];
+    }
     const matrix = nodeMatrix({
       translation: [-19.3, car?.heave ?? 0, car?.z ?? 6],
       rotation: [0, 1, 0, 0],

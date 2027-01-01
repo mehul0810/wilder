@@ -1,3 +1,5 @@
+import {virtualGPU,width as atlasWidth,height as atlasHeight} from './virtual-texture.js'
+import {gridGPU,darkGrid} from './probe-grid.js'
 import { GpuTimer } from './gpu-timer.js';
 import { GpuPost } from './gpu-post.js';
 import { GpuShadows, shadowShader } from './gpu-shadows.js';
@@ -41,6 +43,8 @@ struct ModelUniforms {
 @group(2) @binding(3) var normalMap: texture_2d<f32>;
 @group(2) @binding(4) var emissiveMap: texture_2d<f32>;
 @group(2) @binding(5) var occlusionMap: texture_2d<f32>;
+${virtualGPU}
+${gridGPU}
 struct VSOut {
   @location(3) uv: vec2f,
   @builtin(position) pos : vec4<f32>,
@@ -75,9 +79,15 @@ fn vs(@location(0) position : vec3<f32>, @location(1) normal : vec3<f32>, @locat
 @fragment
 fn fs(in : VSOut) -> @location(0) vec4<f32> {
   var N = normalize(in.worldNorm);
-  let base = textureSample(colorMap,materialSampler,in.uv)*obj.baseColor;
+  var base = textureSample(colorMap,materialSampler,in.uv)*obj.baseColor;
   let orm = textureSample(mrMap,materialSampler,in.uv).rgb;
   var mr = orm.gb*obj.pbr.xy;
+  let footprint=max(length(dpdx(in.uv)),length(dpdy(in.uv)));
+  if(obj.surface.z<0.){
+    let detail=pageSample(in.uv,i32(-obj.surface.z)-1,1./max(.00001,footprint));
+    base=vec4f(base.rgb*(2.*detail.r),base.a);
+    mr.x=detail.g;
+  }
   var ao=1.;
   if(obj.surface.w>0.){
     ao=mix(1.,textureSample(occlusionMap,materialSampler,in.uv).r,obj.surface.w);
@@ -123,6 +133,7 @@ fn fs(in : VSOut) -> @location(0) vec4<f32> {
   let env=mix(frame.skyHorizon.rgb,frame.skyZenith.rgb,max(reflected.y,0.));
   let lit=sunlight(in.worldPos,ndl);
   var col=diffuse*amb*ao+f0*mix(env,amb,mr.x)*(.72+.28*ao)+lit*(diffuse/3.14159+D*G*F)*frame.lightColor.rgb*ndl+emission;
+  col+=probeLighting(in.worldPos)*ao*albedo*(1.-mr.y)/3.14159;
   let coat=obj.emission.w*(.04+.96*pow(1.-min(nv,1.),5.));
   col=mix(col,env+lit*frame.lightColor.rgb*pow(nh,180.),coat);
   if (obj.surface.z > .5) {
@@ -312,10 +323,8 @@ export class WebGPURenderer {
       layout: this.skyPipeline.getBindGroupLayout(0),
       entries: [{ binding: 0, resource: { buffer: this.frameBuffer } }],
     });
-    this.frameBind = this.device.createBindGroup({
-      layout: this.pipeline.getBindGroupLayout(0),
-      entries: [{ binding: 0, resource: { buffer: this.frameBuffer } }],
-    });
+    this.probeBuffer=this.device.createBuffer({size:darkGrid.byteLength,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST})
+    this.bindAtlas(null)
     this.resize();
     this.observer = new ResizeObserver(() => this.resize());
     this.observer.observe(canvas);
@@ -434,6 +443,20 @@ export class WebGPURenderer {
     return data;
   }
 
+  bindAtlas(atlas){
+    const device=this.device
+    if(!this.atlasTexture || this.atlasActive!==!!atlas){
+      this.atlasTexture?.destroy()
+      this.atlasActive=!!atlas
+      this.atlasTexture=device.createTexture({size:atlas?[atlasWidth,atlasHeight]:[1,1],format:'rgba8unorm',usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST})
+      this.frameBind=device.createBindGroup({
+        layout:this.pipeline.getBindGroupLayout(0),
+        entries:[{binding:0,resource:{buffer:this.frameBuffer}},{binding:1,resource:this.atlasTexture.createView()},{binding:2,resource:{buffer:this.probeBuffer}}]
+      })
+    }
+    atlas?.flush((x,y,w,h,data)=>device.queue.writeTexture({texture:this.atlasTexture,origin:[x,y,0]},data,{bytesPerRow:w*4},[w,h]))
+  }
+
   render(scene, _alpha, metrics) {
     this.renderStats.gpuMs = this.timer?.ms ?? null;
     const pressure =
@@ -453,6 +476,10 @@ export class WebGPURenderer {
       perspective(c.fov, this.canvas.width / this.canvas.height, near, far),
       lookAt(c.position, c.target),
     );
+    this.bindAtlas(scene.virtualAtlas)
+    const probe=this.indirectLight&&scene.probe
+    this.renderStats.probes=probe?24:0
+    dev.queue.writeBuffer(this.probeBuffer,0,probe?probe.sample(sun.activeLightDir,sun.lightColor.map(c=>c*(this.atmosphere.sunDim??1)),true,scene.probeBlockers):darkGrid)
     const frameData = new Float32Array(40);
     frameData.set(vp, 0);
     this.renderStats.softShadows = this.softShadows || detail?.mode === 'ultra';
@@ -551,7 +578,7 @@ export class WebGPURenderer {
         obj.data.set(model);
         obj.data.set(e.material.baseColorFactor ?? [0.6, 0.6, 0.6, 1], 16);
         obj.data[20] = e.material.water ? 1 : 0;
-        obj.data[22] = e.material.terrain ? 1 : 0;
+        obj.data[22] = scene.virtualAtlas && e.material.facadeId!=null? -1-e.material.facadeId : e.material.terrain ? 1 : 0;
         obj.data[21] = e.material.windAmp ?? 0;
         const mat = e.material;
         const ao = mat.textures?.occlusion;
@@ -683,6 +710,8 @@ export class WebGPURenderer {
     this.objects.clear();
     this.depthTex?.destroy();
     this.frameBuffer?.destroy();
+    this.atlasTexture?.destroy();
+    this.probeBuffer?.destroy();
     this.device?.destroy();
     this.device = null;
     this.context = null;

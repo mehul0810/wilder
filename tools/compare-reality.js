@@ -20,10 +20,26 @@ function readRun(path) {
     intervals,
   } = report;
   const { gpu, software, shadowSize, hdr } = renderer;
-  const sustained = scene === 'cedar-v6';
+  const virtual = scene === 'cedar-v7';
+  const sustained = virtual || scene === 'cedar-v6';
   const current = sustained || scene === 'cedar-v5';
   const gl = backend === 'webgl2';
   if (
+    (virtual &&
+      (typeof report.detail?.enabled !== 'boolean' ||
+        ![0, 24].includes(report.detail.probes) ||
+        report.detail.probes !== renderer.probes ||
+        ![
+          'peakClusters',
+          'peakGeometryBytes',
+          'peakTiles',
+          'atlasBytes',
+          'batches',
+          'tiles',
+        ].every(
+          (k) =>
+            Number.isSafeInteger(report.detail[k]) && report.detail[k] >= 0,
+        ))) ||
     (sustained &&
       (!sampleCounts.includes(report.frames) ||
         typeof report.deviceLabel !== 'string' ||
@@ -61,6 +77,7 @@ function readRun(path) {
       'cedar-v4',
       'cedar-v5',
       'cedar-v6',
+      'cedar-v7',
     ].includes(scene) ||
     (scene !== 'cedar-v1' && typeof report.planarWater !== 'boolean') ||
     ((current || scene === 'cedar-v4') &&
@@ -85,6 +102,7 @@ function readRun(path) {
   }
   return {
     context: {
+      ...(virtual ? { detail: report.detail } : {}),
       ...(sustained
         ? {
             frames: report.frames,

@@ -195,4 +195,35 @@ test('regression CLI recomputes p95 and rejects mismatched reports', async (t) =
     save(candidate, 20, undefined, { ...sustained, ...change });
     assert.equal(compare(), expected);
   }
+
+  const detail = {
+    enabled: true,
+    probes: 24,
+    peakClusters: 8,
+    peakGeometryBytes: 38400,
+    peakTiles: 64,
+    atlasBytes: 303552,
+    batches: 2,
+    tiles: 64,
+  };
+  const virtual = {
+    ...sustained,
+    scene: 'cedar-v7',
+    detail,
+    renderer: { ...city.renderer, probes: 24 },
+  };
+  save(baseline, 20, undefined, virtual);
+  for (const [change, expected] of [
+    [{}, 0],
+    [{ enabled: false }, 2],
+    [{ probes: 0 }, 2],
+    [{ peakTiles: -1 }, 2],
+    [{ tiles: 65 }, 2],
+  ]) {
+    save(candidate, 20, undefined, {
+      ...virtual,
+      detail: { ...detail, ...change },
+    });
+    assert.equal(compare(), expected);
+  }
 });

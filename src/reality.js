@@ -1,3 +1,7 @@
+import {
+  width as atlasWidth,
+  height as atlasHeight,
+} from './virtual-texture.js';
 import { WebGPURenderer } from './webgpu-renderer.js';
 import { District, districtCamera } from './district.js';
 import { initialLife, advanceLife, restoreLife, step } from './life.js';
@@ -107,6 +111,13 @@ function draw() {
   renderer.planarWater = $('reflection').checked;
   renderer.indirectLight = $('bounce').checked;
   renderer.softShadows = $('soft').checked;
+  district.refine(
+    camera,
+    canvas.width,
+    canvas.height,
+    $('city').checked && $('detail').checked,
+    playing || measuring,
+  );
   renderer.render(scene, 0, { p95: 0 });
   const { software, triangles } = renderer.renderStats;
   status.textContent = [
@@ -116,6 +127,12 @@ function draw() {
       ' lots · ' +
       Math.round(district.cache.bytes / 1024) +
       ' KiB budgeted',
+    district.geometry.pages.size +
+      ' clusters · ' +
+      district.tiles.slots.size +
+      ' tiles · ' +
+      renderer.renderStats.probes +
+      ' probes',
     'Wet ' +
       Math.round(life.wet * 100) +
       '% · snow ' +
@@ -233,7 +250,15 @@ async function measure() {
   try {
     time = 0;
     await streamCity();
-    const initial = { ...district.stats };
+    district.resetDetail();
+    const initial = {
+      ...district.stats,
+      tiles: district.tiles.uploads,
+      batches: district.geometry.uploads,
+    };
+    let peakClusters = 0,
+      peakGeometryBytes = 0,
+      peakTiles = 0;
     let peakBytes = district.cache.bytes,
       fallbackLots = district.fallbacks;
     renderer.resize();
@@ -262,6 +287,9 @@ async function measure() {
         fallbackLots = Math.max(fallbackLots, district.fallbacks);
       }
       draw();
+      peakClusters = Math.max(peakClusters, district.geometry.pages.size);
+      peakGeometryBytes = Math.max(peakGeometryBytes, district.geometry.bytes);
+      peakTiles = Math.max(peakTiles, district.tiles.slots.size);
       if (gpu) {
         // Bound the submission queue so a fast CPU cannot run far
         // ahead of a slow adapter throughout a sustained test.
@@ -282,7 +310,17 @@ async function measure() {
     if (aborted) throw Error('Measurement cancelled.');
     const stats = pacingStats(intervals);
     const report = {
-      scene: 'cedar-v6',
+      scene: 'cedar-v7',
+      detail: {
+        enabled: $('detail').checked,
+        probes: renderer.renderStats.probes,
+        peakClusters,
+        peakGeometryBytes,
+        peakTiles,
+        atlasBytes: peakTiles ? atlasWidth * atlasHeight * 4 : 0,
+        batches: district.geometry.uploads - initial.batches,
+        tiles: district.tiles.uploads - initial.tiles,
+      },
       frames,
       deviceLabel: $('device').value.trim(),
       pixelRatio: window.devicePixelRatio,
@@ -405,11 +443,8 @@ async function start() {
   if (gpu) {
     $('switch').textContent = 'Use WebGL2';
     $('switch').href = '?backend=webgl2';
-    $('resolve').disabled =
-      $('reflection').disabled =
-      $('bounce').disabled =
-        true;
-    $('reflection').checked = $('bounce').checked = false;
+    $('resolve').disabled = $('reflection').disabled = true;
+    $('reflection').checked = false;
     $('resolve').options[0].textContent = 'Native';
     document.querySelector('main p').textContent =
       '100 × 100 m / WebGPU comparison · blended glazing, screen-space water, no precipitation particles';
@@ -423,7 +458,8 @@ async function start() {
   }
   await initializeGraphics(true);
 
-  $('resolve').onchange =
+  $('detail').onchange =
+    $('resolve').onchange =
     $('asphalt').onchange =
     $('bounce').onchange =
     $('soft').onchange =

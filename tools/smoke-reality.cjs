@@ -46,6 +46,13 @@ async function main() {
         };
       });
     await page.goto(url.href);
+    await page.waitForFunction(
+      () =>
+        !document.querySelector('fieldset').disabled ||
+        !document.querySelector('#status').textContent.includes('Preparing'),
+    );
+    if (await page.locator('fieldset').isDisabled())
+      throw Error(await page.innerText('#status'));
     const ready = async () => {
       await page.waitForSelector('fieldset:enabled');
       console.log(await page.innerText('#status'));
@@ -55,6 +62,16 @@ async function main() {
     if (!gpu) await page.selectOption('#resolve', 'up');
     await page.selectOption('#view', 'District drive');
     await ready();
+    assert.match(
+      await page.innerText('#status'),
+      /[1-9]\d* clusters · [1-9]\d* tiles · 24 probes/,
+    );
+    await page.uncheck('#detail');
+    assert.match(await page.innerText('#status'), /0 clusters · 0 tiles/);
+    await page.check('#detail');
+    await page.uncheck('#bounce');
+    assert.match(await page.innerText('#status'), / · 0 probes/);
+    await page.check('#bounce');
     await page.click('#play');
     await page.waitForFunction(
       () => !document.querySelector('#status').textContent.includes('0.00 s'),

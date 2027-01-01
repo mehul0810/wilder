@@ -1,3 +1,5 @@
+import { GeometryPages, selectDetail } from './virtual-detail.js';
+import { TileCache } from './virtual-texture.js';
 import { siteGeometry } from './site-geometry.js';
 
 // Pages own geometry and its unique facade map together. Distance bands
@@ -41,7 +43,7 @@ export const lots = Array.from({ length: 20 }, (_, i) => ({
   id: i,
   x: i < 10 ? -25 : 27,
   z: (i % 10) * 9 - 40.5,
-  height: 5 + 3 * ((i * 7) % 4),
+  height: 8 + 4 * ((i * 7) % 3),
 }));
 export function districtPlan([x, , z], budget) {
   const sorted = lots
@@ -68,6 +70,7 @@ export function districtPlan([x, , z], budget) {
 function building(lot) {
   const { id, x, z, height, size } = lot;
   const material = {
+    facadeId: id,
     tileMetres: 4,
     roughnessFactor: 0.73,
     metallicFactor: 0,
@@ -79,8 +82,19 @@ function building(lot) {
   g.box(material, tint, x, height / 2, z, 10, height, 7);
   g.box(material, [0.28, 0.26, 0.24], x, height + 0.12, z, 10.4, 0.24, 7.4);
   if (size === 128) {
-    for (let y = 3; y < height; y += 3)
+    for (let y = 4; y < height; y += 4)
       g.box(material, [0.56, 0.54, 0.52], x, y, z, 10.6, 0.16, 7.3);
+    for (let y = 4; y < height; y += 4)
+      g.box(
+        material,
+        [0.13, 0.11, 0.09],
+        x + Math.sign(-x) * 5.25,
+        y + 0.95,
+        z,
+        0.065,
+        0.065,
+        6.52,
+      );
     g.box(
       material,
       [0.38, 0.33, 0.31],
@@ -94,6 +108,15 @@ function building(lot) {
   }
   g.flush();
   const entity = entities[0];
+  // Map the street elevation in local coordinates. Roof, awning and
+  // balconies sample an unpatterned corner of the base material.
+  const { positions, normals, uvs } = entity.mesh;
+  for (let i = 0; i < positions.length / 3; i++) {
+    if (i >= 24 || normals[i * 3 + 1] !== 0) {
+      uvs[i * 2] = uvs[i * 2 + 1] = 0.015;
+    } else if (normals[i * 3] !== 0)
+      uvs[i * 2] = (positions[i * 3 + 2] - z + 3) / 4;
+  }
   entity.bounds = { min: [x - 6, 0, z - 4], max: [x + 6, height + 0.3, z + 4] };
   entity.staticBounds = true;
   return entity;
@@ -116,7 +139,7 @@ function railings({ x, z, height }) {
   g.flush();
   const side = x < 0 ? 1 : -1;
   const posts = [];
-  for (let y = 3; y < height; y += 3) {
+  for (let y = 4; y < height; y += 4) {
     for (let i = -7; i <= 7; i++)
       posts.push(x + side * 5.25, y, z + i * 0.46, 1, 0, 1, 1, 1);
   }
@@ -166,6 +189,8 @@ export class District {
     this.renderer = renderer;
     this.cache = new PageCache(limit);
     this.makeImage = makeImage;
+    this.geometry = new GeometryPages(scene, renderer);
+    this.tiles = new TileCache();
     this.stats = {
       uploads: 0,
       evictions: 0,
@@ -173,6 +198,37 @@ export class District {
       peakBytes: 0,
       peakStagedBytes: 0,
     };
+  }
+  resetDetail() {
+    this.geometry.update({ selected: new Map(), bytes: 0 });
+    this.tiles.update([]);
+    this.scene.virtualAtlas = null;
+    this.viewKey = null;
+  }
+  refine(camera, width, height, enabled, playing) {
+    const key = [
+      this.stats.uploads,
+      this.stats.evictions,
+      width,
+      height,
+      camera.fov,
+      ...camera.position,
+      ...camera.target,
+      enabled,
+    ].join(',');
+    if (key !== this.viewKey) {
+      this.viewKey = key;
+      const lots = enabled
+        ? [...this.cache.pages.values()]
+            .filter((p) => !p.fallback)
+            .map((p) => p.lot)
+        : [];
+      const selection = selectDetail(lots, camera, width, height);
+      this.geometry.update(selection);
+      this.demand = selection.textures;
+    } else if (!this.tiles.pending) return;
+    this.tiles.update(this.demand, playing ? 8 : 64);
+    this.scene.virtualAtlas = this.tiles.slots.size ? this.tiles : null;
   }
   get fallbacks() {
     return [...this.cache.pages.values()].filter((p) => p.fallback).length;
@@ -183,6 +239,7 @@ export class District {
     const key = eye?.join(',') ?? 'off';
     if (key === this.station) return this.pending ?? Promise.resolve();
     this.station = key;
+    if (!eye) this.resetDetail();
     this.request = eye ? districtPlan(eye, this.cache.limit) : [];
     if (!this.pending)
       this.pending = Promise.resolve().then(() => this.drain());

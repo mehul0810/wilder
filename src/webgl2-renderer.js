@@ -1,3 +1,5 @@
+import {virtualGL,width as atlasWidth,height as atlasHeight} from './virtual-texture.js'
+import {gridGL,darkGrid} from './probe-grid.js'
 import { OpaqueSnapshot, opticsShader } from './optics.js';
 import { captureFragment, setReflectiveTarget, shadowLighting } from './reflective-shadow.js';
 import { InstanceVisibility } from './instance-visibility.js';
@@ -219,7 +221,8 @@ uniform vec2 uPixelSize;
 uniform float uFoliageWrap;
 uniform float uWetness;
 uniform float uSnowDepth;
-uniform vec3 probeCenter, probeHalf, probeLight;
+${gridGL}
+${virtualGL}
 uniform float uSunDim;
 uniform float uAlphaCutoff;
 uniform float uNormalScale;
@@ -492,6 +495,11 @@ void main() {
     if ((mapMask & 1) != 0) {
       vec4 tex = texture(colorMap, texCoord);
       albedo *= tex.rgb;
+      if(facadeId>=0){
+        vec2 detail=pageSample(texCoord,1./max(.00001,max(length(du),length(dv))));
+        albedo*=2.*detail.r;
+        rough=detail.g;
+      }
       alphaOut = tex.a;
       if (uAlphaCutoff > 0.0 && alphaOut < uAlphaCutoff) discard;
     }
@@ -526,10 +534,7 @@ void main() {
   float sh = visibility(N, L);
   vec3 color = shadeEx(N, V, L, effLightColor, albedo, metal, rough, sh, ao, uFoliageWrap) + emission;
   vec3 indirect = useBounce ? incidentBounce(N) * ao : bounced * .35;
-  if(useBounce && probeHalf.x>0.){
-    vec3 distanceToWall=probeHalf-abs(worldPosition-probeCenter);
-    indirect+=probeLight*ao*smoothstep(-.25,.25,min(distanceToWall.x,min(distanceToWall.y,distanceToWall.z)));
-  }
+  color+=probeLighting(worldPosition)*ao*albedo*(1.-metal)/PI;
   float rim=pow(1.-clamp(dot(N,V),0.,1.),5.);
   if(optics.w>0.){
     float coat=optics.w*(.04+.96*rim);
@@ -727,7 +732,7 @@ export class WebGL2Renderer {
       'occlusionMap', 'occlusionStrength', 'useBounce', 'softShadows', 'lightToWorld', 'shadowSpan', 'fluxMap',
       'opaqueColor','opaqueDepth','opticsVP','optics','fabric',
       'uMirrored', 'uPlanar', 'uReflection', 'uPixelSize',
-      'probeCenter','probeHalf','probeLight','uSnowDepth','uSurfaceMode', 'uWaterLevel', 'uFoliageWrap', 'uWetness', 'uSunDim',
+      'probes[0]','pageAtlas','facadeId','uSnowDepth','uSurfaceMode', 'uWaterLevel', 'uFoliageWrap', 'uWetness', 'uSunDim',
       'uAlphaCutoff', 'uNormalScale', 'uSnowCap', 'uApplyFog', 'uUseDither',
       'uSunDir', 'uLightDir', 'uLightColor', 'uSkyZenith', 'uSkyHorizon',
       'uGroundBounce', 'uDayFactor', 'uHorizonGlow', 'uNightFactor',
@@ -780,6 +785,7 @@ export class WebGL2Renderer {
     gl.uniform1i(this.locations.occlusionMap, 10);
     gl.uniform1i(this.locations.opaqueColor, 11);
     gl.uniform1i(this.locations.opaqueDepth, 12);
+    gl.uniform1i(this.locations.pageAtlas,13);
     this.snapshot=new OpaqueSnapshot(gl);
 
     this.observer = new ResizeObserver(() => this.resize());
@@ -1140,6 +1146,7 @@ export class WebGL2Renderer {
     }
     // Main PBR / terrain / batched instanced foliage pass
     gl.useProgram(this.program);
+    this.bindAtlas(scene.virtualAtlas)
     const blockers = scene.lightBlockers;
     gl.uniform1i(this.locations.blockerCount, blockers?.count ?? 0);
     if (blockers?.count) {
@@ -1151,12 +1158,10 @@ export class WebGL2Renderer {
     gl.activeTexture(gl.TEXTURE9);
     gl.bindTexture(gl.TEXTURE_2D, flux || null);
     gl.uniform1i(this.locations.useBounce, flux ? 1 : 0);
-    const probe = flux && scene.probe;
-    if (probe) {
-      gl.uniform3fv(this.locations.probeCenter, probe.center);
-      gl.uniform3fv(this.locations.probeHalf, probe.halfSize);
-      gl.uniform3fv(this.locations.probeLight, probe.sample(sun.activeLightDir));
-    } else gl.uniform3f(this.locations.probeHalf, 0, 0, 0);
+    const probe=this.indirectLight && scene.probe
+    const irradiance=probe?probe.sample(sun.activeLightDir,sun.lightColor.map(c=>c*(this.atmosphere.sunDim??1)),!flux,scene.probeBlockers):darkGrid
+    gl.uniform4fv(this.locations['probes[0]'],irradiance)
+    this.renderStats.probes=probe?24:0
     gl.uniform1i(this.locations.softShadows, this.renderStats.softShadows ? 1 : 0);
     gl.uniform2f(this.locations.shadowSpan, 2 * nearExtent, 2 * nearDepth);
     if (flux) gl.uniformMatrix4fv(this.locations.lightToWorld, false, invertMat4(lightVP0));
@@ -1216,6 +1221,7 @@ export class WebGL2Renderer {
         blendEntities.push(e);
         continue;
       }
+      gl.uniform1i(this.locations.facadeId,scene.virtualAtlas?(e.material.facadeId??-1):-1)
       gl.uniform4f(this.locations.optics,0,1,0,e.material.clearcoat??0);
       gl.uniform3f(this.locations.fabric,e.material.sheen??0,e.material.anisotropy??0,e.material.skin??0);
       const mode = e.material.terrain ? 1 : e.material.timber ? 4 : e.material.grain ? 3 : 0;
@@ -1305,6 +1311,24 @@ export class WebGL2Renderer {
       this.post.models = nextModels;
     }
     return { drawCalls, triangles, instances, culled, waterEntities, blendEntities };
+  }
+
+  bindAtlas(atlas){
+    const gl=this.gl
+    gl.activeTexture(gl.TEXTURE13)
+    if(!atlas){
+      if(this.atlasTexture)gl.deleteTexture(this.atlasTexture)
+      this.atlasTexture=null
+      return
+    }
+    if(!this.atlasTexture){
+      this.atlasTexture=gl.createTexture()
+      gl.bindTexture(gl.TEXTURE_2D,this.atlasTexture)
+      gl.texStorage2D(gl.TEXTURE_2D,1,gl.RGBA8,atlasWidth,atlasHeight)
+      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR)
+      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR)
+    }else gl.bindTexture(gl.TEXTURE_2D,this.atlasTexture)
+    atlas.flush((x,y,w,h,data)=>gl.texSubImage2D(gl.TEXTURE_2D,0,x,y,w,h,gl.RGBA,gl.UNSIGNED_BYTE,data))
   }
 
   render(scene, _alpha, metrics) {
@@ -1421,6 +1445,7 @@ export class WebGL2Renderer {
         gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
         gl.uniformMatrix4fv(this.locations.previousMVP, false, new Float32Array(16));
       }
+      gl.uniform1i(this.locations.facadeId,-1)
       for (const e of blendEntities) {
         const mat=e.material;
         gl.uniform4f(this.locations.optics,captured ? mat.transmission??0:0,mat.ior??1.5,mat.thickness??0,mat.clearcoat??0);
@@ -1553,6 +1578,7 @@ export class WebGL2Renderer {
     if (this.contextAbandoned) return;
     this.observer?.disconnect();
     this.textures?.dispose();
+    if(this.atlasTexture)this.gl.deleteTexture(this.atlasTexture)
     this.snapshot?.dispose();
     this.post?.dispose();
     this.setEnvironment(null);
