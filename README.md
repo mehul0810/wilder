@@ -8,4 +8,4 @@ Serve this folder with any static HTTP server and open `index.html`. The referen
 
 ## First milestone
 
-See [docs/PLAN.md](docs/PLAN.md) for architecture, capability matrix, and milestones.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for runtime boundaries and design rules. See [docs/PLAN.md](docs/PLAN.md) for capability status and milestones.

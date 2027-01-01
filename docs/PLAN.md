@@ -6,8 +6,8 @@ Make browser game creation faster through reusable systems and editor tooling, w
 
 ## Architecture
 
-- **Runtime:** TypeScript, fixed-step simulation with bounded catch-up, explicit lifecycle and diagnostics.
-- **Rendering:** feature probes for WebGPU and WebGL2; begin with a tiny reference scene and compare before selecting a renderer. Keep renderer behind an interface.
+- **Runtime:** fixed-step simulation with bounded catch-up, scene systems, explicit lifecycle, resource ownership, and diagnostics.
+- **Rendering:** renderer contract with usable-backend initialization and fallback. Canvas 2D is integrated. WebGPU/WebGL2 remain candidate adapters pending real-hardware comparison.
 - **Assets:** glTF for scene interchange; KTX2/Basis for compressed textures when asset tooling is introduced. No bundled third-party assets yet.
 - **Physics:** replaceable interface; evaluate WASM physics only after gameplay needs and browser costs are measured.
 - **World:** later add chunk streaming, LOD, visibility, and budgets, each validated in representative scenes.
@@ -22,6 +22,7 @@ Make browser game creation faster through reusable systems and editor tooling, w
 | Feature detection | WebGPU/WebGL2 probes | Correctly reports available APIs without claiming backend readiness |
 | Performance instrumentation | Frame and simulation timing | Rolling FPS and frame-time percentiles visible |
 | Browser reference scene | Small original Canvas scene | Keyboard movement and visible frame diagnostics |
+| Engine architecture | Implemented | Scene, systems, renderer contract, fallback order, lifecycle tests |
 | 3D rendering | Not selected | Benchmark tiny scene on mature candidates, desktop/mobile |
 | Open-world streaming | Planned | Test chunk residency, memory, and hitch budgets |
 | Photorealism | Long-term | Visual quality target paired with device-specific frame budgets |
