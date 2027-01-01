@@ -1,4 +1,5 @@
 import { FixedStepLoop, ResourceScope } from './runtime.js';
+import { AdaptiveResolution } from './render-quality.js';
 
 const ORDER = ['webgpu', 'webgl2', 'canvas2d'];
 
@@ -12,13 +13,15 @@ export class Scene {
 }
 
 export class Canvas2DRenderer {
-  constructor(draw) { this.name = 'canvas2d'; this.drawScene = draw; }
+  constructor(draw,{quality='balanced'}={}) { this.name = 'canvas2d'; this.drawScene = draw; this.resolution=new AdaptiveResolution(quality); }
   async initialize(canvas) {
-    this.context = canvas.getContext('2d');
+    this.canvas=canvas;this.context = canvas.getContext('2d');
     if (!this.context) throw new Error('Canvas 2D is unavailable');
+    this.resize();
   }
-  render(scene, interpolation, metrics) { this.drawScene(this.context, scene, interpolation, metrics); }
-  dispose() { this.context = null; }
+  resize(){const rect=this.canvas.getBoundingClientRect(),size=this.resolution.dimensions(rect.width||960,rect.height||540,globalThis.devicePixelRatio||1);if(this.canvas.width!==size.width||this.canvas.height!==size.height){this.canvas.width=size.width;this.canvas.height=size.height}this.pixelScale=size.width/960}
+  render(scene, interpolation, metrics) { if(this.resolution.update(metrics.p95))this.resize();this.context.setTransform(this.canvas.width/960,0,0,this.canvas.height/540,0,0);this.drawScene(this.context, scene, interpolation, metrics); }
+  dispose() { this.context = null;this.canvas=null; }
 }
 
 export class GameEngine {

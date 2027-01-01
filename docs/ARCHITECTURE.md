@@ -40,6 +40,22 @@ The renderer is selected through a contract and can be replaced without changing
 | Open worlds | Streamed chunks, asset budgets, LOD, visibility | Repeatable traversal without memory growth or frame hitches |
 | AI support | Structured scene and asset operations with validation | Generate a scene change that can be reviewed and replayed |
 
+## Cinematics and visual quality
+
+- `CinematicCamera` samples time-based 3D position, target, and field-of-view keyframes with smooth interpolation, seek, pause, and looping. The meadow maps these camera poses to its 2D canvas view. A 3D backend can consume the same pose directly.
+- `AdaptiveResolution` defines performance, balanced, and ultra profiles. Ultra caps backing resolution at 3840 × 2160. It lowers render scale after sustained frame-budget misses and restores quality in smaller steps when headroom returns. A 4K cap is a maximum output size, not a promise of 4K rendering on every device.
+- A future 3D pipeline should use glTF metallic-roughness materials, image-based lighting, shadow tiers, exposure and tone mapping, and temporal anti-aliasing or upscaling only where device benchmarks justify their cost. Use KTX2/Basis textures to reduce transfer and GPU memory where supported, with fallbacks.
+- `createPbrMaterial` is the first immutable material data contract. It follows glTF's metallic-roughness values and keeps texture URIs and color encoding separate from GPU resources.
+- Photo-real output depends on asset quality, lighting, material response, camera, and post processing together. The Canvas 2D scene is a camera and resolution API demo, not a photoreal renderer.
+
+## Research references
+
+- [Khronos glTF KHR_texture_basisu](https://github.com/KhronosGroup/glTF/blob/af88c0b9fedcdbf3357edf47b1155fa0d3a7c1e0/extensions/2.0/Khronos/KHR_texture_basisu/README.md) defines KTX 2.0/Basis Universal texture use in glTF.
+- [Three.js OutputShader](https://github.com/mrdoob/three.js/blob/6006eb97abfe460881948f421f78b2bb7b7c84e7/examples/jsm/shaders/OutputShader.js) performs tone mapping and color-space conversion in the output stage.
+- [PlayCanvas renderer](https://github.com/playcanvas/engine/blob/c76b6ff5c608484d46be0047803697ef97634b68/src/scene/renderer/renderer.js) includes temporal-upscaling jitter support, a reference for making temporal quality features optional and renderer-owned.
+- [Babylon.js image processing](https://github.com/BabylonJS/Babylon.js/blob/5ea8ffcd4f4dedbffd2ddadb8a4717a171aba718/packages/dev/core/src/Materials/imageProcessing.ts) exposes tone mapping as configurable image processing.
+- [WebGPU Samples](https://github.com/webgpu/webgpu-samples) are practical examples for browser GPU API capability and rendering patterns. Adapter availability remains browser and device dependent.
+
 ## Renderer decision rules
 
 Compare equivalent workloads on the same browser and device. Record initialization and shader warmup, median and tail CPU/GPU frame time, memory, visual output, and feature gaps. Do not choose from average FPS alone. Keep a fallback backend and document unsupported features. Compare Wilder against PlayCanvas and Babylon.js as complete-engine workflow candidates, and Three.js as a flexible rendering baseline. Avoid recreating mature features until a specific Wilder requirement justifies it.
