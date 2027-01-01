@@ -1,3 +1,4 @@
+import { streamETC2 } from './ktx2.js';
 const slots = ['baseColor', 'metallicRoughness', 'normal', 'emissive'];
 
 export class MaterialTextures {
@@ -22,7 +23,10 @@ export class MaterialTextures {
             continue;
           }
           const blob = model.images.get(ref.uri);
-          const key = ref.encoding + ':' + ref.uri;
+          const key = [ref.encoding,ref.wrapS,ref.wrapT,ref.uri].join(':');
+          if (!cache.has(key) && (blob.type==='image/ktx2' || /\.ktx2(?:[?#]|$)/i.test(ref.uri))) {
+            cache.set(key,await streamETC2(gl,blob,ref));
+          }
           if (!cache.has(key)) {
             const image = await createImageBitmap(blob, {
               colorSpaceConversion: 'none',

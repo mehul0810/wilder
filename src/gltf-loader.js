@@ -211,7 +211,7 @@ export class GltfLoader {
     for (const { material } of model.entities)
       for (const { uri } of Object.values(material.textures)) {
         if (model.images.has(uri)) continue;
-        let bytes;
+        let bytes, type;
         if (uri.startsWith('gltf-buffer-view:')) {
           const v = json.bufferViews?.[Number(uri.split(':')[1])],
             src = buffers[v?.buffer],
@@ -225,13 +225,15 @@ export class GltfLoader {
             start + v.byteLength > src.length
           )
             throw new Error('Invalid image buffer view');
+          type = json.images?.find(image=>image.bufferView===Number(uri.split(":")[1]))?.mimeType;
           bytes = src.subarray(start, start + v.byteLength);
         } else if (uri.startsWith('data:')) {
-          if (!/^data:image\/(png|jpeg);base64,/i.test(uri))
-            throw new Error('Expected base64 PNG or JPEG');
+          if (!/^data:image\/(png|jpeg|ktx2);base64,/i.test(uri))
+            throw new Error('Expected base64 PNG, JPEG or native ETC2 KTX2');
+          type = uri.slice(5,uri.indexOf(";"));
           bytes = decodeBase64(uri.slice(uri.indexOf(',') + 1));
         } else bytes = await fetchResource(uri, root, fetchImpl);
-        model.images.set(uri, new Blob([bytes]));
+        model.images.set(uri, new Blob([bytes],{type:type??""}));
       }
     return model;
   }
