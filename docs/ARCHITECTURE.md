@@ -79,4 +79,15 @@ Pass a 2:1 sRGB panorama bitmap to `renderer.setEnvironment(image)` or null to r
 
 ### Visibility
 
-Camera and directional shadow passes test mesh bounds independently before binding geometry. Local bounds are cached by positions array identity. Treat uploaded meshes as immutable. Replace the mesh and its positions array for changed geometry. This still scans every entity and does not provide spatial indexing or streaming.
+Camera and directional shadow passes test mesh bounds independently before binding geometry. Local bounds are cached by positions array identity. Treat uploaded meshes as immutable. Replace the mesh and its positions array for changed geometry.
+
+### Open-world streaming, atmosphere, and adaptive detail
+
+- **`src/noise.js`**: Seeded deterministic gradient noise, fBM, ridged multifractal noise, domain-warped continuous elevation (`sampleHeight`), moisture, analytic normals, and biome classification (`seabed`, `shore`, `meadow`, `forest`, `alpine`, `cliff`, `alpine-cliff`, `snow`).
+- **`src/world.js`**: `WorldStreamer` divides the world into `64m` chunks with four skirted LOD tiers (`32×32`, `16×16`, `8×8`, `4×4` quads) to prevent T-junction cracks across LOD seams, per-frame build budgets, hysteresis ring eviction, and explicit GPU buffer release hooks.
+- **`src/props.js`**: Procedural archetype meshes (alpine pine, meadow oak, weathered boulder, wild grass tuft) and deterministic biome-aware per-chunk instance scatter into typed `Float32Array` buffers (`pos.xyz, scale, rotY, tint.rgb`).
+- **`src/adaptive-detail.js`**: `AdaptiveDetailController` dynamically adjusts resolution scale (up to 4K in `ultra`), chunk view radius, terrain LOD distance scale, instanced foliage density and fade range, shadow map size/distance, and bloom based on rolling p90 frame times. Each adjustment clears stale pre-change samples to avoid overshoot.
+- **`src/sky.js` & `src/lighting.js`**: Physically inspired Rayleigh/Mie atmospheric sky dome with dynamic 24-hour sun/moon ephemeris, drifting fBM clouds, twilight stars, height-based aerial fog with sun in-scattering, GGX direct lighting, split-sum IBL fallback sampled from the sky dome, and foliage subsurface wrap translucency.
+- **`src/webgl2-renderer.js` & `src/postprocess.js`**: 2-cascade texel-snapped directional shadows (CSM) with PCF filtering, procedural multi-biome world-space terrain shading with distance-attenuated micro-normals, animated reflective water with Fresnel and sun glints, hardware-instanced wind-swaying props with Bayer screen-door distance fade, HDR `RGBA16F` offscreen rendering (automatic `RGBA8` fallback when `EXT_color_buffer_float` is absent), half-res separable Gaussian bloom, ACES filmic tone mapping, and vignette. Screen-space derivatives in normal mapping are computed in uniform control flow.
+- **`world.html` & `src/world-app.js`**: Full-viewport open-world viewer with cinematic tour, free-fly, and terrain-following ground-walk camera modes (`src/world-controller.js`), time-of-day and atmosphere sliders, world seed regeneration, and live telemetry reporting hardware vs software renderer strings.
+

@@ -1,0 +1,57 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DEFAULT_WORLD_CONFIG } from './noise.js';
+import { scatterChunkProps } from './props.js';
+import { buildChunkMesh, chooseChunkLod, LOD_SEGMENTS, WorldStreamer } from './world.js';
+
+test('chooseChunkLod selects finer detail near camera and respects lodScale', () => {
+  assert.equal(chooseChunkLod(10, 1.0), 0);
+  assert.equal(chooseChunkLod(120, 1.0), 1);
+  assert.equal(chooseChunkLod(200, 1.0), 2);
+  assert.equal(chooseChunkLod(400, 1.0), 3);
+  assert.equal(chooseChunkLod(120, 0.5), 2);
+  assert.equal(chooseChunkLod(120, 2.0), 0);
+});
+
+test('buildChunkMesh produces finite skirted geometry with valid triangle indices', () => {
+  const segs = LOD_SEGMENTS[2];
+  const mesh = buildChunkMesh(1, -2, 64, segs, DEFAULT_WORLD_CONFIG);
+  const vertCount = mesh.positions.length / 3;
+  const expectedSurface = (segs + 1) * (segs + 1);
+  const expectedTotal = expectedSurface + (segs + 1) * 4;
+  assert.equal(vertCount, expectedTotal);
+  assert.equal(mesh.normals.length, mesh.positions.length);
+  assert.equal(mesh.uvs.length, vertCount * 2);
+  assert.equal(mesh.indices.length % 3, 0);
+  assert.ok(mesh.positions.every(Number.isFinite));
+  assert.ok(mesh.indices.every((idx) => idx < vertCount));
+});
+
+test('scatterChunkProps is deterministic and respects density stride', () => {
+  const a = scatterChunkProps(0, -1, 64, DEFAULT_WORLD_CONFIG, { density: 0.8 });
+  const b = scatterChunkProps(0, -1, 64, DEFAULT_WORLD_CONFIG, { density: 0.8 });
+  for (const key of ['pine', 'oak', 'rock', 'grass']) {
+    assert.deepEqual(a[key], b[key]);
+    assert.equal(a[key].length % 8, 0);
+  }
+});
+
+test('WorldStreamer respects per-frame build budget and evicts far chunks', () => {
+  const evicted = [];
+  const streamer = new WorldStreamer({
+    chunkSize: 64,
+    config: DEFAULT_WORLD_CONFIG,
+    maxBuildsPerFrame: 2,
+    onEvictChunk: (c) => evicted.push(c.key),
+  });
+  const builtFirst = streamer.update(0, 0, { viewRadius: 2, lodScale: 1.0, propDensity: 0.6, propDistance: 120 });
+  assert.equal(builtFirst, 2);
+  streamer.update(0, 0, { viewRadius: 2, lodScale: 1.0, propDensity: 0.6, propDistance: 120, immediate: true });
+  const stats = streamer.stats();
+  assert.ok(stats.chunksLoaded > 5);
+  assert.ok(stats.triangles > 0);
+
+  streamer.update(1200, 1200, { viewRadius: 2, lodScale: 1.0, propDensity: 0.6, propDistance: 120 });
+  assert.ok(evicted.length > 0);
+  assert.ok(streamer.stats().evicted > 0);
+});

@@ -77,13 +77,19 @@ function fallback(ctx) {
     136,
   );
 }
-const renderer = new WebGL2Renderer({ camera, quality: 'ultra' }),
+const renderer = new WebGL2Renderer({
+    camera,
+    quality: 'ultra',
+    bloom: true,
+    atmosphere: { hour: 15.8, azimuth: 228, cloudCover: 0.35, fogDensity: 0, windSpeed: 0, waterLevel: -10, exposure: 1.05 },
+  }),
   engine = new GameEngine({
     scene,
     renderers: [renderer, new Canvas2DRenderer(fallback, { quality: 'ultra' })],
   });
 const selected = await engine.initialize(canvas);
-stats.textContent = `Renderer: ${selected} · resolution profile: ultra, capped at 3840 × 2160 · CPU frame timing only`;
+const rs = renderer.renderStats;
+stats.textContent = `Renderer: ${selected} (${rs.hdr ? 'HDR RGBA16F' : 'RGBA8'} · ${rs.software ? 'software' : 'GPU'}) · ultra 4K cap · 2-cascade CSM · CPU frame timing only`;
 engine.start();
 let imported = [],
   release;

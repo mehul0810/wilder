@@ -19,7 +19,7 @@ export class Canvas2DRenderer {
     if (!this.context) throw new Error('Canvas 2D is unavailable');
     this.resize();
   }
-  resize(){const rect=this.canvas.getBoundingClientRect(),size=this.resolution.dimensions(rect.width||960,rect.height||540,globalThis.devicePixelRatio||1);if(this.canvas.width!==size.width||this.canvas.height!==size.height){this.canvas.width=size.width;this.canvas.height=size.height}this.pixelScale=size.width/960}
+  resize(){const w=this.canvas.clientWidth||960,h=this.canvas.clientHeight||540,size=this.resolution.dimensions(w,h,globalThis.devicePixelRatio||1);if(this.canvas.width!==size.width||this.canvas.height!==size.height){this.canvas.width=size.width;this.canvas.height=size.height}this.pixelScale=size.width/960}
   render(scene, interpolation, metrics) { if(this.resolution.update(metrics.p95))this.resize();this.context.setTransform(this.canvas.width/960,0,0,this.canvas.height/540,0,0);this.drawScene(this.context, scene, interpolation, metrics); }
   dispose() { this.context = null;this.canvas=null; }
 }

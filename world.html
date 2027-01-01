@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Wilder — 3D Open-World Engine</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #0a1118;
+      color: #edf2f4;
+      font: 13px/1.4 system-ui, -apple-system, sans-serif;
+    }
+    canvas#world {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+      cursor: grab;
+    }
+    canvas#world:active { cursor: grabbing; }
+    .topbar {
+      position: fixed;
+      top: 14px;
+      left: 16px;
+      right: 16px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      pointer-events: none;
+      z-index: 10;
+    }
+    .brand, .badge-wrap {
+      pointer-events: auto;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 7px 12px;
+      border-radius: 999px;
+      background: rgba(11, 18, 25, 0.58);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+    }
+    .brand strong { font-size: 14px; letter-spacing: 0.04em; text-transform: uppercase; }
+    .brand a {
+      color: #b7cbd6;
+      text-decoration: none;
+      font-size: 12px;
+      padding: 2px 6px;
+      border-radius: 6px;
+    }
+    .brand a:hover { color: #fff; background: rgba(255,255,255,0.09); }
+    #badge {
+      font: 12px ui-monospace, SFMono-Regular, monospace;
+      color: #dce9e4;
+    }
+    button, select {
+      background: rgba(255, 255, 255, 0.09);
+      color: #eef4f7;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      border-radius: 7px;
+      padding: 4px 9px;
+      font: inherit;
+      cursor: pointer;
+    }
+    button:hover, select:hover { background: rgba(255, 255, 255, 0.16); }
+    select option { background: #131c24; color: #eef4f7; }
+    aside#hud-panel {
+      position: fixed;
+      top: 58px;
+      right: 16px;
+      width: 268px;
+      max-height: calc(100vh - 76px);
+      overflow-y: auto;
+      padding: 10px 12px;
+      border-radius: 13px;
+      background: rgba(11, 18, 25, 0.64);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      box-shadow: 0 12px 36px rgba(0, 0, 0, 0.42);
+      z-index: 10;
+      transition: transform 0.2s ease, opacity 0.2s ease;
+    }
+    aside#hud-panel.collapsed {
+      transform: translateX(300px);
+      opacity: 0;
+      pointer-events: none;
+    }
+    .row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+      margin: 4px 0;
+    }
+    .row label { color: #bfd0d8; font-size: 11.5px; }
+    input[type="range"] { width: 126px; accent-color: #6bc7a4; }
+    .presets {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      margin: 5px 0 6px;
+    }
+    .presets button { font-size: 10.5px; padding: 2px 6px; }
+    hr { border: 0; border-top: 1px solid rgba(255, 255, 255, 0.11); margin: 7px 0; }
+    pre#telemetry {
+      margin: 4px 0 0;
+      font: 10px/1.36 ui-monospace, SFMono-Regular, monospace;
+      color: #c7d9d4;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .hint {
+      position: fixed;
+      bottom: 14px;
+      left: 16px;
+      padding: 6px 11px;
+      border-radius: 999px;
+      background: rgba(11, 18, 25, 0.52);
+      backdrop-filter: blur(8px);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      color: #c9d6dc;
+      font-size: 11.5px;
+      pointer-events: none;
+    }
+    .seed-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 11.5px;
+      color: #b5c6ce;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="world" width="1280" height="720" aria-label="Wilder 3D Open World"></canvas>
+
+  <header class="topbar">
+    <div class="brand">
+      <strong>Wilder</strong>
+      <a href="3d-demo.html">Materials &amp; glTF</a>
+      <a href="benchmark.html">Benchmark</a>
+      <a href="index.html">2D Sketch</a>
+    </div>
+    <div class="badge-wrap">
+      <span id="badge">Initializing open world…</span>
+      <button id="panel-toggle" type="button">Hide</button>
+    </div>
+  </header>
+
+  <aside id="hud-panel">
+    <div class="row">
+      <label for="quality-mode">Adaptive Quality</label>
+      <select id="quality-mode">
+        <option value="adaptive" selected>Adaptive Auto</option>
+        <option value="ultra">Ultra (4K cap)</option>
+        <option value="balanced">Balanced</option>
+        <option value="performance">Performance</option>
+      </select>
+    </div>
+    <div class="row">
+      <label for="camera-mode">Camera</label>
+      <select id="camera-mode">
+        <option value="cinematic" selected>Cinematic Tour</option>
+        <option value="fly">Free Fly</option>
+        <option value="walk">Ground Walk</option>
+      </select>
+    </div>
+    <div class="seed-row">
+      <span id="seed-label">Seed #4219</span>
+      <button id="new-seed" type="button">New World</button>
+    </div>
+
+    <hr>
+    <div class="row">
+      <label for="time-slider">Time <strong id="time-label">16:57</strong></label>
+      <button id="time-play" type="button">Cycle Sun</button>
+    </div>
+    <div class="row">
+      <label for="time-slider">Sun Hour</label>
+      <input id="time-slider" type="range" min="0" max="24" step="0.05" value="16.95">
+    </div>
+    <div class="presets">
+      <button type="button" data-preset="dawn">Dawn</button>
+      <button type="button" data-preset="morning">Morning</button>
+      <button type="button" data-preset="noon">Noon</button>
+      <button type="button" data-preset="golden">Golden</button>
+      <button type="button" data-preset="dusk">Dusk</button>
+      <button type="button" data-preset="night">Night</button>
+    </div>
+
+    <div class="row">
+      <label for="cloud-slider">Clouds</label>
+      <input id="cloud-slider" type="range" min="0" max="0.95" step="0.02" value="0.44">
+    </div>
+    <div class="row">
+      <label for="fog-slider">Aerial Fog</label>
+      <input id="fog-slider" type="range" min="0" max="0.006" step="0.0002" value="0.0021">
+    </div>
+    <div class="row">
+      <label for="wind-slider">Wind</label>
+      <input id="wind-slider" type="range" min="0" max="2.6" step="0.05" value="1.0">
+    </div>
+    <div class="row">
+      <label for="exposure-slider">Exposure</label>
+      <input id="exposure-slider" type="range" min="0.5" max="1.8" step="0.02" value="1.02">
+    </div>
+    <div class="row">
+      <label for="water-slider">Water Level</label>
+      <input id="water-slider" type="range" min="-8" max="10" step="0.5" value="0">
+    </div>
+
+    <hr>
+    <pre id="telemetry">Loading telemetry…</pre>
+  </aside>
+
+  <div class="hint">Drag to look · WASD / Arrows move · Shift sprint · Space / Q up &amp; down · G walk/fly · T tour</div>
+
+  <script type="module" src="src/world-app.js"></script>
+</body>
+</html>
