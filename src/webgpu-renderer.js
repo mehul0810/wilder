@@ -1,3 +1,4 @@
+import { PropBatch, cullShader } from './gpu-props.js';
 /**
  * Experimental WebGPU renderer backend satisfying Wilder's renderer contract:
  * initialize(canvas), render(scene, interpolation, metrics), dispose().
@@ -29,15 +30,21 @@ struct VSOut {
   @builtin(position) pos : vec4<f32>,
   @location(0) worldPos : vec3<f32>,
   @location(1) worldNorm : vec3<f32>,
+  @location(2) tint: vec3f,
 };
 
 @vertex
-fn vs(@location(0) position : vec3<f32>, @location(1) normal : vec3<f32>) -> VSOut {
+fn vs(@location(0) position : vec3<f32>, @location(1) normal : vec3<f32>, @location(2) pose: vec4f, @location(3) tint: vec4f) -> VSOut {
   var out : VSOut;
-  let wp = obj.model * vec4<f32>(position, 1.0);
+  let c = cos(tint.x);
+  let s = sin(tint.x);
+  let rot = mat3x3f(vec3f(c,0,s),vec3f(0,1,0),vec3f(-s,0,c));
+  let wp = obj.model * vec4f(rot * position * pose.w + pose.xyz, 1.);
+  out.tint = tint.yzw;
   out.pos = frame.vp * wp;
+  out.pos.z = (out.pos.z + out.pos.w)*0.5;
   out.worldPos = wp.xyz;
-  out.worldNorm = normalize((obj.model * vec4<f32>(normal, 0.0)).xyz);
+  out.worldNorm = normalize((obj.model * vec4<f32>(rot * normal, 0.0)).xyz);
   return out;
 }
 
@@ -48,7 +55,7 @@ fn fs(in : VSOut) -> @location(0) vec4<f32> {
   let ndl = max(dot(N, L), 0.0);
   let skyMix = N.y * 0.5 + 0.5;
   let amb = mix(frame.skyHorizon.rgb, frame.skyZenith.rgb, skyMix) * 0.55;
-  let col = obj.baseColor.rgb * (frame.lightColor.rgb * ndl + amb);
+  let col = in.tint * obj.baseColor.rgb * (frame.lightColor.rgb * ndl + amb);
   let mapped = (col * (2.51 * col + 0.03)) / (col * (2.43 * col + 0.59) + 0.14);
   return vec4<f32>(pow(clamp(mapped, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2)), 1.0);
 }
@@ -64,39 +71,93 @@ export class WebGPURenderer {
     this.context = null;
     this.pipeline = null;
     this.depthTex = null;
+    this.batches = new Map();
+    this.objects = new Map();
     this.meshCache = new WeakMap();
-    this.renderStats = { drawCalls: 0, triangles: 0, instances: 0, gpu: 'WebGPU', software: false, hdr: false };
+    this.renderStats = {
+      drawCalls: 0,
+      triangles: 0,
+      instances: 0,
+      gpu: 'WebGPU',
+      software: false,
+      hdr: false,
+      culled: 0,
+    };
   }
 
   async initialize(canvas) {
     if (typeof navigator === 'undefined' || !navigator.gpu) {
       throw new Error('WebGPU API absent');
     }
-    const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+    const adapter = await navigator.gpu.requestAdapter({
+      powerPreference: 'high-performance',
+    });
     if (!adapter) {
       throw new Error('No WebGPU adapter available');
     }
     this.canvas = canvas;
     this.device = await adapter.requestDevice();
+    this.compute = await this.device.createComputePipelineAsync({
+      layout: 'auto',
+      compute: {
+        module: this.device.createShaderModule({ code: cullShader }),
+        entryPoint: 'main',
+      },
+    });
+    this.identity = this.device.createBuffer({
+      size: 32,
+      usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+    });
+    this.device.queue.writeBuffer(
+      this.identity,
+      0,
+      new Float32Array([0, 0, 0, 1, 0, 1, 1, 1]),
+    );
     this.context = canvas.getContext('webgpu');
     if (!this.context) throw new Error('WebGPU canvas context unavailable');
     this.format = navigator.gpu.getPreferredCanvasFormat();
-    this.context.configure({ device: this.device, format: this.format, alphaMode: 'opaque' });
+    this.context.configure({
+      device: this.device,
+      format: this.format,
+      alphaMode: 'opaque',
+    });
 
     const module = this.device.createShaderModule({ code: WGSL_MESH });
-    this.pipeline = this.device.createRenderPipeline({
+    this.pipeline = await this.device.createRenderPipelineAsync({
       layout: 'auto',
       vertex: {
         module,
         entryPoint: 'vs',
         buffers: [
-          { arrayStride: 12, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }] },
-          { arrayStride: 12, attributes: [{ shaderLocation: 1, offset: 0, format: 'float32x3' }] },
+          {
+            arrayStride: 12,
+            attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }],
+          },
+          {
+            arrayStride: 12,
+            attributes: [{ shaderLocation: 1, offset: 0, format: 'float32x3' }],
+          },
+          {
+            arrayStride: 32,
+            stepMode: 'instance',
+            attributes: [
+              { shaderLocation: 2, offset: 0, format: 'float32x4' },
+              { shaderLocation: 3, offset: 16, format: 'float32x4' },
+            ],
+          },
         ],
       },
-      fragment: { module, entryPoint: 'fs', targets: [{ format: this.format }] },
+      fragment: {
+        module,
+        entryPoint: 'fs',
+        targets: [{ format: this.format }],
+      },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
-      depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+      depthStencil: {
+        format: 'depth24plus',
+        depthWriteEnabled: true,
+        depthCompare: 'less',
+      },
     });
 
     this.frameBuffer = this.device.createBuffer({
@@ -115,7 +176,11 @@ export class WebGPURenderer {
     const w = this.canvas.clientWidth || 960;
     const h = this.canvas.clientHeight || 540;
     const d = this.quality.dimensions(w, h, globalThis.devicePixelRatio || 1);
-    if (this.canvas.width !== d.width || this.canvas.height !== d.height || !this.depthTex) {
+    if (
+      this.canvas.width !== d.width ||
+      this.canvas.height !== d.height ||
+      !this.depthTex
+    ) {
       this.canvas.width = d.width;
       this.canvas.height = d.height;
       this.depthTex?.destroy();
@@ -127,17 +192,44 @@ export class WebGPURenderer {
     }
   }
 
+  releaseMesh(mesh) {
+    const buffers = this.meshCache.get(mesh);
+    if (!buffers) return;
+    for (const b of [buffers.pos, buffers.norm, buffers.idx]) b.destroy();
+    this.meshCache.delete(mesh);
+  }
+
   uploadMesh(mesh) {
     let data = this.meshCache.get(mesh);
     if (data) return data;
     const dev = this.device;
-    const pos = dev.createBuffer({ size: mesh.positions.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+    const pos = dev.createBuffer({
+      size: mesh.positions.byteLength,
+      usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+    });
     dev.queue.writeBuffer(pos, 0, mesh.positions);
-    const norm = dev.createBuffer({ size: mesh.normals.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+    const norm = dev.createBuffer({
+      size: mesh.normals.byteLength,
+      usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+    });
     dev.queue.writeBuffer(norm, 0, mesh.normals);
-    const idx = dev.createBuffer({ size: mesh.indices.byteLength, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
-    dev.queue.writeBuffer(idx, 0, mesh.indices);
-    data = { pos, norm, idx, count: mesh.indices.length, format: mesh.indices instanceof Uint32Array ? 'uint32' : 'uint16' };
+    let indices = mesh.indices;
+    if (indices instanceof Uint8Array || indices.byteLength % 4) {
+      indices = new Uint16Array(indices.length + (indices.length % 2));
+      indices.set(mesh.indices);
+    }
+    const idx = dev.createBuffer({
+      size: indices.byteLength,
+      usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+    });
+    dev.queue.writeBuffer(idx, 0, indices);
+    data = {
+      pos,
+      norm,
+      idx,
+      count: mesh.indices.length,
+      format: mesh.indices instanceof Uint32Array ? 'uint32' : 'uint16',
+    };
     this.meshCache.set(mesh, data);
     return data;
   }
@@ -146,8 +238,14 @@ export class WebGPURenderer {
     if (this.quality.update(metrics.p95)) this.resize();
     const dev = this.device;
     const c = this.camera.pose ?? this.camera;
-    const sun = computeSunState(this.atmosphere.hour ?? 16.5, this.atmosphere.azimuth ?? 232);
-    const vp = multiplyMat4(perspective(c.fov, this.canvas.width / this.canvas.height, 0.25, 1200), lookAt(c.position, c.target));
+    const sun = computeSunState(
+      this.atmosphere.hour ?? 16.5,
+      this.atmosphere.azimuth ?? 232,
+    );
+    const vp = multiplyMat4(
+      perspective(c.fov, this.canvas.width / this.canvas.height, 0.25, 1200),
+      lookAt(c.position, c.target),
+    );
     const frameData = new Float32Array(36);
     frameData.set(vp, 0);
     frameData.set([...sun.activeLightDir, 0], 16);
@@ -158,13 +256,64 @@ export class WebGPURenderer {
     dev.queue.writeBuffer(this.frameBuffer, 0, frameData);
 
     const enc = dev.createCommandEncoder();
+    for (const [e, obj] of this.objects) {
+      if (scene.entities.get(e.id) === e) continue;
+      obj.buffer.destroy();
+      this.objects.delete(e);
+    }
+    for (const [e, batch] of this.batches) {
+      if (
+        scene.entities.get(e.id) === e &&
+        batch.data === e.instances &&
+        batch.mesh === e.mesh
+      )
+        continue;
+      batch.dispose();
+      this.batches.delete(e);
+    }
+    let candidates = 0;
+    for (const e of scene.entities.values()) {
+      if (!e.instances?.length || !e.mesh || !e.material || e.material.water)
+        continue;
+      if (!this.batches.has(e)) {
+        const batch = new PropBatch(
+          dev,
+          this.compute,
+          this.frameBuffer,
+          e.mesh,
+          e.instances,
+        );
+        this.batches.set(
+          e,
+          Object.assign(batch, { data: e.instances, mesh: e.mesh }),
+        );
+      }
+      enc.clearBuffer(this.batches.get(e).args, 4, 4);
+      candidates += e.instances.length / 8;
+    }
+    if (candidates) {
+      const compute = enc.beginComputePass();
+      compute.setPipeline(this.compute);
+      for (const batch of this.batches.values()) {
+        compute.setBindGroup(0, batch.group);
+        compute.dispatchWorkgroups(batch.groups);
+      }
+      compute.end();
+    }
     const pass = enc.beginRenderPass({
-      colorAttachments: [{
-        view: this.context.getCurrentTexture().createView(),
-        loadOp: 'clear',
-        storeOp: 'store',
-        clearValue: { r: sun.horizon[0], g: sun.horizon[1], b: sun.horizon[2], a: 1 },
-      }],
+      colorAttachments: [
+        {
+          view: this.context.getCurrentTexture().createView(),
+          loadOp: 'clear',
+          storeOp: 'store',
+          clearValue: {
+            r: sun.horizon[0],
+            g: sun.horizon[1],
+            b: sun.horizon[2],
+            a: 1,
+          },
+        },
+      ],
       depthStencilAttachment: {
         view: this.depthTex.createView(),
         depthLoadOp: 'clear',
@@ -178,33 +327,53 @@ export class WebGPURenderer {
     let draws = 0;
     let tris = 0;
     for (const e of scene.entities.values()) {
-      if (!e.mesh || !e.material || e.instances || e.material.water) continue;
+      if (
+        !e.mesh ||
+        !e.material ||
+        e.material.water ||
+        e.instances?.length === 0
+      )
+        continue;
       const m = this.uploadMesh(e.mesh);
-      const model = e.modelMatrix ?? transform(e.position, e.scale);
-      const objBuf = dev.createBuffer({ size: 80, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-      const objData = new Float32Array(20);
-      objData.set(model, 0);
-      objData.set(e.material.baseColorFactor ?? [0.6, 0.6, 0.6, 1], 16);
-      dev.queue.writeBuffer(objBuf, 0, objData);
-      const bind = dev.createBindGroup({
-        layout: this.pipeline.getBindGroupLayout(1),
-        entries: [{ binding: 0, resource: { buffer: objBuf } }],
-      });
-      pass.setBindGroup(1, bind);
+      const batch = this.batches.get(e);
+      const model = batch
+        ? transform([0, 0, 0], [1, 1, 1])
+        : (e.modelMatrix ?? transform(e.position, e.scale));
+      if (!this.objects.has(e)) {
+        const buffer = dev.createBuffer({
+          size: 80,
+          usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        });
+        const bind = dev.createBindGroup({
+          layout: this.pipeline.getBindGroupLayout(1),
+          entries: [{ binding: 0, resource: { buffer } }],
+        });
+        this.objects.set(e, { buffer, bind, data: new Float32Array(20) });
+      }
+      const obj = this.objects.get(e);
+      obj.data.set(model);
+      obj.data.set(e.material.baseColorFactor ?? [0.6, 0.6, 0.6, 1], 16);
+      dev.queue.writeBuffer(obj.buffer, 0, obj.data);
+      pass.setBindGroup(1, obj.bind);
+      pass.setVertexBuffer(2, batch?.output ?? this.identity);
       pass.setVertexBuffer(0, m.pos);
       pass.setVertexBuffer(1, m.norm);
       pass.setIndexBuffer(m.idx, m.format);
-      pass.drawIndexed(m.count);
+      if (batch) pass.drawIndexedIndirect(batch.args, 0);
+      else pass.drawIndexed(m.count);
       draws++;
-      tris += m.count / 3;
+      if (!batch) tris += m.count / 3;
     }
     pass.end();
     dev.queue.submit([enc.finish()]);
+    this.renderStats.instances = candidates;
     this.renderStats.drawCalls = draws;
     this.renderStats.triangles = Math.round(tris);
   }
 
   dispose() {
+    this.batches.clear();
+    this.objects.clear();
     this.depthTex?.destroy();
     this.frameBuffer?.destroy();
     this.device?.destroy();

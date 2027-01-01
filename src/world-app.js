@@ -130,6 +130,7 @@ function releaseChunkEntities(chunk) {
   }
   physics.removeChunkColliders(chunk.key);
   glRenderer.releaseMesh(chunk.mesh);
+  gpuRenderer.releaseMesh(chunk.mesh);
 }
 
 const streamer = new WorldStreamer({
@@ -311,8 +312,8 @@ scene.addSystem({
         `Adaptive: detail ${Math.round(d.detailFactor * 100)}% · res ${Math.round(d.resolutionScale * 100)}% (${d.lastAction}, #${d.adjustments})`,
         `World: ${ws.chunksLoaded} ch · LOD [${ws.lodCounts.join('/')}] · ${ws.workerActive ? `worker(${ws.pendingJobs})` : 'sync'} · ev ${ws.evicted}`,
         `Budgets: view ${d.viewRadius} ch · LOD ×${d.lodScale} · props ${Math.round(d.propDensity * 100)}% @ ${d.propDistance}m`,
-        `Post: CSM ${rs.shadowSize}px · bloom ${d.bloomEnabled && glRenderer.bloomEnabled ? 'on' : 'off'} · FXAA ${glRenderer.fxaaEnabled ? 'on' : 'off'}`,
-        `Draw: ${rs.drawCalls} calls · ${rs.triangles.toLocaleString()} tris · ${rs.instances.toLocaleString()} inst · ${rs.culled} culled`,
+        selected === "webgpu" ? "Post: basic WebGPU shading" : `Post: CSM ${rs.shadowSize}px · bloom ${d.bloomEnabled && glRenderer.bloomEnabled ? 'on' : 'off'} · FXAA ${glRenderer.fxaaEnabled ? 'on' : 'off'}`,
+        selected === "webgpu" ? `Draw: ${rs.drawCalls} calls · ${rs.triangles} non-instanced tris · ${rs.instances} prop candidates` : `Draw: ${rs.drawCalls} calls · ${rs.triangles.toLocaleString()} tris · ${rs.instances.toLocaleString()} inst · ${rs.culled} culled`,
         `Weather: ${weather.presetName} (wet ${Math.round(wState.wetness * 100)}%) · Memory: ${ws.estimatedMB} MB`,
         `Camera: (${px.toFixed(1)}, ${camera.position[1].toFixed(1)}, ${pz.toFixed(1)}) · ${biome}`,
         `FPS tracks browser callbacks. GPU time appears when available.`,
@@ -361,7 +362,8 @@ function regenerateWorld(newSeed) {
 
 modeSelect.addEventListener('change', () => {
   detailController.setMode(modeSelect.value);
-  glRenderer.resize();
+  if (selected === "webgpu") gpuRenderer.resize();
+  else if (selected === "webgl2") glRenderer.resize();
 });
 camSelect.addEventListener('change', () => camera.setMode(camSelect.value));
 weatherSelect.addEventListener('change', () => {
