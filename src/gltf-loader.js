@@ -1,3 +1,4 @@
+import { openTexture } from './texture-source.js';
 import { createPbrMaterial } from './material.js';
 import { multiplyMat4, nodeMatrix, normalMatrix3 } from './math3d.js';
 
@@ -172,6 +173,7 @@ export class GltfLoader {
     source,
     {
       fetchImpl = globalThis.fetch,
+      signal,
       baseUrl = globalThis.location?.href ?? 'http://localhost/',
     } = {},
   ) {
@@ -232,6 +234,9 @@ export class GltfLoader {
             throw new Error('Expected base64 PNG, JPEG or native ETC2 KTX2');
           type = uri.slice(5,uri.indexOf(";"));
           bytes = decodeBase64(uri.slice(uri.indexOf(',') + 1));
+        } else if (/\.ktx2(?:[?#]|$)/i.test(uri)) {
+          model.images.set(uri, await openTexture(new URL(uri,root).href,fetchImpl,signal));
+          continue;
         } else bytes = await fetchResource(uri, root, fetchImpl);
         model.images.set(uri, new Blob([bytes],{type:type??""}));
       }
