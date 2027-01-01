@@ -1,6 +1,6 @@
 # Wilder Reality Lab
 
-## Cedar Court v2
+## Cedar Court v3
 
 Serve the repository over HTTP and open [reality.html](../reality.html). One scene unit is one metre. The site spans −50 to +50 on X and Z, with Y up. It is an original synthetic scene for testing scale, materials, motion and browser performance. It has no surveyed counterpart.
 
@@ -46,13 +46,28 @@ Run `node tools/compare-reality.js baseline.json candidate.json 10` on two expor
 | --- | --- |
 | ![Pool reflecting only the sky](images/cedar-sky.jpg) | ![The pavilion and trees reflected in the pool](images/cedar-planar.jpg) |
 
-Reproduce with **Pool**, **Afternoon**, **Reset time** and toggle **Pool reflections**. Both images use the same timber, lighting and camera. The reflection pass also changes ripple scale and water Fresnel response. These compressed screenshots document the visual difference. Use PNG exports for numerical comparison.
+These v2 captures predate the v3 shadow changes. For a similar comparison, disable Sun bounce and Soft shadows, select **Pool**, **Afternoon**, **Reset time** and toggle **Pool reflections**. Both images use the same timber, lighting and camera. The reflection pass also changes ripple scale and water Fresnel response. These compressed screenshots document the visual difference. Use PNG exports for numerical comparison.
 
 Linux headless Chromium with ANGLE Vulkan SwiftShader at 628 × 353 submitted 40,683 triangles for the main view and 22,751 for the reflection. Before instance filtering the same views submitted 111,475 and 54,413 respectively. The pool screenshot encoded identically before and after culling at JPEG quality 88. These counts include sky draws and exclude shadow and post-processing passes. They describe geometry workload only. Physical GPU timings and sustained mobile memory use remain unverified.
 
 ### Integration and limits
 
 - WebGL2 opts in with `planarWater: true`, a horizontal `scene.waterBounds` rectangle in world space at `atmosphere.waterLevel`, and `material.water` plus `material.planar` on the receiver. One shared height is supported. The mirror clips objects below the surface. It omits transparent geometry, water and entities with `reflect: false`. The sky is the fallback outside the view, below water or if depth allocation fails.
-- The reflection reuses the half-width, half-height bloom color target before bloom starts. A depth attachment persists until resize or disposal. A padded screen rectangle restricts fragment work. The main and mirrored views independently compact opt-in immutable `staticInstances` batches. Replace and release the source array when editing a batch. Shadow casters retain the full set.
+- The reflection reuses the half-width, half-height bloom color target before bloom starts. A depth attachment persists until resize or disposal. A padded screen rectangle restricts fragment work. The main and mirrored views independently compact opt-in immutable `staticInstances` batches. Replace and release the source array when editing a batch. Each shadow cascade independently filters static instances against its own light frustum.
 - `LightBlockers` accepts up to 12 world-space boxes. Position, full size and influence distance are in metres. Strength and linear diffuse reflectance are in [0,1]. Cedar Court updates shoe positions each frame. Nearby boxes approximate reduced sky illumination and diffuse color transfer. The method does not trace visibility or solve multi-bounce illumination. The timber shader assumes upright boards.
 - Reports record the reflection setting, draws, triangles and scissor area. The regression tool rejects comparisons across scene versions and reflection settings. Benchmark both modes independently on your target device.
+
+## Sun bounce and soft shadows
+
+Open [Reality Lab](../reality.html), select **Street**, **Afternoon** and **Reset time**. Keep the camera, resolution and reflection settings fixed. Switch **Sun bounce** off and on to inspect illumination below the roof and beside the facade. Switch **Soft shadows** independently and inspect the lamp posts and vehicle. Save a PNG for each setting. Use **Measure 120 frames** for separate device runs. The comparison tool checks the effective bounce sample count and soft shadow mode so a change in quality cannot silently pass as a speedup.
+
+### Rendering scope
+
+- WebGL2 accepts `indirectLight: true`. The near sun cascade captures diffuse vertex color, material factors and quantized geometric normals in one RGBA8 target. A 16-sample reflective shadow map estimates one diffuse bounce within a 3.2 m projected radius. The reflected pool view shares this data. Local blockers still attenuate ambient light. Color transfer falls back to the local model if the attachment fails or the feature is disabled.
+- Extra storage is 4 MiB at 1024² and 16 MiB at 2048². Disabling the setting releases the attachment on the next rendered frame. Sampling adds fragment cost. Only shadow casters visible from the light contribute. Texture maps and procedural shading are omitted from the capture. Missing secondary visibility can cause light leaks. Sparse samples can cause noise, and the estimate fades at the cascade edge. This is a local approximation of indirect illumination.
+- WebGL2 and WebGPU accept `softShadows: true`. The world explorer enables the filter in its Ultra detail mode. The near cascade uses six blocker samples and twelve depth comparisons with a separation-dependent radius capped at four texels. WebGPU uses a linear comparison sampler. The far cascade retains its cheaper filter. WebGPU has no reflective shadow map yet.
+- WebGL2 uses the same wind deformation in color and shadow passes. Static foliage has separate visibility buffers for the main camera, reflected camera and two light frusta. Shadow triangle totals are recorded separately from camera geometry.
+
+### Software verification
+
+Linux Chromium with ANGLE Vulkan SwiftShader rendered Cedar Court at 583 × 328 with 1024² shadow cascades. The Street view submitted 95,708 shadow triangles and skipped 9,660. The Pool view submitted 95,996 and skipped 9,372. The Street PNG matched byte for byte before and after enabling cascade culling. Switching bounce and soft shadows independently changed the rendered pixels. Chromium WebGPU also validated the soft-shadow pipeline and an instanced draw on SwiftShader. Physical GPU frame times and image agreement with a calibrated reference remain unmeasured.

@@ -114,4 +114,19 @@ test('regression CLI recomputes p95 and rejects mismatched reports', async (t) =
   assert.equal(compare(), 2);
   save(candidate, 20, undefined, current);
   assert.equal(compare(), 0);
+  const lighting = (softShadows, bounceSamples) => ({
+    scene: 'cedar-v3',
+    planarWater: true,
+    renderer: { gpu: 'test', software: true, softShadows, bounceSamples },
+  });
+  save(baseline, 20, undefined, lighting(true, 16));
+  for (const [soft, samples, status] of [
+    [false, 16, 2],
+    [true, 0, 2],
+    [true, 16, 0],
+    [true, undefined, 2],
+  ]) {
+    save(candidate, 20, undefined, lighting(soft, samples));
+    assert.equal(compare(), status);
+  }
 });

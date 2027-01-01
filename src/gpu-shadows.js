@@ -5,6 +5,36 @@ export const shadowShader = `
 @group(3) @binding(1) var shadowSampler: sampler_comparison;
 @group(3) @binding(2) var<uniform> lightVP: array<mat4x4f,2>;
 
+fn shadowDisk(i:i32, count:f32)->vec2f {
+  let a = f32(i)*2.39996323;
+  return vec2f(cos(a),sin(a))*sqrt((f32(i)+.5)/count);
+}
+
+// Mirror the WebGL near-cascade blocker search. The comparison sampler
+// interpolates four neighbouring comparisons for each filter tap.
+fn contactShadow(uv:vec2f, depth:f32, ndl:f32)->f32 {
+  let size = vec2i(textureDimensions(shadowDepth));
+  let texel = 1./f32(size.x);
+  let metres = 76.*texel;
+  let bias = metres*(.22+.76*(1.-ndl))/380.;
+  var separation = 0.;
+  var count = 0.;
+  for(var i=0; i<6; i++){
+    let p = vec2i(uv*vec2f(size)+shadowDisk(i,6.)*2.);
+    let z = textureLoad(shadowDepth,clamp(p,vec2i(0),size-vec2i(1)),0,0);
+    let gap = depth-z;
+    if(gap>2.*bias){separation+=gap;count+=1.;}
+  }
+  let distanceM = 380.*separation/max(count,1.);
+  let radius = clamp(.85+distanceM*.012/metres,.85,4.);
+  var lit=0.;
+  for(var i=0;i<12;i++){
+    let offset = shadowDisk(i,12.)*texel*radius;
+    lit+=textureSampleCompareLevel(shadowDepth,shadowSampler,uv+offset,0,depth-bias*max(1.,radius*.65));
+  }
+  return lit/12.;
+}
+
 fn sunlight(p:vec3f, ndl:f32)->f32{
   var visibility=1.;
   for(var i=1;i>=0;i--){
@@ -13,7 +43,12 @@ fn sunlight(p:vec3f, ndl:f32)->f32{
     if(edge<1. && abs(clip.z)<1.){
       let uv=clip.xy*vec2f(.5,-.5)+.5;
       let depth=clip.z*.5+.5-.00035-.0007*(1.-ndl);
-      let lit=textureSampleCompareLevel(shadowDepth,shadowSampler,uv,i,depth);
+      var lit:f32;
+      if(i==0 && frame.lightDir.w>.5){
+        lit=contactShadow(uv,clip.z*.5+.5,ndl);
+      }else{
+        lit=textureSampleCompareLevel(shadowDepth,shadowSampler,uv,i,depth);
+      }
       visibility=mix(lit,visibility,smoothstep(.82,1.,edge));
     }
   }

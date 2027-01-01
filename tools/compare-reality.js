@@ -17,8 +17,11 @@ function readRun(path) {
   } = report;
   const { gpu, software, shadowSize, hdr } = renderer;
   if (
-    !['cedar-v1', 'cedar-v2'].includes(scene) ||
-    (scene === 'cedar-v2' && typeof report.planarWater !== 'boolean') ||
+    !['cedar-v1', 'cedar-v2', 'cedar-v3'].includes(scene) ||
+    (scene !== 'cedar-v1' && typeof report.planarWater !== 'boolean') ||
+    (scene === 'cedar-v3' &&
+      (typeof renderer.softShadows !== 'boolean' ||
+        ![0, 16].includes(renderer.bounceSamples))) ||
     !view ||
     !camera?.position ||
     !sky?.hour ||
@@ -37,6 +40,8 @@ function readRun(path) {
   return {
     context: {
       planarWater: report.planarWater,
+      softShadows: renderer.softShadows,
+      bounceSamples: renderer.bounceSamples,
       scene,
       view,
       camera,

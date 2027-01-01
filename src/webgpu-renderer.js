@@ -133,10 +133,12 @@ export class WebGPURenderer {
   constructor({
     camera,
     quality = 'balanced',
+    softShadows = false,
     detailController = null,
     atmosphere = null,
   } = {}) {
     this.name = 'webgpu';
+    this.softShadows = softShadows;
     this.camera = camera;
     this.detailController = detailController;
     this.bloomEnabled = true;
@@ -423,7 +425,8 @@ export class WebGPURenderer {
     );
     const frameData = new Float32Array(40);
     frameData.set(vp, 0);
-    frameData.set([...sun.activeLightDir, 0], 16);
+    this.renderStats.softShadows = this.softShadows || detail?.mode === 'ultra';
+    frameData.set([...sun.activeLightDir, Number(this.renderStats.softShadows)], 16);
     frameData.set([...sun.lightColor, 0], 20);
     frameData.set([...sun.zenith, 0], 24);
     frameData.set([...sun.horizon, 0], 28);

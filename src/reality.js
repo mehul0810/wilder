@@ -45,6 +45,8 @@ function draw() {
   sky.time = time;
   pose(time);
   renderer.planarWater = $('reflection').checked;
+  renderer.indirectLight = $('bounce').checked;
+  renderer.softShadows = $('soft').checked;
   renderer.render(scene, 0, { p95: 0 });
   const { software, triangles } = renderer.renderStats;
   status.textContent = [
@@ -56,6 +58,14 @@ function draw() {
       renderer.renderStats.reflectionTriangles +
       ' reflected)',
     renderer.renderStats.reflectionDraws + ' reflection draws',
+    renderer.renderStats.shadowTriangles +
+      ' shadow triangles (' +
+      renderer.renderStats.shadowTrianglesSkipped +
+      ' skipped)',
+    renderer.renderStats.bounceSamples
+      ? renderer.renderStats.bounceBytes / 1048576 + ' MiB bounce map'
+      : 'Local lighting',
+    renderer.renderStats.softShadows ? 'Soft shadows' : 'Fixed shadows',
     software ? 'Software renderer' : 'Hardware unverified',
   ].join('  ·  ');
 }
@@ -135,7 +145,7 @@ async function measure() {
     }
     const stats = frameStats(intervals);
     const report = {
-      scene: 'cedar-v2',
+      scene: 'cedar-v3',
       planarWater: renderer.planarWater,
       view: $('view').value,
       camera,
@@ -175,10 +185,13 @@ async function measure() {
 async function start() {
   await engine.initialize(canvas);
   if (renderer.renderStats.software) renderer.createShadowTargets(1024);
-  $('reflection').onchange = () => {
-    pause();
-    refresh();
-  };
+  $('bounce').onchange =
+    $('soft').onchange =
+    $('reflection').onchange =
+      () => {
+        pause();
+        refresh();
+      };
   $('view').onchange = $('light').onchange = () => {
     pause();
     clear();

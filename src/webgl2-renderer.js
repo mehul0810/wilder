@@ -1,3 +1,4 @@
+import { captureFragment, setReflectiveTarget, shadowLighting } from './reflective-shadow.js';
 import { InstanceVisibility } from './instance-visibility.js';
 import { localLight } from './local-light.js';
 import { reflectedView, waterRegion, croppedFrustum } from './planar-water.js';
@@ -94,6 +95,19 @@ void main() {
   }
 }`;
 
+const windPosition = `vec3 propPosition(float time,float speed,float ca,float sa){
+  vec3 local = position * instPosScale.w;
+  if(uWindAmp > .001){
+    float phase = dot(instPosScale.xz,vec2(.13,.17));
+    float sway = sin(time*(1.35+speed*.5)+phase+position.y*.55)
+      + .45*sin(time*(2.6+speed*.9)+phase*1.9+position.x*1.4);
+    local.xz += vec2(.16,.09)*sway*uWindAmp*speed*max(local.y,0.);
+  }
+  return vec3(local.x*ca-local.z*sa,local.y,local.x*sa+local.z*ca)+instPosScale.xyz;
+}
+
+`;
+
 const vertex = `#version 300 es
 in vec3 position;
 in vec3 normal;
@@ -130,17 +144,7 @@ uniform mat4 previousMVP;
 out vec4 previousClip;
 uniform vec3 previousWind;
 
-vec3 propPosition(float time,float speed,float ca,float sa){
-  vec3 local = position * instPosScale.w;
-  if(uWindAmp > .001){
-    float phase = dot(instPosScale.xz,vec2(.13,.17));
-    float sway = sin(time*(1.35+speed*.5)+phase+position.y*.55)
-      + .45*sin(time*(2.6+speed*.9)+phase*1.9+position.x*1.4);
-    local.xz += vec2(.16,.09)*sway*uWindAmp*speed*max(local.y,0.);
-  }
-  return vec3(local.x*ca-local.z*sa,local.y,local.x*sa+local.z*ca)+instPosScale.xyz;
-}
-
+${windPosition}
 void main() {
   texCoord = uv;
   vColor = uHasColor ? color : vec3(1.0);
@@ -224,6 +228,7 @@ layout(location=1) out vec4 motion;
 
 ${lighting}
 ${localLight}
+${shadowLighting}
 
 float sampleTerrainH(vec2 wp) {
   if (!uHasHeightMap) return uWaterLevel - 6.0;
@@ -234,12 +239,13 @@ float sampleTerrainH(vec2 wp) {
   return uHmMinH + norm * (uHmMaxH - uHmMinH);
 }
 
-float sampleShadowCascade(sampler2D map, vec4 shadowPos, vec3 N, vec3 L, float baseBias) {
+float sampleShadowCascade(sampler2D map, vec4 shadowPos, vec3 N, vec3 L, float baseBias, bool nearCascade) {
   vec3 uvz = shadowPos.xyz / shadowPos.w * 0.5 + 0.5;
   if (any(lessThan(uvz, vec3(0.002))) || any(greaterThan(uvz, vec3(0.998)))) return -1.0;
   float ndl = max(dot(N, L), 0.0);
   float bias = max(baseBias * (1.0 - ndl), baseBias * 0.28);
   vec2 texel = 1.0 / vec2(textureSize(map, 0));
+  if (softShadows && nearCascade) return contactShadow(uvz, ndl, texel.x);
   float lit = 0.0;
   for (int y = -1; y <= 1; y++) {
     for (int x = -1; x <= 1; x++) {
@@ -251,17 +257,17 @@ float sampleShadowCascade(sampler2D map, vec4 shadowPos, vec3 N, vec3 L, float b
 
 float visibility(vec3 N, vec3 L) {
   if (!shadowsEnabled) return 1.0;
-  float s0 = sampleShadowCascade(shadowMap0, shadowPos0, N, L, 0.0012);
+  float s0 = sampleShadowCascade(shadowMap0, shadowPos0, N, L, 0.0012, true);
   if (s0 >= 0.0) {
     vec3 uv0 = shadowPos0.xyz / shadowPos0.w * 0.5 + 0.5;
     float edge = max(abs(uv0.x - 0.5), abs(uv0.y - 0.5)) * 2.0;
     if (edge > 0.82) {
-      float s1 = sampleShadowCascade(shadowMap1, shadowPos1, N, L, 0.0024);
+      float s1 = sampleShadowCascade(shadowMap1, shadowPos1, N, L, 0.0024, false);
       if (s1 >= 0.0) return mix(s0, s1, smoothstep(0.82, 0.99, edge));
     }
     return s0;
   }
-  float s1 = sampleShadowCascade(shadowMap1, shadowPos1, N, L, 0.0024);
+  float s1 = sampleShadowCascade(shadowMap1, shadowPos1, N, L, 0.0024, false);
   return s1 >= 0.0 ? s1 : 1.0;
 }
 
@@ -503,7 +509,8 @@ void main() {
   vec3 bounced = localIrradiance(worldPosition, N, L, ao);
   float sh = visibility(N, L);
   vec3 color = shadeEx(N, V, L, effLightColor, albedo, metal, rough, sh, ao, uFoliageWrap) + emission;
-  color += bounced * effLightColor * albedo * (1.0 - metal) * (0.35 / PI);
+  vec3 indirect = useBounce ? incidentBounce(N) * ao : bounced * .35;
+  color += indirect * effLightColor * albedo * (1.0 - metal) / PI;
   if (uApplyFog) {
     color = applyAerialFog(color, worldPosition, eye);
   }
@@ -517,26 +524,24 @@ in vec4 instPosScale;
 in vec4 instRotTint;
 uniform mat4 model;
 uniform mat4 lightViewProjection;
-uniform bool uInstanced;
+uniform bool uInstanced, uHasColor;
+uniform float uWindAmp, uWindSpeed, uTime;
+uniform vec3 diffuse;
+in vec3 color;
+out vec3 diffuseColor;
+out vec3 surface;
+${windPosition}
 void main() {
-  vec4 wp;
+  diffuseColor = diffuse * (uHasColor ? color : vec3(1.));
   if (uInstanced) {
-    float s = instPosScale.w;
     float rot = instRotTint.x;
-    float ca = cos(rot);
-    float sa = sin(rot);
-    vec3 local = position * s;
-    vec3 rotated = vec3(local.x * ca - local.z * sa, local.y, local.x * sa + local.z * ca);
-    wp = vec4(rotated + instPosScale.xyz, 1.0);
+    surface = propPosition(uTime,uWindSpeed,cos(rot),sin(rot));
+    diffuseColor *= instRotTint.yzw;
   } else {
-    wp = model * vec4(position, 1.0);
+    surface = (model * vec4(position,1.)).xyz;
   }
-  gl_Position = lightViewProjection * wp;
+  gl_Position = lightViewProjection * vec4(surface,1.);
 }`;
-
-const depthFragment = `#version 300 es
-precision highp float;
-void main() {}`;
 
 function compile(gl, type, source) {
   const shader = gl.createShader(type);
@@ -597,6 +602,8 @@ export class WebGL2Renderer {
     quality = 'balanced',
     adaptiveResolution = true,
     planarWater = false,
+    indirectLight = false,
+    softShadows = false,
     shadows = true,
     detailController = null,
     atmosphere = null,
@@ -609,6 +616,8 @@ export class WebGL2Renderer {
     this.camera = camera;
     this.qualityName = quality;
     this.planarWater = planarWater;
+    this.indirectLight = indirectLight;
+    this.softShadows = softShadows;
     this.adaptiveResolution = adaptiveResolution;
     this.detailController = detailController;
     this.quality = detailController ? detailController.resolution : new AdaptiveResolution(quality);
@@ -669,7 +678,7 @@ export class WebGL2Renderer {
     this.timerExt = gl.getExtension('EXT_disjoint_timer_query_webgl2');
 
     this.program = link(gl, vertex, fragment);
-    this.depthProgram = link(gl, depthVertex, depthFragment);
+    this.depthProgram = link(gl, depthVertex, captureFragment);
     this.skyProgram = link(gl, skyVertex, skyFragment);
     this.precipProgram = link(gl, precipVertex, precipFragment);
     this.skyVao = gl.createVertexArray();
@@ -687,6 +696,7 @@ export class WebGL2Renderer {
       'uInstanced', 'uHasColor', 'uTime', 'uWindSpeed', 'uWindAmp',
       'uFadeInStart', 'uFadeInEnd', 'uFadeOutStart', 'uFadeOutEnd',
       'blockerCount', 'blockerCenter[0]', 'blockerExtent[0]', 'blockerColor[0]',
+      'useBounce', 'softShadows', 'lightToWorld', 'shadowSpan', 'fluxMap',
       'uMirrored', 'uPlanar', 'uReflection', 'uPixelSize',
       'uSurfaceMode', 'uWaterLevel', 'uFoliageWrap', 'uWetness', 'uSunDim',
       'uAlphaCutoff', 'uNormalScale', 'uSnowCap', 'uApplyFog', 'uUseDither',
@@ -716,6 +726,9 @@ export class WebGL2Renderer {
     };
 
     this.depthLocations = {
+      color: gl.getAttribLocation(this.depthProgram, 'color'),
+      ...Object.fromEntries(['capture','diffuse','uHasColor','uTime','uWindAmp','uWindSpeed']
+        .map(name => [name, gl.getUniformLocation(this.depthProgram, name)])),
       position: gl.getAttribLocation(this.depthProgram, 'position'),
       instPosScale: gl.getAttribLocation(this.depthProgram, 'instPosScale'),
       instRotTint: gl.getAttribLocation(this.depthProgram, 'instRotTint'),
@@ -734,6 +747,7 @@ export class WebGL2Renderer {
     gl.uniform1i(this.locations.shadowMap1, 6);
     gl.uniform1i(this.locations.uHeightMap, 7);
     gl.uniform1i(this.locations.uReflection, 8);
+    gl.uniform1i(this.locations.fluxMap, 9);
 
     this.observer = new ResizeObserver(() => this.resize());
     this.observer.observe(canvas);
@@ -797,6 +811,7 @@ export class WebGL2Renderer {
     if (!gl || !this.shadowCascades) return;
     for (const c of this.shadowCascades) {
       if (c.texture) gl.deleteTexture(c.texture);
+      if (c.flux) gl.deleteTexture(c.flux);
       if (c.framebuffer) gl.deleteFramebuffer(c.framebuffer);
     }
     this.shadowCascades = null;
@@ -882,11 +897,10 @@ export class WebGL2Renderer {
     this.instanceBuffers.delete(instances);
   }
 
-  visibleInstances(entity, vp, mirrored) {
+  visibleInstances(entity, vp, key) {
     const { mesh, instances, material } = entity;
     let batches = this.visibleBatches.get(instances);
     if (!batches) this.visibleBatches.set(instances, batches = {});
-    const key = mirrored ? 'mirror' : 'main';
     let batch = batches[key];
     if (batch?.mesh !== mesh) {
       if (batch) this.releaseInstances(batch.visible);
@@ -1001,24 +1015,41 @@ export class WebGL2Renderer {
     }
   }
 
-  renderShadowCascade(scene, target, matrix) {
+  renderShadowCascade(scene, target, matrix, time) {
     const gl = this.gl;
+    const key = target === this.shadowCascades[0] ? 'nearShadow' : 'farShadow';
     gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
     gl.viewport(0, 0, this.shadowSize, this.shadowSize);
     gl.clear(gl.DEPTH_BUFFER_BIT);
     gl.enable(gl.POLYGON_OFFSET_FILL);
     gl.polygonOffset(1.8, 3.0);
     gl.useProgram(this.depthProgram);
+    gl.uniform1i(this.depthLocations.capture, target.flux ? 1 : 0);
+    gl.uniform1f(this.depthLocations.uTime, time);
+    gl.uniform1f(this.depthLocations.uWindSpeed, this.atmosphere.windSpeed ?? 1);
     gl.uniformMatrix4fv(this.depthLocations.lightViewProjection, false, matrix);
 
     for (const e of scene.visible?.(matrix) ?? scene.entities.values()) {
       if (!e.mesh || !e.material || e.castShadow === false || e.material.water) continue;
+      gl.uniform1f(this.depthLocations.uWindAmp, e.material.windAmp ?? 0);
+      if (target.flux) {
+        const base = e.material.baseColorFactor ?? [1,1,1];
+        const diffuse = 1 - (e.material.metallicFactor ?? 0);
+        gl.uniform3f(this.depthLocations.diffuse, base[0]*diffuse, base[1]*diffuse, base[2]*diffuse);
+        gl.uniform1i(this.depthLocations.uHasColor, e.mesh.colors ? 1 : 0);
+      }
       if (e.instances) {
         if (e.instances.length < 8) continue;
         if (e.bounds && !intersectsBoxFrustum(e.bounds.min, e.bounds.max, matrix)) continue;
-        const m = this.bindGeometry(e.mesh, this.depthLocations, e.instances);
+        const batch = e.staticInstances ? this.visibleInstances(e, matrix, key) : null;
+        const count = batch ? batch.count : e.instances.length / 8;
+        const triangles = e.mesh.indices.length / 3;
+        this.renderStats.shadowTrianglesSkipped += triangles * (e.instances.length / 8 - count);
+        if (!count) continue;
+        const m = this.bindGeometry(e.mesh, this.depthLocations, batch?.visible ?? e.instances);
+        this.renderStats.shadowTriangles += triangles * count;
         gl.uniform1i(this.depthLocations.uInstanced, 1);
-        gl.drawElementsInstanced(gl.TRIANGLES, m.count, m.indexType, 0, e.instances.length / 8);
+        gl.drawElementsInstanced(gl.TRIANGLES, m.count, m.indexType, 0, count);
       } else {
         const model = this.model(e);
         if (e.bounds && !e.modelMatrix && !e.position) {
@@ -1027,6 +1058,7 @@ export class WebGL2Renderer {
           continue;
         }
         const m = this.bindGeometry(e.mesh, this.depthLocations, null);
+        this.renderStats.shadowTriangles += m.count / 3;
         gl.uniform1i(this.depthLocations.uInstanced, 0);
         gl.uniformMatrix4fv(this.depthLocations.model, false, model);
         gl.drawElements(gl.TRIANGLES, m.count, m.indexType, 0);
@@ -1042,7 +1074,7 @@ export class WebGL2Renderer {
     this.post?.invalidateHistory();
   }
 
-  drawOpaque(scene, { projection, view, viewProjection, invViewProj, eye, sun, time, lightVP0, lightVP1, detail, mirrored }) {
+  drawOpaque(scene, { projection, view, viewProjection, invViewProj, eye, sun, time, lightVP0, lightVP1, nearExtent, nearDepth, detail, mirrored }) {
     const gl = this.gl;
     gl.clearColor(sun.horizon[0], sun.horizon[1], sun.horizon[2], 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -1073,6 +1105,13 @@ export class WebGL2Renderer {
       gl.uniform4fv(this.locations['blockerExtent[0]'], blockers.extents);
       gl.uniform3fv(this.locations['blockerColor[0]'], blockers.colors);
     }
+    const flux = this.shadows && this.shadowCascades?.[0]?.flux;
+    gl.activeTexture(gl.TEXTURE9);
+    gl.bindTexture(gl.TEXTURE_2D, flux || null);
+    gl.uniform1i(this.locations.useBounce, flux ? 1 : 0);
+    gl.uniform1i(this.locations.softShadows, this.renderStats.softShadows ? 1 : 0);
+    gl.uniform2f(this.locations.shadowSpan, 2 * nearExtent, 2 * nearDepth);
+    if (flux) gl.uniformMatrix4fv(this.locations.lightToWorld, false, invertMat4(lightVP0));
     gl.uniform1i(this.locations.uMirrored, mirrored);
     gl.uniform1i(this.locations.uPlanar, 0);
     gl.activeTexture(gl.TEXTURE8);
@@ -1134,7 +1173,7 @@ export class WebGL2Renderer {
           culled++;
           continue;
         }
-        const batch = e.staticInstances ? this.visibleInstances(e, viewProjection, mirrored) : null;
+        const batch = e.staticInstances ? this.visibleInstances(e, viewProjection, mirrored ? 'mirror' : 'main') : null;
         const count = batch ? batch.count : e.instances.length / 8;
         if (!count) { culled++; continue; }
         const isImpostor = !!e.material.impostor;
@@ -1252,14 +1291,21 @@ export class WebGL2Renderer {
       ? [c.position[0] + (fwdX / fwdLen) * 45, 0, c.position[2] + (fwdZ / fwdLen) * 45]
       : [0, 0, 0];
 
-    const lightVP0 = buildSnappedLightVP(focusNear, sun.activeLightDir, nearExtent, this.shadowSize || 1024, this.fogEnabled ? 190 : 40);
+    const nearDepth = this.fogEnabled ? 190 : 40;
+    const lightVP0 = buildSnappedLightVP(focusNear, sun.activeLightDir, nearExtent, this.shadowSize || 1024, nearDepth);
     const lightVP1 = buildSnappedLightVP(focusFar, sun.activeLightDir, farExtent, this.shadowSize || 1024, this.fogEnabled ? 260 : 60);
 
+    this.renderStats.shadowTriangles = 0;
+    this.renderStats.shadowTrianglesSkipped = 0;
     if (this.shadows && this.shadowCascades) {
-      this.renderShadowCascade(scene, this.shadowCascades[0], lightVP0);
-      this.renderShadowCascade(scene, this.shadowCascades[1], lightVP1);
+      setReflectiveTarget(gl, this.shadowCascades[0], this.shadowSize, this.indirectLight);
+      this.renderShadowCascade(scene, this.shadowCascades[0], lightVP0, time);
+      this.renderShadowCascade(scene, this.shadowCascades[1], lightVP1, time);
     }
 
+    this.renderStats.bounceSamples = this.shadows && this.shadowCascades?.[0]?.flux ? 16 : 0;
+    this.renderStats.bounceBytes = this.renderStats.bounceSamples ? 4 * this.shadowSize ** 2 : 0;
+    this.renderStats.softShadows = Boolean(this.shadows && this.shadowCascades && (this.softShadows || detail?.mode === 'ultra'));
     this.post.allocate(this.canvas.width, this.canvas.height, this.temporalEnabled);
     const projection = perspective(c.fov, this.canvas.width / this.canvas.height, 0.25, this.far);
     this.post.jitter(projection);
@@ -1267,7 +1313,7 @@ export class WebGL2Renderer {
     const viewProjection = multiplyMat4(projection, view);
     const invViewProj = invertMat4(viewProjection);
 
-    const common = { projection, sun, time, lightVP0, lightVP1, detail };
+    const common = { projection, sun, time, lightVP0, lightVP1, nearExtent, nearDepth, detail };
     const target = this.post.targets.bloomB;
     const level = this.atmosphere.waterLevel ?? 0;
     const bounds = this.planarWater && scene.waterBounds;

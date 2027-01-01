@@ -75,3 +75,7 @@ Next, measure startup, peak memory and sustained frame times on physical desktop
 ### Cedar Court v2
 
 [Pool rendering study and matched views](REALITY.md#pool-rendering-study) covers WebGL2 planar reflections, static instance filtering, procedural timber and approximate contact lighting. Next compare GPU times and sustained frame pacing on physical devices, then evaluate WebGPU parity and off-screen reflections for glazing.
+
+### Cedar Court v3
+
+[Lighting and shadow study](REALITY.md#sun-bounce-and-soft-shadows) adds near-cascade soft shadows on both backends, WebGL2 single-bounce lighting and per-cascade foliage filtering. Next measure device cost at fixed quality, compare against a matched reference, and evaluate compressed, licensed PBR surface sets.
