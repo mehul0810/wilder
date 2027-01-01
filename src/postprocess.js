@@ -1,3 +1,4 @@
+import { temporalFragment, jitterProjection } from './temporal.js';
 /**
  * HDR offscreen framebuffer + half-res separable Gaussian bloom + screen-space crepuscular
  * sun shafts + ACES filmic tone mapping + subtle vignette + fast FXAA anti-aliasing.
@@ -185,10 +186,12 @@ export class PostProcessor {
     this.targets = null;
   }
 
-  allocate(width, height) {
+  allocate(width, height, temporal = false) {
+    const requested = temporal && this.hdrSupported && this.floatLinear;
     const w = Math.max(2, width);
     const h = Math.max(2, height);
-    if (this.targets && this.width === w && this.height === h) return;
+    if (this.targets && this.width === w && this.height === h && this.requested === requested) return;
+    this.requested = requested;
     this.releaseTargets();
     const gl = this.gl;
     this.width = w;
@@ -215,7 +218,14 @@ export class PostProcessor {
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
 
       let depth = null;
-      if (withDepth) {
+      if (withDepth && requested && useFloat) {
+        depth = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, depth);
+        gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, tw, th);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, depth, 0);
+      } else if (withDepth) {
         depth = gl.createRenderbuffer();
         gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
         gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, tw, th);
@@ -223,7 +233,7 @@ export class PostProcessor {
       }
       const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      return { tex, fbo, depth, width: tw, height: th, complete };
+      return { tex, fbo, depth, sampled: requested && useFloat, width: tw, height: th, complete };
     };
 
     let useFloat = this.hdrSupported;
@@ -241,17 +251,64 @@ export class PostProcessor {
     const bloomB = makeTarget(bw, bh, false, useFloat);
     this.isHdr = useFloat;
     this.targets = { scene, bloomA, bloomB };
+    if (requested && useFloat) {
+      const pair = [makeTarget(w,h,false,true), makeTarget(w,h,false,true)];
+      if (pair.every(t => t.complete)) {
+        this.history = pair;
+        if (!this.temporalProgram) {
+          this.temporalProgram = link(gl, quadVert, temporalFragment);
+          this.temporalLoc = {};
+          for (const key of ['currentColor','currentDepth','history','valid','inverseVP','previousVP'])
+            this.temporalLoc[key] = gl.getUniformLocation(this.temporalProgram, key);
+        }
+      } else pair.forEach(t => this.deleteTarget(t));
+    }
+  }
+
+  invalidateHistory() {
+    this.previousVP = null;
+    this.frameIndex = 0;
+  }
+
+  jitter(projection) {
+    if (this.history) jitterProjection(projection, this.frameIndex, this.width, this.height);
+  }
+
+  resolveTemporal(scene, vp, inverse) {
+    const gl = this.gl, loc = this.temporalLoc;
+    const index = this.frameIndex % 2;
+    const output = this.history[index];
+    gl.bindFramebuffer(gl.FRAMEBUFFER, output.fbo);
+    gl.viewport(0,0,this.width,this.height);
+    gl.useProgram(this.temporalProgram);
+    const inputs = [scene.tex, scene.depth, this.history[1-index].tex];
+    ['currentColor','currentDepth','history'].forEach((key,i) => {
+      gl.activeTexture(gl.TEXTURE0+i);
+      gl.bindTexture(gl.TEXTURE_2D, inputs[i]);
+      gl.uniform1i(loc[key], i);
+    });
+    gl.uniform1i(loc.valid, this.previousVP ? 1 : 0);
+    gl.uniformMatrix4fv(loc.previousVP, false, this.previousVP ?? vp);
+    gl.uniformMatrix4fv(loc.inverseVP, false, inverse);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    this.previousVP = vp;
+    this.frameIndex++;
+    return output.tex;
   }
 
   deleteTarget(t) {
     if (!t) return;
     const gl = this.gl;
     if (t.tex) gl.deleteTexture(t.tex);
-    if (t.depth) gl.deleteRenderbuffer(t.depth);
+    if (t.sampled && t.depth) gl.deleteTexture(t.depth);
+    else if (t.depth) gl.deleteRenderbuffer(t.depth);
     if (t.fbo) gl.deleteFramebuffer(t.fbo);
   }
 
   releaseTargets() {
+    this.invalidateHistory();
+    this.history?.forEach(t => this.deleteTarget(t));
+    this.history = null;
     if (!this.targets) return;
     this.deleteTarget(this.targets.scene);
     this.deleteTarget(this.targets.bloomA);
@@ -266,6 +323,7 @@ export class PostProcessor {
   }
 
   compose({
+    vp, inverse,
     exposure = 1.0,
     bloomEnabled = true,
     bloomThreshold = 1.05,
@@ -280,12 +338,13 @@ export class PostProcessor {
     gl.disable(gl.DEPTH_TEST);
     gl.bindVertexArray(this.vao);
 
+    const source = this.history ? this.resolveTemporal(scene, vp, inverse) : scene.tex;
     if ((bloomEnabled || shaftStrength > 0.001) && bloomA.complete && bloomB.complete) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, bloomA.fbo);
       gl.viewport(0, 0, bloomA.width, bloomA.height);
       gl.useProgram(this.brightProg);
       gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, scene.tex);
+      gl.bindTexture(gl.TEXTURE_2D, source);
       gl.uniform1i(this.brightLocs.source, 0);
       gl.uniform1f(this.brightLocs.threshold, bloomThreshold);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -310,7 +369,7 @@ export class PostProcessor {
     gl.viewport(0, 0, this.width, this.height);
     gl.useProgram(this.compProg);
     gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, scene.tex);
+    gl.bindTexture(gl.TEXTURE_2D, source);
     gl.uniform1i(this.compLocs.scene, 0);
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, bloomA.tex);
@@ -332,6 +391,7 @@ export class PostProcessor {
   dispose() {
     this.releaseTargets();
     const gl = this.gl;
+    if (this.temporalProgram) gl.deleteProgram(this.temporalProgram);
     if (this.vao) gl.deleteVertexArray(this.vao);
     if (this.brightProg) gl.deleteProgram(this.brightProg);
     if (this.blurProg) gl.deleteProgram(this.blurProg);

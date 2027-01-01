@@ -46,10 +46,10 @@ The renderer is selected through a contract and can be replaced without changing
 - `AdaptiveResolution` defines performance, balanced, and ultra profiles. Ultra caps backing resolution at 3840 × 2160. It lowers render scale after sustained frame-budget misses and restores quality in smaller steps when headroom returns. A 4K cap is a maximum output size, not a promise of 4K rendering on every device.
 - The WebGL2 path now renders glTF-style metallic-roughness factors, a procedural sky approximation, a directional shadow map, and filmic tone mapping. GGX direct lighting and optional prefiltered panorama lighting share the material shader.
 - `GltfLoader` accepts glTF 2 JSON and GLB 2 binary scenes, triangle primitives, common float position/normal attributes, unsigned indices, node hierarchy transforms, and core metallic-roughness factors. Sparse accessors, non-triangle primitives, skinning, morph targets, animation, and required texture extensions are unsupported. KTX2/Basis texture decode needs a decoder integration with explicit fallback policy.
-- Keep KTX2/Basis texture use optional to reduce transfer and GPU memory on capable clients. Add temporal anti-aliasing only with motion vectors, history invalidation, and measured ghosting/performance checks.
+- Keep KTX2/Basis texture use optional to reduce transfer and GPU memory on capable clients. Require object motion vectors and ghosting checks before enabling temporal AA in the open world.
 - `createPbrMaterial` is the first immutable material data contract. It follows glTF's metallic-roughness values and keeps texture URIs and color encoding separate from GPU resources.
 - Photo-real output depends on asset quality, lighting, material response, camera, and post processing together. The Canvas 2D scene is a camera and resolution API demo, not a photoreal renderer.
-- The [3D material study](../3d-demo.html) demonstrates the first WebGL2 material/shadow path and glTF/GLB geometry import. It supports local lighting panoramas. Temporal anti-aliasing and photoreal authored assets remain future work.
+- The [3D material study](../3d-demo.html) demonstrates the first WebGL2 material/shadow path and glTF/GLB geometry import. It supports local lighting panoramas. Experimental temporal AA is available for static meshes.
 
 ## Research references
 
@@ -65,7 +65,7 @@ Compare equivalent workloads on the same browser and device. Record initializati
 
 ## Current limits
 
-The runtime has Canvas 2D and an initial WebGL2 renderer. There is no WebGPU backend, KTX2 decoder, temporal anti-aliasing, editor, physics integration, or saved scene format yet. Renderer benchmark measurements from virtualized or throttled browsers are wiring checks only.
+The runtime has Canvas 2D and an initial WebGL2 renderer. The WebGL2 material demo has an optional temporal resolve. Renderer benchmark measurements from virtualized or throttled browsers are wiring checks only.
 
 ### Textured model lifecycle
 
@@ -100,3 +100,9 @@ Camera and directional shadow passes test mesh bounds independently before bindi
 ### Runtime timing
 
 The world HUD reports browser animation callback cadence over the latest 120 intervals. FPS uses elapsed time, including stalls, even when simulation catch-up is capped. It does not measure presented frames. FixedStepLoop exposes interval p95 as `frameP95` and CPU render callback p95 as `p95`, both in milliseconds. Adaptive quality keeps using render cost so display refresh limits alone do not lower quality. WebGL2 also uses the latest available GPU duration. A disjoint timer event clears that duration and all outstanding samples.
+
+### Experimental temporal AA
+
+In 3d-demo.html enable Temporal AA to replace FXAA on WebGL2 with HDR and float filtering. Eight centered subpixel offsets repeat across frames. The resolve reconstructs positions from depth, derives camera motion using the previous jittered view-projection, rejects sky, offscreen samples and depth mismatches, then clamps history to the current 3×3 color range before bloom. Two RGBA16F history buffers add 16 bytes per pixel (about 127 MiB at 3840 × 2160). They are released on disable or resize.
+
+Use only with static geometry. Call `renderer.post.invalidateHistory()` on camera cuts or scene edits. The demo resets on model and lighting swaps. The open world retains FXAA pending object motion vectors for moving geometry, foliage and water. Headless Linux Chromium with SwiftShader rendered four temporal frames and returned to FXAA without WebGL errors. Compare trails, shimmer and GPU time on physical devices before considering default enablement.

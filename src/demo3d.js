@@ -102,6 +102,7 @@ assetInput.addEventListener('change', async () => {
   try {
     const model = await new GltfLoader().loadFile(file);
     const next = await renderer.prepareModel(model);
+    renderer.post.invalidateHistory();
     release?.();
     release = next;
     for (const id of imported) scene.remove(id);
@@ -137,4 +138,14 @@ panorama.onchange = async () => {
 sky.onclick = () => {
   renderer.setEnvironment(null);
   stats.textContent = 'Procedural sky lighting';
+};
+
+const taa = document.querySelector('#taa');
+taa.disabled = selected !== 'webgl2' || !renderer.post.isHdr || !renderer.post.floatLinear;
+taa.onchange = () => {
+  renderer.temporalEnabled = taa.checked;
+  requestAnimationFrame(() => {
+    taa.checked = Boolean(renderer.post.history);
+    stats.textContent = taa.checked ? 'Temporal AA · camera motion only' : 'FXAA';
+  });
 };

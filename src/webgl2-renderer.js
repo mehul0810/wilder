@@ -768,7 +768,7 @@ export class WebGL2Renderer {
       this.canvas.width = d.width;
       this.canvas.height = d.height;
     }
-    this.post?.allocate(d.width, d.height);
+    this.post?.allocate(d.width, d.height, this.temporalEnabled);
     this.renderStats.hdr = !!this.post?.isHdr;
     this.gl.viewport(0, 0, d.width, d.height);
   }
@@ -968,6 +968,7 @@ export class WebGL2Renderer {
     const next = image ? uploadPanorama(this.gl, image) : null;
     if (this.environment) this.gl.deleteTexture(this.environment);
     this.environment = next;
+    this.post?.invalidateHistory();
   }
 
   render(scene, _alpha, metrics) {
@@ -1014,12 +1015,13 @@ export class WebGL2Renderer {
       this.renderShadowCascade(scene, this.shadowCascades[1], lightVP1);
     }
 
-    this.post.allocate(this.canvas.width, this.canvas.height);
+    this.post.allocate(this.canvas.width, this.canvas.height, this.temporalEnabled);
     this.post.bindScene();
     gl.clearColor(sun.horizon[0], sun.horizon[1], sun.horizon[2], 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
     const projection = perspective(c.fov, this.canvas.width / this.canvas.height, 0.25, this.far);
+    this.post.jitter(projection);
     const view = lookAt(c.position, c.target);
     const viewProjection = multiplyMat4(projection, view);
     const invViewProj = invertMat4(viewProjection);
@@ -1238,11 +1240,12 @@ export class WebGL2Renderer {
     const bloomActive = this.detailController ? detail.bloomEnabled && this.bloomEnabled : this.bloomEnabled;
     const exposure = (this.atmosphere.exposure ?? 1.0) * sun.exposure;
     this.post.compose({
+      vp: viewProjection, inverse: invViewProj,
       exposure,
       bloomEnabled: bloomActive,
       bloomThreshold: 1.05,
       bloomStrength: 0.24,
-      fxaaEnabled: this.fxaaEnabled,
+      fxaaEnabled: this.fxaaEnabled && !this.post.history,
       sunScreenPos: sunScr ? [sunScr[0], sunScr[1]] : [0.5, 0.7],
       shaftStrength,
       shaftTint: [1.0, 0.76 + sun.dayFactor * 0.14, 0.45 + sun.dayFactor * 0.3],
