@@ -24,6 +24,8 @@ const views = [
   [[-6, 1.65, 8], [0, 1.6, -4], 28],
   [[-15, 1.68, -12], [-10, 1.2, -2], 31],
   [[-15, 2.8, 38], [-25, 3, 32], 25],
+  [[0.18, 1.49, -1.9], [0.06, 1.51, -6.36], 20],
+  [[-1.44, 1.1, -3.23], [0.29, 0.93, -4.94], 41],
 ];
 const scene = new Scene(),
   camera = {},
@@ -110,6 +112,7 @@ function draw() {
   road.bounceColor = road.material === asphalt ? [0.11, 0.11, 0.1] : null;
   renderer.planarWater = $('reflection').checked;
   renderer.indirectLight = $('bounce').checked;
+  scene.setLamps($('lamps').checked);
   renderer.softShadows = $('soft').checked;
   district.refine(
     camera,
@@ -310,7 +313,8 @@ async function measure() {
     if (aborted) throw Error('Measurement cancelled.');
     const stats = pacingStats(intervals);
     const report = {
-      scene: 'cedar-v7',
+      scene: 'cedar-v8',
+      lamps: scene.lamps,
       detail: {
         enabled: $('detail').checked,
         probes: renderer.renderStats.probes,
@@ -458,7 +462,8 @@ async function start() {
   }
   await initializeGraphics(true);
 
-  $('detail').onchange =
+  $('lamps').onchange =
+    $('detail').onchange =
     $('resolve').onchange =
     $('asphalt').onchange =
     $('bounce').onchange =

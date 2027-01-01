@@ -1,3 +1,5 @@
+import { finishShader, surfaceMode } from './surface-detail.js';
+import {roomGL,emptyRoom} from './interior-light.js'
 import {virtualGL,width as atlasWidth,height as atlasHeight} from './virtual-texture.js'
 import {gridGL,darkGrid} from './probe-grid.js'
 import { OpaqueSnapshot, opticsShader } from './optics.js';
@@ -222,6 +224,7 @@ uniform float uFoliageWrap;
 uniform float uWetness;
 uniform float uSnowDepth;
 ${gridGL}
+${roomGL}
 ${virtualGL}
 uniform float uSunDim;
 uniform float uAlphaCutoff;
@@ -418,6 +421,7 @@ void main() {
   float metal = metallic;
   float rough = roughness;
   float ao = 1.0;
+  bool indoor=sheltered(worldPosition);
   float alphaOut = 1.0;
 
   if (uSurfaceMode == 1) {
@@ -487,6 +491,8 @@ void main() {
       albedo *= 0.66 + 0.55 * fibers + 0.12 * rings;
       rough = 0.46 + 0.25 * fibers;
     }
+    float worldPixel = max(length(dx),length(dy));
+    ${finishShader(false)}
     if (uSurfaceMode == 3) {
       float grain = triplanarFbm(worldPosition, N, 12.0) - 0.5;
       albedo *= 1.0 + 0.55 * grain + 0.24 * (terrainFbm(worldPosition.xz * 0.85) - 0.5);
@@ -522,18 +528,20 @@ void main() {
       albedo = mix(albedo, vec3(0.82, 0.87, 0.94), dust * 0.78);
       rough = mix(rough, 0.42, dust * 0.78);
     }
-    rough = mix(rough, max(0.18, rough * 0.45), uWetness * 0.5);
+    rough = mix(rough, max(0.18, rough * 0.45), indoor ? 0. : uWetness * 0.5);
   }
 
   vec3 tangent = normalize(abs(N.y)<.98 ? cross(N,vec3(0.,1.,0.)) : cross(N,vec3(0.,0.,1.)));
   rough *= 1.-fabric.y*.55*abs(dot(tangent,normalize(V+L)));
-  float snowCover=uSnowDepth*smoothstep(.45,.95,N.y);
+  float snowCover=indoor?0.:uSnowDepth*smoothstep(.45,.95,N.y);
   albedo=mix(albedo,vec3(.82,.87,.96),snowCover);
   rough=mix(rough,.68,snowCover);
   vec3 bounced = localIrradiance(worldPosition, N, L, ao);
   float sh = visibility(N, L);
+  if(indoor)ao*=contact(worldPosition,N);
   vec3 color = shadeEx(N, V, L, effLightColor, albedo, metal, rough, sh, ao, uFoliageWrap) + emission;
   vec3 indirect = useBounce ? incidentBounce(N) * ao : bounced * .35;
+  if(indoor)color+=diskLighting(worldPosition,N,V,albedo,rough,metal);
   color+=probeLighting(worldPosition)*ao*albedo*(1.-metal)/PI;
   float rim=pow(1.-clamp(dot(N,V),0.,1.),5.);
   if(optics.w>0.){
@@ -732,7 +740,7 @@ export class WebGL2Renderer {
       'occlusionMap', 'occlusionStrength', 'useBounce', 'softShadows', 'lightToWorld', 'shadowSpan', 'fluxMap',
       'opaqueColor','opaqueDepth','opticsVP','optics','fabric',
       'uMirrored', 'uPlanar', 'uReflection', 'uPixelSize',
-      'probes[0]','pageAtlas','facadeId','uSnowDepth','uSurfaceMode', 'uWaterLevel', 'uFoliageWrap', 'uWetness', 'uSunDim',
+      'room[0]','probes[0]','pageAtlas','facadeId','uSnowDepth','uSurfaceMode', 'uWaterLevel', 'uFoliageWrap', 'uWetness', 'uSunDim',
       'uAlphaCutoff', 'uNormalScale', 'uSnowCap', 'uApplyFog', 'uUseDither',
       'uSunDir', 'uLightDir', 'uLightColor', 'uSkyZenith', 'uSkyHorizon',
       'uGroundBounce', 'uDayFactor', 'uHorizonGlow', 'uNightFactor',
@@ -1159,7 +1167,8 @@ export class WebGL2Renderer {
     gl.bindTexture(gl.TEXTURE_2D, flux || null);
     gl.uniform1i(this.locations.useBounce, flux ? 1 : 0);
     const probe=this.indirectLight && scene.probe
-    const irradiance=probe?probe.sample(sun.activeLightDir,sun.lightColor.map(c=>c*(this.atmosphere.sunDim??1)),!flux,scene.probeBlockers):darkGrid
+    const irradiance=probe?probe.sample(sun.activeLightDir,sun.lightColor.map(c=>c*(this.atmosphere.sunDim??1)),!flux,scene.probeBlockers,scene.lamps):darkGrid
+    gl.uniform4fv(this.locations['room[0]'],scene.room??emptyRoom)
     gl.uniform4fv(this.locations['probes[0]'],irradiance)
     this.renderStats.probes=probe?24:0
     gl.uniform1i(this.locations.softShadows, this.renderStats.softShadows ? 1 : 0);
@@ -1224,7 +1233,7 @@ export class WebGL2Renderer {
       gl.uniform1i(this.locations.facadeId,scene.virtualAtlas?(e.material.facadeId??-1):-1)
       gl.uniform4f(this.locations.optics,0,1,0,e.material.clearcoat??0);
       gl.uniform3f(this.locations.fabric,e.material.sheen??0,e.material.anisotropy??0,e.material.skin??0);
-      const mode = e.material.terrain ? 1 : e.material.timber ? 4 : e.material.grain ? 3 : 0;
+      const mode = surfaceMode(e.material);
       if (e.instances) {
         if (e.bounds && !intersectsBoxFrustum(e.bounds.min, e.bounds.max, viewProjection)) {
           culled++;

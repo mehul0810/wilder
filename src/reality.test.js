@@ -226,4 +226,15 @@ test('regression CLI recomputes p95 and rejects mismatched reports', async (t) =
     });
     assert.equal(compare(), expected);
   }
+
+  const lounge = { ...virtual, scene: 'cedar-v8', lamps: true };
+  save(baseline, 20, undefined, lounge);
+  for (const [lamps, expected] of [
+    [true, 0],
+    [false, 2],
+    [undefined, 2],
+  ]) {
+    save(candidate, 20, undefined, { ...lounge, lamps });
+    assert.equal(compare(), expected);
+  }
 });

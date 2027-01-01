@@ -1,4 +1,4 @@
-# Cedar Court v7 · four-phase implementation review
+# Cedar Court v8 · four-phase implementation review
 
 [Reality Lab](../reality.html) exercises a synthetic 100 × 100 m site. The table separates working features from remaining engineering and evidence. The scene is experimental. No physical-device performance or photographic match has been established.
 
@@ -10,8 +10,8 @@
 | 2. Reflections | Glass traces up to 18 screen-space samples with environment fallback. Pool retains planar reflection on WebGL2. | Rough reflection filtering and local probes for missing geometry. |
 | 3. Temporal AA | Walking camera exercises jitter, reprojection and neighborhood clamping. Glass, water and deforming meshes reject stale background or rigid motion. | Accurate per-vertex motion and measured ghosting tests. |
 | 4. Temporal upscaling | Temporal 1.5× shades at two thirds of each output dimension with full-size history. Unsupported targets fall back to native FXAA. | Test reconstruction quality and sustained cost on device at 4K output. |
-| 5. Indirect light | A 24-probe volume interpolates four diffuse bounces from 31 pavilion patches, with sun occlusion and emissive fixtures. WebGL2 can source the first solar bounce from the reflective shadow map. | Automate scene extraction, improve leakage at partitions, support multiple volumes and compare to path-traced reference frames. |
-| 6. Materials | Scalar glTF extension inputs drive glass, clearcoat, sheen and anisotropic highlight approximations. | Extension textures, directional tangent-space anisotropy and calibrated skin scattering. |
+| 5. Indirect light | A 24-probe volume interpolates four diffuse bounces from 31 pavilion patches, with sun occlusion and emissive fixtures. Three disk lights add direct shading and approximate contact shadows. WebGL2 can source the first solar bounce from the reflective shadow map. | Automate scene extraction, improve leakage at partitions, support multiple volumes and compare to path-traced reference frames. |
+| 6. Materials | Lounge fabric and travertine use filtered procedural finishes. Scalar glTF extension inputs drive glass, clearcoat, sheen and anisotropic highlight approximations. | Extension textures, directional tangent-space anisotropy and calibrated skin scattering. |
 
 ## 2. GPU scaling
 
@@ -55,3 +55,14 @@ The v5 captures below used Linux Chromium with SwiftShader at 395 × 222. WebGL2
 | WebGL2 Gallery | WebGPU Gallery |
 | --- | --- |
 | ![Refracted windows and lounge](images/cedar-v5-gallery.png) | ![Blended windows and lounge](images/cedar-v5-webgpu.png) |
+
+### v8 interior checks
+
+Linux Chromium with SwiftShader rendered both lounge cameras at 244 × 137. The smoke test downsamples to 100 × 60 and averages weighted RGB code values (0–255) over a 60 × 22 region below the lights. Higher values confirm the fixtures affect nearby surfaces. The absolute values depend on shading and tone mapping, and the two backends still differ in brightness.
+
+| View | WebGL2 off → on | WebGPU off → on |
+| --- | ---: | ---: |
+| Lounge | 73.7 → 117.1 | 55.4 → 91.7 |
+| Table detail | 80.3 → 118.1 | 53.9 → 89.6 |
+
+Next, match exposure and material response against the same offline reference and measure sustained frame times on physical devices.

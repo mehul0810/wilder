@@ -1,7 +1,7 @@
 // Static geometry shares local bounds across instances and render passes.
 const bounds = new WeakMap();
 
-function localBounds(positions) {
+export function localBounds(positions) {
   if (bounds.has(positions)) return bounds.get(positions);
   const min = [Infinity, Infinity, Infinity];
   const max = [-Infinity, -Infinity, -Infinity];

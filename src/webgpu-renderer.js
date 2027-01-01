@@ -1,3 +1,5 @@
+import { finishShader, surfaceMode } from './surface-detail.js';
+import {roomGPU,emptyRoom} from './interior-light.js'
 import {virtualGPU,width as atlasWidth,height as atlasHeight} from './virtual-texture.js'
 import {gridGPU,darkGrid} from './probe-grid.js'
 import { GpuTimer } from './gpu-timer.js';
@@ -45,6 +47,7 @@ struct ModelUniforms {
 @group(2) @binding(5) var occlusionMap: texture_2d<f32>;
 ${virtualGPU}
 ${gridGPU}
+${roomGPU}
 struct VSOut {
   @location(3) uv: vec2f,
   @builtin(position) pos : vec4<f32>,
@@ -82,6 +85,7 @@ fn fs(in : VSOut) -> @location(0) vec4<f32> {
   var base = textureSample(colorMap,materialSampler,in.uv)*obj.baseColor;
   let orm = textureSample(mrMap,materialSampler,in.uv).rgb;
   var mr = orm.gb*obj.pbr.xy;
+  let worldPixel=max(length(dpdx(in.worldPos)),length(dpdy(in.worldPos)));
   let footprint=max(length(dpdx(in.uv)),length(dpdy(in.uv)));
   if(obj.surface.z<0.){
     let detail=pageSample(in.uv,i32(-obj.surface.z)-1,1./max(.00001,footprint));
@@ -113,11 +117,22 @@ fn fs(in : VSOut) -> @location(0) vec4<f32> {
   let ndl = max(dot(N, L), 0.0);
   let skyMix = N.y * 0.5 + 0.5;
   let amb = mix(frame.skyHorizon.rgb, frame.skyZenith.rgb, skyMix) * 0.55;
-  let exposed=smoothstep(.25,.92,N.y)*(1.-obj.surface.x);
+  let indoor=sheltered(in.worldPos);
+  if(indoor){ao*=contact(in.worldPos,N);}
+  let exposed=select(1.,0.,indoor)*smoothstep(.25,.92,N.y)*(1.-obj.surface.x);
   let snow=frame.eye.w*exposed;
   let wet=frame.lightColor.w*exposed*(1.-snow);
-  let albedo=mix(in.tint*base.rgb*(1.-.27*wet),vec3f(.82,.87,.94),snow);
+  var albedo=mix(in.tint*base.rgb*(1.-.27*wet),vec3f(.82,.87,.94),snow);
   mr=mix(vec2f(mix(mr.x,.15,wet),mr.y),vec2f(.86,0.),snow);
+  if (obj.surface.z == 4.) {
+    let across = dot(in.worldPos.xz,vec2f(1.,.64));
+    let knot = cloudNoise(vec2f(across*3.8,in.worldPos.y*1.6));
+    let rings = sin(across*245.+knot*17.)*(1.-smoothstep(.004,.012,worldPixel));
+    let fibers = cloudNoise(vec2f(across*61.,in.worldPos.y*2.));
+    albedo *= .66+.55*fibers+.12*rings;
+    mr.x = .46+.25*fibers;
+  }
+  ${finishShader(true)}
   let V=normalize(frame.eye.xyz-in.worldPos);
   let H=normalize(V+L);
   let nv=max(dot(N,V),.001);
@@ -133,10 +148,11 @@ fn fs(in : VSOut) -> @location(0) vec4<f32> {
   let env=mix(frame.skyHorizon.rgb,frame.skyZenith.rgb,max(reflected.y,0.));
   let lit=sunlight(in.worldPos,ndl);
   var col=diffuse*amb*ao+f0*mix(env,amb,mr.x)*(.72+.28*ao)+lit*(diffuse/3.14159+D*G*F)*frame.lightColor.rgb*ndl+emission;
+  if(indoor){col+=diskLighting(in.worldPos,N,V,albedo,mr.x,mr.y);}
   col+=probeLighting(in.worldPos)*ao*albedo*(1.-mr.y)/3.14159;
   let coat=obj.emission.w*(.04+.96*pow(1.-min(nv,1.),5.));
   col=mix(col,env+lit*frame.lightColor.rgb*pow(nh,180.),coat);
-  if (obj.surface.z > .5) {
+  if (obj.surface.z == 1.) {
     let grass = mix(vec3f(.09,.18,.04),vec3f(.3,.26,.22),smoothstep(.1,.55,1.-N.y));
     col *= mix(grass,vec3f(.89,.93,.98),smoothstep(56.,85.,in.worldPos.y)*smoothstep(.5,.95,N.y));
   }
@@ -323,6 +339,7 @@ export class WebGPURenderer {
       layout: this.skyPipeline.getBindGroupLayout(0),
       entries: [{ binding: 0, resource: { buffer: this.frameBuffer } }],
     });
+    this.roomBuffer=this.device.createBuffer({size:emptyRoom.byteLength,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST})
     this.probeBuffer=this.device.createBuffer({size:darkGrid.byteLength,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST})
     this.bindAtlas(null)
     this.resize();
@@ -451,7 +468,7 @@ export class WebGPURenderer {
       this.atlasTexture=device.createTexture({size:atlas?[atlasWidth,atlasHeight]:[1,1],format:'rgba8unorm',usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST})
       this.frameBind=device.createBindGroup({
         layout:this.pipeline.getBindGroupLayout(0),
-        entries:[{binding:0,resource:{buffer:this.frameBuffer}},{binding:1,resource:this.atlasTexture.createView()},{binding:2,resource:{buffer:this.probeBuffer}}]
+        entries:[{binding:0,resource:{buffer:this.frameBuffer}},{binding:1,resource:this.atlasTexture.createView()},{binding:2,resource:{buffer:this.probeBuffer}},{binding:3,resource:{buffer:this.roomBuffer}}]
       })
     }
     atlas?.flush((x,y,w,h,data)=>device.queue.writeTexture({texture:this.atlasTexture,origin:[x,y,0]},data,{bytesPerRow:w*4},[w,h]))
@@ -479,7 +496,8 @@ export class WebGPURenderer {
     this.bindAtlas(scene.virtualAtlas)
     const probe=this.indirectLight&&scene.probe
     this.renderStats.probes=probe?24:0
-    dev.queue.writeBuffer(this.probeBuffer,0,probe?probe.sample(sun.activeLightDir,sun.lightColor.map(c=>c*(this.atmosphere.sunDim??1)),true,scene.probeBlockers):darkGrid)
+    dev.queue.writeBuffer(this.roomBuffer,0,scene.room??emptyRoom)
+    dev.queue.writeBuffer(this.probeBuffer,0,probe?probe.sample(sun.activeLightDir,sun.lightColor.map(c=>c*(this.atmosphere.sunDim??1)),true,scene.probeBlockers,scene.lamps):darkGrid)
     const frameData = new Float32Array(40);
     frameData.set(vp, 0);
     this.renderStats.softShadows = this.softShadows || detail?.mode === 'ultra';
@@ -578,7 +596,7 @@ export class WebGPURenderer {
         obj.data.set(model);
         obj.data.set(e.material.baseColorFactor ?? [0.6, 0.6, 0.6, 1], 16);
         obj.data[20] = e.material.water ? 1 : 0;
-        obj.data[22] = scene.virtualAtlas && e.material.facadeId!=null? -1-e.material.facadeId : e.material.terrain ? 1 : 0;
+        obj.data[22] = scene.virtualAtlas && e.material.facadeId!=null? -1-e.material.facadeId : surfaceMode(e.material);
         obj.data[21] = e.material.windAmp ?? 0;
         const mat = e.material;
         const ao = mat.textures?.occlusion;
@@ -711,6 +729,7 @@ export class WebGPURenderer {
     this.depthTex?.destroy();
     this.frameBuffer?.destroy();
     this.atlasTexture?.destroy();
+    this.roomBuffer?.destroy();
     this.probeBuffer?.destroy();
     this.device?.destroy();
     this.device = null;

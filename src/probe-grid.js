@@ -1,3 +1,4 @@
+import { ceilingLights } from './interior-light.js';
 // A small CPU radiosity solve shared by both backends. Pack center, half
 // extents and 4 x 2 x 3 irradiance samples into 26 aligned vec4s.
 export const darkGrid = new Float32Array(26 * 4);
@@ -58,8 +59,14 @@ export function probeGrid(center, half, patches, boxes = []) {
   return {
     data,
     solves: 0,
-    sample(light, color, firstBounce = true, occluders = []) {
-      const signature = JSON.stringify([light, color, firstBounce, occluders]);
+    sample(light, color, firstBounce = true, occluders = [], lamps = true) {
+      const signature = JSON.stringify([
+        light,
+        color,
+        firstBounce,
+        occluders,
+        lamps,
+      ]);
       if (signature === key) return data;
       key = signature;
       this.solves++;
@@ -71,20 +78,25 @@ export function probeGrid(center, half, patches, boxes = []) {
             ? 0
             : Math.max(0, dot(p.n, light)) * p.exposure;
         return p.color.map(
-          (c, k) => c * direct * color[k] + (p.emission?.[k] ?? 0),
+          (c, k) =>
+            c * direct * color[k] +
+            (!p.disk || lamps ? (p.emission?.[k] ?? 0) : 0),
         );
       });
       for (let bounce = 1; bounce <= 4; bounce++) {
         for (let i = 0; i < samples.length; i++) {
           samples[i].forEach((w, j) => {
             if (!w) return;
-            // WebGL's flux map supplies the direct solar bounce only.
+            // The fragment shader already evaluates the disks directly.
+            // Keep other emitters when the flux map supplies the solar bounce.
             for (let k = 0; k < 3; k++)
               data[8 + i * 4 + k] +=
                 w *
-                (bounce === 1 && !firstBounce
-                  ? (patches[j].emission?.[k] ?? 0)
-                  : outgoing[j][k]);
+                (bounce === 1 && patches[j].disk
+                  ? 0
+                  : bounce === 1 && !firstBounce
+                    ? (patches[j].emission?.[k] ?? 0)
+                    : outgoing[j][k]);
           });
         }
         if (bounce < 4)
@@ -126,16 +138,18 @@ export function pavilionGrid() {
       exposure: 0.9,
     });
   }
-  for (const x of [-1.5, 0.1, 1.7])
+  for (const { position, radius, radiance } of ceilingLights)
     surfaces.push({
-      p: [x, 3.03, -5],
+      p: position,
       n: [0, -1, 0],
-      area: 0.36,
+      area: Math.PI * radius ** 2,
       exposure: 0,
       color: [0, 0, 0],
-      emission: [2, 1.3, 0.65],
+      disk: true,
+      emission: radiance,
     });
   return probeGrid([5, 1.8, -6], [8, 1.6, 4.6], surfaces, [
+    { min: [-2.9, 0.3, -7.71], max: [4.7, 3.32, -7.5] },
     { min: [-4, 3.32, -12], max: [14, 3.72, 0] },
     { min: [4.73, 0.3, -10], max: [4.87, 3.32, -4] },
     { min: [12.9, 0.3, -10.5], max: [13, 3.32, -1.5] },

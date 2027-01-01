@@ -20,11 +20,13 @@ function readRun(path) {
     intervals,
   } = report;
   const { gpu, software, shadowSize, hdr } = renderer;
-  const virtual = scene === 'cedar-v7';
+  const lounge = scene === 'cedar-v8';
+  const virtual = lounge || scene === 'cedar-v7';
   const sustained = virtual || scene === 'cedar-v6';
   const current = sustained || scene === 'cedar-v5';
   const gl = backend === 'webgl2';
   if (
+    (lounge && typeof report.lamps !== 'boolean') ||
     (virtual &&
       (typeof report.detail?.enabled !== 'boolean' ||
         ![0, 24].includes(report.detail.probes) ||
@@ -78,6 +80,7 @@ function readRun(path) {
       'cedar-v5',
       'cedar-v6',
       'cedar-v7',
+      'cedar-v8',
     ].includes(scene) ||
     (scene !== 'cedar-v1' && typeof report.planarWater !== 'boolean') ||
     ((current || scene === 'cedar-v4') &&
@@ -102,6 +105,7 @@ function readRun(path) {
   }
   return {
     context: {
+      ...(lounge ? { lamps: report.lamps } : {}),
       ...(virtual ? { detail: report.detail } : {}),
       ...(sustained
         ? {

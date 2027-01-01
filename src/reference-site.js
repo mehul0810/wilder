@@ -1,3 +1,4 @@
+import { furnish } from './lounge.js';
 import { bannerState, bannerMesh, poseBanner } from './banner.js';
 import { pavilionGrid } from './probe-grid.js';
 import { LightBlockers } from './local-light.js';
@@ -31,15 +32,6 @@ function pavilion({ box }) {
   box(stone, white, 5, 1.81, -10.45, 16, 3.02, 0.1);
   box(stone, white, 12.95, 1.81, -6, 0.1, 3.02, 9);
   box(wood, [0.36, 0.19, 0.09], 4.8, 1.81, -7, 0.14, 3, 6);
-  const linen = { sheen: 0.52, roughnessFactor: 0.74 };
-  for (const x of [-1.5, 0.1, 1.7]) {
-    box(linen, [0.34, 0.16, 0.08], x, 0.57, -6.4, 1.56, 0.5, 1.15);
-    box(linen, [0.45, 0.21, 0.1], x, 1, -6.9, 1.56, 0.72, 0.24);
-  }
-  box(wood, [0.34, 0.14, 0.045], 0.1, 0.72, -4.5, 2.7, 0.1, 0.85);
-  for (const x of [-1, 1.2]) box(trim, black, x, 0.48, -4.5, 0.07, 0.4, 0.58);
-  for (const x of [-1.5, 0.1, 1.7])
-    box({ emissiveFactor: [2, 1.3, 0.65] }, white, x, 3.1, -5, 0.6, 0.12, 0.6);
   for (let i = -3; i <= 13; i += 1.6)
     box(trim, black, i, 1.82, -1.48, 0.075, 3.04, 0.12);
   for (let i = -10.5; i <= -1.5; i += 1.5)
@@ -59,8 +51,8 @@ function pavilion({ box }) {
       0.39,
     );
   }
-  box(stone, [0.44, 0.42, 0.36], 2.8, 2.42, -3, 1.65, 4.84, 4.6);
-  box(trim, black, 2.8, 4.88, -3, 1.77, 0.08, 4.73);
+  box(stone, [0.44, 0.42, 0.36], 3.58, 2.42, -3, 1.65, 4.84, 4.6);
+  box(trim, black, 3.58, 4.88, -3, 1.77, 0.08, 4.73);
   box(stone, white, 0.1, 0.135, 0.4, 3, 0.27, 0.8);
   box(stone, white, 0.1, 0.075, 1.15, 3, 0.15, 0.7);
   // Coping and a recessed reflecting pool.
@@ -388,6 +380,7 @@ export function buildSite(scene) {
   street(geometry);
   vehicle(geometry);
   geometry.flush();
+  furnish(scene);
   scene.waterBounds = { min: [3, 0.21, 1], max: [13, 0.21, 9] };
   scene.add({
     mesh: planeMesh(),

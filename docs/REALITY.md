@@ -1,6 +1,6 @@
 # Wilder Reality Lab
 
-## Cedar Court v7
+## Cedar Court v8
 
 Serve the repository over HTTP and open [reality.html](../reality.html). One scene unit is one metre. The site spans −50 to +50 on X and Z, with Y up. It is an original synthetic scene for testing scale, materials, motion and browser performance. It has no surveyed counterpart.
 
@@ -9,6 +9,16 @@ The street is 8 m wide with two 2 m sidewalks. The pavilion has an 18 × 12 m ro
 Use **Play** to advance weather, traffic and the resident. **Save world** stores a snapshot in this browser for this origin. **Restore world** restores simulation and weather while keeping the current camera and render settings. **Reset time** restarts the simulation. Change **District** to compare scene load with and without the modular buildings. The displayed budget estimates district resources only.
 
 On WebGL2, compare **FXAA**, **Temporal AA** and **Temporal 1.5×** in **Walking camera** during playback. Read the actual internal and output dimensions in the status line. See the [20-priority review](ROADMAP.md) for current limitations.
+
+### Inspect interior lighting
+
+![Cedar Court lounge, WebGL2 at 846 × 476 in Chromium with SwiftShader](images/cedar-lounge.jpg)
+
+Choose **Lounge** (20 mm) or **Table detail** (41 mm) in [WebGL2](../reality.html) or [WebGPU](../reality.html?backend=webgpu). Pause playback, reset time and turn off **Indirect light**. Toggle **Pendant lights** and inspect the table, vase, sofa and shadows underneath. Leave the pendants on and restore **Indirect light** to see the extra diffuse bounce. The WebGL2 setting also controls the solar flux map.
+
+The three downward-facing disks share their positions, radii and linear radiance with the fixture meshes and probe solver. The shader approximates the solid angle and broadens the GGX highlight with the disk's apparent size. The probes skip direct disk emission to avoid counting it twice. A room holds up to six lights and eight box proxies in 480 bytes. Projected rectangles approximate soft shadows and the boxes darken nearby surfaces. Thin objects, silhouettes and surfaces crossing the room boundary can show errors. The room excludes wetness and snow from surface shading. It does not simulate precipitation collision.
+
+The furnishings use nine static batches and 8,648 triangles. Rounded edges and turned profiles supply geometry for close shots. Fabric and travertine use world-space procedural color and roughness with pixel-size filtering. Use these finishes on stationary geometry to avoid sliding patterns.
 
 ### Inspect virtual detail and lighting
 
@@ -53,7 +63,7 @@ Start with material, lighting, nature, urban, character and performance checks a
 
 ### Check a frame-time regression
 
-Run `node tools/compare-reality.js baseline.json candidate.json 10` on two exported reports from the same device. Reports retain their original scene version. The v7 comparison also checks detail settings, probe count, cluster and tile peaks, payload estimates and uploads. The v6 comparison adds sample count, device label, pixel ratio and streaming results to the v5 checks for weather, district settings and bytes, resolve mode and effective renderer settings. The tool recalculates p95 from the raw intervals. Exit code 1 flags a p95 increase above the supplied percentage (default 10). Exit code 2 indicates invalid input or mismatched recorded context. The threshold is a starting point for investigation. Confirm any regression across repeated runs. Browser identification strings may mask hardware differences.
+Run `node tools/compare-reality.js baseline.json candidate.json 10` on two exported reports from the same device. Reports retain their original scene version. Version 8 checks that both runs used the same pendant light setting. The v7 comparison also checks detail settings, probe count, cluster and tile peaks, payload estimates and uploads. The v6 comparison adds sample count, device label, pixel ratio and streaming results to the v5 checks for weather, district settings and bytes, resolve mode and effective renderer settings. The tool recalculates p95 from the raw intervals. Exit code 1 flags a p95 increase above the supplied percentage (default 10). Exit code 2 indicates invalid input or mismatched recorded context. The threshold is a starting point for investigation. Confirm any regression across repeated runs. Browser identification strings may mask hardware differences.
 
 ## Pool rendering study
 
@@ -107,6 +117,8 @@ Serve the repository on loopback with `python3 -m http.server 3142 --bind 127.0.
 ```sh
 node tools/smoke-reality.cjs
 node tools/smoke-reality.cjs --webgpu
+node tools/smoke-reality.cjs --lounge
+node tools/smoke-reality.cjs --lounge --webgpu
 ```
 
-Set `CHROMIUM` for a different executable or `WILDER_URL` for a different local base URL. The checks force SwiftShader. They exercise drive playback, cancellation, WebGL context loss or WebGPU device destruction, clock restoration, district eviction and a nonblank gallery capture. They are integration checks only.
+Set `CHROMIUM` for a different executable or `WILDER_URL` for a different local base URL. The checks force SwiftShader. The lounge runs check that switching on the lights increases mean brightness on the furniture in each view. The default runs exercise drive playback, cancellation, WebGL context loss or WebGPU device destruction, clock restoration, district eviction and a nonblank gallery capture. They are integration checks only.

@@ -59,6 +59,44 @@ async function main() {
     };
     await ready();
     assert.match(await page.innerText('#status'), /20 lots/);
+    if (process.argv.includes('--lounge')) {
+      for (const view of ['Lounge', 'Table detail']) {
+        await page.selectOption('#view', view);
+        await ready();
+        const [off, on] = await page.evaluate(async () => {
+          const canvas = document.querySelector('canvas');
+          const out = document.createElement('canvas');
+          out.width = 100;
+          out.height = 60;
+          const ctx = out.getContext('2d', { willReadFrequently: true });
+          async function brightness() {
+            document.querySelector('#lamps').click();
+            const frame = await createImageBitmap(
+              await new Promise((resolve) => canvas.toBlob(resolve)),
+            );
+            ctx.drawImage(frame, 0, 0, 100, 60);
+            frame.close();
+            // Exclude the emitters and the window. Sample the sofa and table.
+            const pixels = ctx.getImageData(20, 30, 60, 22).data;
+            let sum = 0;
+            for (let i = 0; i < pixels.length; i += 4)
+              sum +=
+                0.2126 * pixels[i] +
+                0.7152 * pixels[i + 1] +
+                0.0722 * pixels[i + 2];
+            return (sum * 4) / pixels.length;
+          }
+          return [await brightness(), await brightness()];
+        });
+        console.log(view, { off, on });
+        assert.ok(
+          off > 0 && on > off + 3,
+          'Expected brighter surfaces in ' + view,
+        );
+      }
+      assert.deepEqual(errors, []);
+      return;
+    }
     if (!gpu) await page.selectOption('#resolve', 'up');
     await page.selectOption('#view', 'District drive');
     await ready();

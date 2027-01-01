@@ -134,7 +134,36 @@ test('grid caches diffuse transport and accounts for blockers and emission', () 
   const dark = indoor.sample(sun, [0, 0, 0], false).slice(8);
   assert.equal(dark.length, 24 * 4);
   assert.ok(dark.every((v) => Number.isFinite(v) && v >= 0));
-  assert.ok(dark[0] > dark[12]);
+  // The walnut partition now separates the back row from the lounge.
+  // At z=-6 the west side still receives more light than the east.
+  assert.ok(dark[32] > dark[44]);
+  assert.ok(dark[0] < dark[32]);
+  assert.ok(
+    indoor
+      .sample(sun, [0, 0, 0], false, [], false)
+      .slice(8)
+      .every((v) => v === 0),
+  );
   const lit = indoor.sample([-0.55, 0.16, 0.82], white, false).slice(8);
   assert.ok(lit.some((v, i) => v > dark[i]));
+});
+
+test('only analytic disks bypass direct emission in the probe grid', () => {
+  const emitter = {
+    p: [0, 2, 0],
+    n: [0, -1, 0],
+    color: [0, 0, 0],
+    emission: [1, 0.5, 0.25],
+    exposure: 0,
+    area: 1,
+  };
+  function sample(disk, solar, lamps) {
+    return probeGrid([0, 1, 0], [1, 1, 1], [{ ...emitter, disk }])
+      .sample([0, 1, 0], [0, 0, 0], solar, [], lamps)
+      .slice(8);
+  }
+  for (const solar of [true, false]) {
+    assert.ok(sample(true, solar, true).every((v) => v === 0));
+    assert.ok(sample(false, solar, false).some((v) => v > 0));
+  }
 });
