@@ -1,3 +1,4 @@
+import { cloudVolume } from './clouds.js';
 import { intersectsBoxFrustum, intersectsFrustum } from './frustum.js';
 import { lighting } from './lighting.js';
 import { uploadPanorama } from './environment.js';
@@ -28,11 +29,13 @@ in vec2 vNdc;
 uniform mat4 uInvViewProj;
 uniform vec3 uEye;
 ${skyShaderChunk}
+${cloudVolume}
 out vec4 outColor;
 void main() {
   vec4 farPoint = uInvViewProj * vec4(vNdc, 1.0, 1.0);
   vec3 dir = normalize(farPoint.xyz / max(farPoint.w, 1e-5) - uEye);
-  outColor = vec4(sampleAtmosphere(dir, true), 1.0);
+  vec3 sky = sampleAtmosphere(dir, true);
+  outColor = vec4(uVolume ? marchClouds(sky,dir) : sky,1.);
 }`;
 
 // Lightweight GPU precipitation particle pass (rain streaks & snowflakes wrapping around camera).
@@ -120,6 +123,8 @@ out vec3 vColor;
 out vec4 shadowPos0;
 out vec4 shadowPos1;
 out float vFade;
+uniform mat4 previousMVP;
+out vec4 previousClip;
 
 void main() {
   texCoord = uv;
@@ -162,6 +167,7 @@ void main() {
   shadowPos0 = lightVP0 * worldP;
   shadowPos1 = lightVP1 * worldP;
   gl_Position = projection * view * worldP;
+  previousClip = uInstanced ? vec4(0.) : previousMVP * vec4(position,1.);
 }`;
 
 const fragment = `#version 300 es
@@ -202,7 +208,9 @@ uniform bool uSnowCap;
 uniform bool uApplyFog;
 uniform bool uUseDither;
 
-out vec4 outColor;
+in vec4 previousClip;
+layout(location=0) out vec4 outColor;
+layout(location=1) out vec4 motion;
 
 ${lighting}
 
@@ -457,6 +465,7 @@ void main() {
   if (uApplyFog) {
     color = applyAerialFog(color, worldPosition, eye);
   }
+  motion = previousClip;
   outColor = vec4(color, alphaOut);
 }`;
 
@@ -639,7 +648,7 @@ export class WebGL2Renderer {
       this.locations[name] = gl.getAttribLocation(this.program, name);
     }
     for (const name of [
-      'mapMask', 'emissive', 'projection', 'view', 'model', 'normalMatrix',
+      'previousMVP', 'mapMask', 'emissive', 'projection', 'view', 'model', 'normalMatrix',
       'lightVP0', 'lightVP1', 'baseColor', 'eye', 'metallic', 'roughness',
       'panorama', 'hasPanorama', 'shadowMap0', 'shadowMap1', 'shadowsEnabled',
       'uHeightMap', 'uHasHeightMap', 'uHmCenter', 'uHmSpan', 'uHmMinH', 'uHmMaxH',
@@ -656,7 +665,7 @@ export class WebGL2Renderer {
 
     this.skyLocations = {};
     for (const name of [
-      'uInvViewProj', 'uEye', 'uSunDir', 'uLightDir', 'uLightColor',
+      'uVolume', 'uInvViewProj', 'uEye', 'uSunDir', 'uLightDir', 'uLightColor',
       'uSkyZenith', 'uSkyHorizon', 'uGroundBounce', 'uDayFactor',
       'uHorizonGlow', 'uNightFactor', 'uTime', 'uCloudCover', 'uFogDensity',
     ]) {
@@ -940,7 +949,7 @@ export class WebGL2Renderer {
     gl.useProgram(this.depthProgram);
     gl.uniformMatrix4fv(this.depthLocations.lightViewProjection, false, matrix);
 
-    for (const e of scene.entities.values()) {
+    for (const e of scene.visible?.(matrix) ?? scene.entities.values()) {
       if (!e.mesh || !e.material || e.castShadow === false || e.material.water) continue;
       if (e.instances) {
         if (e.instances.length < 8) continue;
@@ -1031,12 +1040,18 @@ export class WebGL2Renderer {
     gl.useProgram(this.skyProgram);
     gl.bindVertexArray(this.skyVao);
     gl.uniformMatrix4fv(this.skyLocations.uInvViewProj, false, invViewProj);
+    gl.uniform1i(this.skyLocations.uVolume,this.atmosphere.volumetric ? 1 : 0);
     gl.uniform3fv(this.skyLocations.uEye, c.position);
     this.uploadAtmosphereUniforms(this.skyLocations, sun, time);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.bindVertexArray(null);
     gl.depthMask(true);
 
+    const nextModels = this.post.history ? new WeakMap() : null;
+    if (nextModels) {
+      gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+      gl.clearBufferfv(gl.COLOR,1,new Float32Array(4));
+    }
     // Main PBR / terrain / batched instanced foliage pass
     gl.useProgram(this.program);
     gl.uniformMatrix4fv(this.locations.projection, false, projection);
@@ -1074,11 +1089,12 @@ export class WebGL2Renderer {
     let drawCalls = 1;
     let triangles = 1;
     let instances = 0;
-    let culled = 0;
+    const candidates = scene.visible?.(viewProjection) ?? [...scene.entities.values()];
+    let culled = scene.entities.size - candidates.length;
     const waterEntities = [];
     const blendEntities = [];
 
-    for (const e of scene.entities.values()) {
+    for (const e of candidates) {
       if (!e.mesh || !e.material) continue;
       if (e.material.water) {
         waterEntities.push(e);
@@ -1141,6 +1157,11 @@ export class WebGL2Renderer {
         gl.uniform1i(this.locations.uSnowCap, 0);
         gl.uniform1f(this.locations.uAlphaCutoff, e.material.alphaMode === 'MASK' ? (e.material.alphaCutoff ?? 0.5) : 0.0);
         gl.uniform1f(this.locations.uNormalScale, e.material.normalScale ?? 1.0);
+        if (nextModels) {
+          const previous = this.post.models.get(e);
+          gl.uniformMatrix4fv(this.locations.previousMVP,false,previous ?? new Float32Array(16));
+          nextModels.set(e,multiplyMat4(viewProjection,model));
+        }
         gl.uniformMatrix4fv(this.locations.model, false, model);
         gl.uniformMatrix3fv(this.locations.normalMatrix, false, normalMatrix3(model));
         if (mode === 0) this.textures.bind(e.material, this.locations);
@@ -1157,6 +1178,10 @@ export class WebGL2Renderer {
       }
     }
 
+    if (nextModels) {
+      gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+      this.post.models = nextModels;
+    }
     // Translucent glTF blend & reflective water passes
     if (waterEntities.length > 0 || blendEntities.length > 0) {
       gl.enable(gl.BLEND);

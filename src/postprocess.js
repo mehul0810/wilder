@@ -253,20 +253,31 @@ export class PostProcessor {
     this.targets = { scene, bloomA, bloomB };
     if (requested && useFloat) {
       const pair = [makeTarget(w,h,false,true), makeTarget(w,h,false,true)];
-      if (pair.every(t => t.complete)) {
+      const motion = makeTarget(w,h,false,true);
+      gl.bindTexture(gl.TEXTURE_2D,null);
+      gl.bindFramebuffer(gl.FRAMEBUFFER,scene.fbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT1,gl.TEXTURE_2D,motion.tex,0);
+      const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+      if (complete && motion.complete && pair.every(t => t.complete)) {
+        this.motion = motion;
         this.history = pair;
         if (!this.temporalProgram) {
           this.temporalProgram = link(gl, quadVert, temporalFragment);
           this.temporalLoc = {};
-          for (const key of ['currentColor','currentDepth','history','valid','inverseVP','previousVP'])
+          for (const key of ['currentColor','currentDepth','history','motionMap','valid','inverseVP','previousVP'])
             this.temporalLoc[key] = gl.getUniformLocation(this.temporalProgram, key);
         }
-      } else pair.forEach(t => this.deleteTarget(t));
+      } else {
+        gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT1,gl.TEXTURE_2D,null,0);
+        [...pair,motion].forEach(t=>this.deleteTarget(t));
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER,null);
     }
   }
 
   invalidateHistory() {
     this.previousVP = null;
+    this.models = new WeakMap();
     this.frameIndex = 0;
   }
 
@@ -281,8 +292,8 @@ export class PostProcessor {
     gl.bindFramebuffer(gl.FRAMEBUFFER, output.fbo);
     gl.viewport(0,0,this.width,this.height);
     gl.useProgram(this.temporalProgram);
-    const inputs = [scene.tex, scene.depth, this.history[1-index].tex];
-    ['currentColor','currentDepth','history'].forEach((key,i) => {
+    const inputs = [scene.tex, scene.depth, this.history[1-index].tex,this.motion.tex];
+    ['currentColor','currentDepth','history','motionMap'].forEach((key,i) => {
       gl.activeTexture(gl.TEXTURE0+i);
       gl.bindTexture(gl.TEXTURE_2D, inputs[i]);
       gl.uniform1i(loc[key], i);
@@ -291,6 +302,7 @@ export class PostProcessor {
     gl.uniformMatrix4fv(loc.previousVP, false, this.previousVP ?? vp);
     gl.uniformMatrix4fv(loc.inverseVP, false, inverse);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.bindTexture(gl.TEXTURE_2D,null); // Unit 3 is also the material normal sampler.
     this.previousVP = vp;
     this.frameIndex++;
     return output.tex;
@@ -309,6 +321,8 @@ export class PostProcessor {
     this.invalidateHistory();
     this.history?.forEach(t => this.deleteTarget(t));
     this.history = null;
+    if(this.motion) this.deleteTarget(this.motion);
+    this.motion = null;
     if (!this.targets) return;
     this.deleteTarget(this.targets.scene);
     this.deleteTarget(this.targets.bloomA);

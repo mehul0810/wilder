@@ -47,7 +47,7 @@ Make browser game creation faster through reusable systems and editor tooling, w
 1. **Foundation:** runtime loop, capability probes, lifecycle contracts, instrumentation, and small playable scene.
 2. **Renderer decision (in progress):** `benchmark.html` compares the same 1,000 moving square sprites on Canvas 2D, WebGL2, and WebGPU when available. `3d-demo.html` exercises the WebGL2 mesh, glTF import, material, atmospheric sky, and 2-cascade CSM shadow path. `world.html` exercises chunked open-world streaming, procedural biomes, instanced wind-animated props, reflective water, HDR bloom, and adaptive dynamic detail. Current timing is JavaScript callback time rather than GPU execution. Run on physical desktop and mobile browsers, then compare a matched scene in mature candidates such as Three.js, Babylon.js, and PlayCanvas before choosing a dependency. Capture startup, frame time percentiles, memory, browser, and graphics adapter details.
 3. **Reusable gameplay (in progress):** input actions, camera and cinematic tracks, free-fly / ground-walk explorer, scene systems, entities, interaction, and replaceable physics adapter.
-4. **World scale (in progress):** chunk streaming, skirted LODs, frustum culling, instanced biome scatter, adaptive detail budgets; prop collision grid implemented, render spatial hierarchy and authored assets remain future work.
+4. **World scale (in progress):** chunk streaming, skirted LODs, frustum culling, instanced biome scatter, adaptive detail budgets; prop collision grid implemented, terrain visibility hierarchy implemented, authored assets remain future work.
 5. **Creation tools:** scene authoring and guided/AI-assisted workflows informed by user research.
 
 ## Validation and risks

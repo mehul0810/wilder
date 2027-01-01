@@ -8,7 +8,7 @@ export function jitterProjection(matrix, frame, width, height) {
 export const temporalFragment = `#version 300 es
 precision highp float;
 in vec2 vUv;
-uniform highp sampler2D currentColor, currentDepth, history;
+uniform highp sampler2D currentColor, currentDepth, history, motionMap;
 uniform mat4 inverseVP, previousVP;
 uniform bool valid;
 out vec4 result;
@@ -19,7 +19,7 @@ void main(){
   // Store camera-space distance in history alpha. Sky has no geometry.
   result = vec4(color, depth >= 1. ? 0. : 1./world.w);
   if(!valid || depth >= 1.) return;
-  vec4 prev = previousVP * (world/world.w);
+  vec4 prev = texelFetch(motionMap,ivec2(gl_FragCoord.xy),0);
   if(prev.w <= 0.) return;
   vec2 uv = prev.xy/prev.w*.5+.5;
   if(any(lessThan(uv,vec2(0))) || any(greaterThan(uv,vec2(1)))) return;

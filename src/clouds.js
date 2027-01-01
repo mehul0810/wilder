@@ -1,0 +1,31 @@
+// Single-scattering approximation in a 120 m slab. Lengths are world meters.
+export const cloudVolume = `
+float cloudDensity(vec3 p) {
+  float h = (p.y-220.)/120.;
+  float envelope = smoothstep(0.,.25,h)*(1.-smoothstep(.55,1.,h));
+  vec2 xz = (p.xz + uTime*vec2(3.,1.2))*.004;
+  float field = skyNoise(xz)*.65 + skyNoise(xz*2.6+h)*.25
+              + skyNoise(xz*6.3-h*2.)*.1;
+  return envelope*smoothstep(.83-.56*uCloudCover,.98-.4*uCloudCover,field);
+}
+vec3 marchClouds(vec3 background,vec3 ray) {
+  if (ray.y <= .025 || uCloudCover <= .01 || uEye.y >= 340.) return background;
+  float start = max(0.,(220.-uEye.y)/ray.y);
+  float stepSize = ((340.-uEye.y)/ray.y-start)/12.;
+  float mu = clamp(dot(ray,uLightDir),-1.,1.);
+  float g = .55;
+  float phase = (1.-g*g)/pow(1.+g*g-2.*g*mu,1.5);
+  float transmission = 1.;
+  vec3 light = vec3(0.);
+  for(int i=0;i<12;i++){
+    vec3 p = uEye + ray*(start+(float(i)+.5)*stepSize);
+    float density = cloudDensity(p);
+    if(density <= .001) continue;
+    float absorbed = 1.-exp(-density*.035*stepSize);
+    float sun = exp(-1.4*cloudDensity(p+uLightDir*40.));
+    light += transmission*absorbed*(uSkyHorizon*.42+uLightColor*phase*sun*.22);
+    transmission *= 1.-absorbed;
+    if(transmission < .01) break;
+  }
+  return mix(background,light+background*transmission,smoothstep(.025,.16,ray.y));
+}`;

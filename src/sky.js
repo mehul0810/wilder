@@ -116,6 +116,7 @@ uniform float uNightFactor;
 uniform float uTime;
 uniform float uCloudCover;
 uniform float uFogDensity;
+uniform bool uVolume;
 
 float skyHash(vec2 p) {
   p = fract(p * vec2(123.34, 456.21));
@@ -196,7 +197,7 @@ vec3 sampleAtmosphere(vec3 d, bool includeDiscAndClouds) {
     }
 
     // Layered sculpted drifting cumulus clouds with shaded slate bases & warm sunlit rims
-    if (dir.y > 0.02 && uCloudCover > 0.01) {
+    if (!uVolume && dir.y > 0.02 && uCloudCover > 0.01) {
       vec2 cloudUv = dir.xz / (dir.y + 0.14) * 1.65;
       vec2 drift = vec2(uTime * 0.016, uTime * 0.007);
       float n1 = skyFbm(cloudUv + drift);
@@ -226,10 +227,15 @@ vec3 applyAerialFog(vec3 color, vec3 worldPos, vec3 eyePos) {
   vec3 dir = toFrag / dist;
 
   // Height-based exponential optical depth
-  float avgHeight = max(0.0, (worldPos.y + eyePos.y) * 0.5);
-  float heightFalloff = exp(-avgHeight * 0.026);
-  float opticalDepth = dist * uFogDensity * (0.38 + 0.62 * heightFalloff);
-  float fogAmount = 1.0 - exp(-opticalDepth * opticalDepth * 1.15);
+  // Integrate exp(-height/H) along the view segment, including sea-level crossings.
+  float low = min(worldPos.y,eyePos.y);
+  float high = max(worldPos.y,eyePos.y);
+  float a = max(low,0.);
+  float b = max(high,0.);
+  float integral = a-low-(b-high)+(exp(-.026*a)-exp(-.026*b))/.026;
+  float meanDensity = high-low < .01 ? exp(-.026*a) : integral/(high-low);
+  float opticalDepth = dist*uFogDensity*(.38+.62*meanDensity);
+  float fogAmount = 1.-exp(-opticalDepth);
   fogAmount = clamp(fogAmount, 0.0, 0.95);
 
   vec3 fogBase = mix(uSkyHorizon, uSkyZenith, 0.16);

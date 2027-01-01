@@ -49,7 +49,7 @@ The renderer is selected through a contract and can be replaced without changing
 - Keep KTX2/Basis texture use optional to reduce transfer and GPU memory on capable clients. Require object motion vectors and ghosting checks before enabling temporal AA in the open world.
 - `createPbrMaterial` is the first immutable material data contract. It follows glTF's metallic-roughness values and keeps texture URIs and color encoding separate from GPU resources.
 - Photo-real output depends on asset quality, lighting, material response, camera, and post processing together. The Canvas 2D scene is a camera and resolution API demo, not a photoreal renderer.
-- The [3D material study](../3d-demo.html) demonstrates the first WebGL2 material/shadow path and glTF/GLB geometry import. It supports local lighting panoramas. Experimental temporal AA is available for static meshes.
+- The [3D material study](../3d-demo.html) demonstrates the first WebGL2 material/shadow path and glTF/GLB geometry import. It supports local lighting panoramas. Experimental temporal AA is available for opaque rigid meshes.
 
 ## Research references
 
@@ -103,14 +103,26 @@ The world HUD reports browser animation callback cadence over the latest 120 int
 
 ### Experimental temporal AA
 
-In 3d-demo.html enable Temporal AA to replace FXAA on WebGL2 with HDR and float filtering. Eight centered subpixel offsets repeat across frames. The resolve reconstructs positions from depth, derives camera motion using the previous jittered view-projection, rejects sky, offscreen samples and depth mismatches, then clamps history to the current 3×3 color range before bloom. Two RGBA16F history buffers add 16 bytes per pixel (about 127 MiB at 3840 × 2160). They are released on disable or resize.
+In 3d-demo.html enable Temporal AA to replace FXAA on WebGL2 with HDR and float filtering. Eight centered subpixel offsets repeat across frames. The resolve reconstructs positions from depth, reprojects opaque rigid meshes using the previous frame’s per-entity model-view-projection, rejects sky, offscreen samples and depth mismatches, then clamps history to the current 3×3 color range before bloom. Two RGBA16F history buffers and one previous-clip buffer add 24 bytes per pixel (about 190 MiB at 3840 × 2160). They are released on disable or resize.
 
-Use only with static geometry. Call `renderer.post.invalidateHistory()` on camera cuts or scene edits. The demo resets on model and lighting swaps. The open world retains FXAA pending object motion vectors for moving geometry, foliage and water. Headless Linux Chromium with SwiftShader rendered four temporal frames and returned to FXAA without WebGL errors. Compare trails, shimmer and GPU time on physical devices before considering default enablement.
+Enable Animate copper sphere to inspect moving geometry. Transparent and deforming objects are unsupported. Call `renderer.post.invalidateHistory()` on camera cuts or scene edits. The demo resets on model and lighting swaps. The open world retains FXAA pending object motion vectors for moving geometry, foliage and water. Headless Linux Chromium with SwiftShader rendered four temporal frames and returned to FXAA without WebGL errors. Compare trails, shimmer and GPU time on physical devices before considering default enablement.
 
 ### Streamed collisions and WebGPU props
 
 TerrainPhysics indexes prop centers by eight-unit XZ cells and checks a 3×3 neighborhood for the existing six-unit collision window. Chunk replacement, eviction and world reset update the index. This covers player collision queries only.
 
-The experimental WebGPU path stores one batch per prop entity. Replace the instance array on changes. Each frame the compute shader tests scaled mesh spheres against the camera frustum and compacts surviving records into a vertex buffer. An atomic counter supplies the indirect instance count without CPU readback. The HUD counts input candidates and excludes indirect triangles. WebGPU uses basic shading without WebGL2 water, wind or post-processing.
+The experimental WebGPU path stores one batch per prop entity. Replace the instance array on changes. Each frame the compute shader tests scaled mesh spheres against the camera frustum and compacts surviving records into a vertex buffer. An atomic counter supplies the indirect instance count without CPU readback. The HUD counts input candidates and excludes indirect triangles. WebGPU supports vertex colors, terrain tinting, wind, opaque Fresnel water and distance fog. It still lacks the WebGL2 shadow, texture, atmospheric sky and post-processing paths.
 
 Linux Chromium with Vulkan SwiftShader rendered the world with 2,947 input prop candidates. A separate two-frame test returned one visible instance from two inputs and no WebGPU validation errors. A synthetic RGBE map returned linear RGB [4, 2, 1] from the WebGL2 diffuse mip. These software checks do not establish hardware throughput or image quality on physical devices.
+
+### Terrain hierarchy
+
+Scene.visible queries a bounding volume hierarchy shared by WebGPU and WebGL2. Set staticBounds only for immutable world-space boxes. Scene.add and Scene.remove invalidate the hierarchy. Terrain tiles opt in. Moving entities and prop batches bypass the hierarchy. Camera and light queries are independent.
+
+### Compressed texture uploads
+
+WebGL2 accepts native ETC2 RGB and RGBA KTX2 blobs through streamETC2. The material loader recognizes .ktx2 URLs and image/ktx2 blobs as a Wilder extension. Supply an onLevel callback to inspect successive mip levels, smallest first. The complete source blob is fetched before upload and model preparation waits for all levels. This does not stream network ranges or transcode Basis Universal. Supply PNG or JPEG for devices without WEBGL_compressed_texture_etc.
+
+### Atmospheric effects
+
+The material demo’s optional Volumetric clouds switch uses twelve samples through a height slab, Beer–Lambert attenuation, a directional phase function and one approximate light-visibility sample per occupied step. The effect covers the sky, without cloud shadows on terrain or multiple scattering. WebGL2 fog integrates an exponential height profile over the eye-to-surface segment.

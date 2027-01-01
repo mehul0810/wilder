@@ -17,9 +17,13 @@ const camera = new CinematicCamera(
   ],
   { loop: true },
 ).play();
+const animate = document.querySelector('#animate');
+let phase = 0;
 scene.addSystem({
   update(_scene, dt) {
     camera.update(dt);
+    phase += dt;
+    _scene.entities.get('copper').position[1] = animate.checked ? 1.4 + .4*Math.sin(phase*2) : 1;
   },
   dispose() {
     camera.pause();
@@ -49,6 +53,7 @@ const sphere = sphereMesh(32, 48),
   ];
 for (let i = 0; i < 3; i++)
   scene.add({
+    id: i === 1 ? 'copper' : undefined,
     mesh: sphere,
     material: materials[i],
     position: [(i - 1) * 2.4, 1, 0],
@@ -149,6 +154,13 @@ taa.onchange = () => {
   renderer.temporalEnabled = taa.checked;
   requestAnimationFrame(() => {
     taa.checked = Boolean(renderer.post.history);
-    stats.textContent = taa.checked ? 'Temporal AA · camera motion only' : 'FXAA';
+    stats.textContent = taa.checked ? 'Temporal AA · rigid mesh motion' : 'FXAA';
   });
+};
+
+const clouds = document.querySelector('#clouds');
+clouds.disabled = selected !== 'webgl2';
+clouds.onchange = () => {
+  renderer.atmosphere.volumetric = clouds.checked;
+  renderer.post.invalidateHistory();
 };
