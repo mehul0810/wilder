@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23102026'/%3E%3Cpath d='M4 24L13 9l6 10 3-4 6 9z' fill='%236bc7a4'/%3E%3C/svg%3E">
   <title>Wilder — 3D Open-World Engine</title>
   <style>
     * { box-sizing: border-box; }
@@ -13,7 +14,7 @@
       overflow: hidden;
       background: #0a1118;
       color: #edf2f4;
-      font: 13px/1.4 system-ui, -apple-system, sans-serif;
+      font: 13px/1.38 system-ui, -apple-system, sans-serif;
     }
     canvas#world {
       display: block;
@@ -24,12 +25,13 @@
     canvas#world:active { cursor: grabbing; }
     .topbar {
       position: fixed;
-      top: 14px;
-      left: 16px;
-      right: 16px;
+      top: 12px;
+      left: 14px;
+      right: 14px;
       display: flex;
       justify-content: space-between;
       align-items: center;
+      gap: 8px;
       pointer-events: none;
       z-index: 10;
     }
@@ -37,8 +39,8 @@
       pointer-events: auto;
       display: flex;
       align-items: center;
-      gap: 10px;
-      padding: 7px 12px;
+      gap: 8px;
+      padding: 6px 11px;
       border-radius: 999px;
       background: rgba(11, 18, 25, 0.58);
       backdrop-filter: blur(12px);
@@ -46,38 +48,37 @@
       border: 1px solid rgba(255, 255, 255, 0.14);
       box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
     }
-    .brand strong { font-size: 14px; letter-spacing: 0.04em; text-transform: uppercase; }
+    .brand strong { font-size: 13.5px; letter-spacing: 0.04em; text-transform: uppercase; }
     .brand a {
       color: #b7cbd6;
       text-decoration: none;
-      font-size: 12px;
+      font-size: 11.5px;
       padding: 2px 6px;
       border-radius: 6px;
     }
     .brand a:hover { color: #fff; background: rgba(255,255,255,0.09); }
-    #badge {
-      font: 12px ui-monospace, SFMono-Regular, monospace;
-      color: #dce9e4;
-    }
-    button, select {
+    #badge { font: 11.5px ui-monospace, SFMono-Regular, monospace; color: #dce9e4; }
+    button, select, .btn-file {
       background: rgba(255, 255, 255, 0.09);
       color: #eef4f7;
       border: 1px solid rgba(255, 255, 255, 0.18);
       border-radius: 7px;
-      padding: 4px 9px;
+      padding: 3px 8px;
       font: inherit;
+      font-size: 11px;
       cursor: pointer;
     }
-    button:hover, select:hover { background: rgba(255, 255, 255, 0.16); }
+    button:hover, select:hover, .btn-file:hover { background: rgba(255, 255, 255, 0.16); }
+    .btn-file input { display: none; }
     select option { background: #131c24; color: #eef4f7; }
     aside#hud-panel {
       position: fixed;
-      top: 58px;
-      right: 16px;
-      width: 268px;
-      max-height: calc(100vh - 76px);
+      top: 52px;
+      right: 14px;
+      width: 266px;
+      max-height: calc(100vh - 66px);
       overflow-y: auto;
-      padding: 10px 12px;
+      padding: 9px 11px;
       border-radius: 13px;
       background: rgba(11, 18, 25, 0.64);
       backdrop-filter: blur(14px);
@@ -97,44 +98,49 @@
       justify-content: space-between;
       align-items: center;
       gap: 6px;
-      margin: 4px 0;
+      margin: 3.5px 0;
     }
-    .row label { color: #bfd0d8; font-size: 11.5px; }
-    input[type="range"] { width: 126px; accent-color: #6bc7a4; }
-    .presets {
+    .row label { color: #bfd0d8; font-size: 11px; }
+    input[type="range"] { width: 122px; accent-color: #6bc7a4; }
+    .presets, .actions {
       display: flex;
       flex-wrap: wrap;
       gap: 4px;
-      margin: 5px 0 6px;
+      margin: 4px 0 5px;
     }
-    .presets button { font-size: 10.5px; padding: 2px 6px; }
-    hr { border: 0; border-top: 1px solid rgba(255, 255, 255, 0.11); margin: 7px 0; }
+    .checks {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      font-size: 11px;
+      color: #bfd0d8;
+      margin: 4px 0;
+    }
+    .checks input { accent-color: #6bc7a4; margin: 0 3px 0 0; }
+    hr { border: 0; border-top: 1px solid rgba(255, 255, 255, 0.11); margin: 6px 0; }
     pre#telemetry {
-      margin: 4px 0 0;
-      font: 10px/1.36 ui-monospace, SFMono-Regular, monospace;
+      margin: 3px 0 0;
+      font: 9.75px/1.34 ui-monospace, SFMono-Regular, monospace;
       color: #c7d9d4;
       white-space: pre-wrap;
       word-break: break-word;
     }
     .hint {
       position: fixed;
-      bottom: 14px;
-      left: 16px;
-      padding: 6px 11px;
+      bottom: 12px;
+      left: 14px;
+      padding: 5px 10px;
       border-radius: 999px;
       background: rgba(11, 18, 25, 0.52);
       backdrop-filter: blur(8px);
       border: 1px solid rgba(255, 255, 255, 0.12);
       color: #c9d6dc;
-      font-size: 11.5px;
+      font-size: 11px;
       pointer-events: none;
     }
-    .seed-row {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      font-size: 11.5px;
-      color: #b5c6ce;
+    @media (max-width: 720px) {
+      .brand a { display: none; }
+      .hint { font-size: 10px; max-width: calc(100vw - 28px); }
     }
   </style>
 </head>
@@ -172,9 +178,22 @@
         <option value="walk">Ground Walk</option>
       </select>
     </div>
-    <div class="seed-row">
-      <span id="seed-label">Seed #4219</span>
-      <button id="new-seed" type="button">New World</button>
+    <div class="row">
+      <label for="weather-mode">Weather</label>
+      <select id="weather-mode">
+        <option value="clear" selected>Clear</option>
+        <option value="overcast">Overcast</option>
+        <option value="mist">Alpine Mist</option>
+        <option value="rain">Rainstorm</option>
+        <option value="snow">Snowfall</option>
+      </select>
+    </div>
+    <div class="row">
+      <span id="seed-label" style="font-size:11px;color:#b5c6ce">Seed #4219</span>
+      <div style="display:flex;gap:4px">
+        <button id="new-seed" type="button">New World</button>
+        <button id="audio-toggle" type="button">Audio Off</button>
+      </div>
     </div>
 
     <hr>
@@ -195,32 +214,28 @@
       <button type="button" data-preset="night">Night</button>
     </div>
 
-    <div class="row">
-      <label for="cloud-slider">Clouds</label>
-      <input id="cloud-slider" type="range" min="0" max="0.95" step="0.02" value="0.44">
+    <div class="row"><label for="cloud-slider">Clouds</label><input id="cloud-slider" type="range" min="0" max="0.95" step="0.02" value="0.42"></div>
+    <div class="row"><label for="fog-slider">Aerial Fog</label><input id="fog-slider" type="range" min="0" max="0.0065" step="0.0002" value="0.0019"></div>
+    <div class="row"><label for="wind-slider">Wind</label><input id="wind-slider" type="range" min="0" max="2.6" step="0.05" value="0.9"></div>
+    <div class="row"><label for="exposure-slider">Exposure</label><input id="exposure-slider" type="range" min="0.5" max="1.8" step="0.02" value="1.02"></div>
+    <div class="row"><label for="water-slider">Water Level</label><input id="water-slider" type="range" min="-8" max="10" step="0.5" value="0"></div>
+
+    <div class="checks">
+      <label><input id="fxaa-toggle" type="checkbox" checked>FXAA</label>
+      <label><input id="bloom-toggle" type="checkbox" checked>Bloom</label>
     </div>
-    <div class="row">
-      <label for="fog-slider">Aerial Fog</label>
-      <input id="fog-slider" type="range" min="0" max="0.006" step="0.0002" value="0.0021">
-    </div>
-    <div class="row">
-      <label for="wind-slider">Wind</label>
-      <input id="wind-slider" type="range" min="0" max="2.6" step="0.05" value="1.0">
-    </div>
-    <div class="row">
-      <label for="exposure-slider">Exposure</label>
-      <input id="exposure-slider" type="range" min="0.5" max="1.8" step="0.02" value="1.02">
-    </div>
-    <div class="row">
-      <label for="water-slider">Water Level</label>
-      <input id="water-slider" type="range" min="-8" max="10" step="0.5" value="0">
+    <div class="actions">
+      <label class="btn-file">Place glTF<input id="place-gltf" type="file" accept=".glb,.gltf,model/gltf-binary,model/gltf+json"></label>
+      <button id="copy-vista" type="button">Copy Vista</button>
+      <button id="save-scene" type="button">Save JSON</button>
+      <label class="btn-file">Load JSON<input id="load-scene" type="file" accept=".json,application/json"></label>
     </div>
 
     <hr>
     <pre id="telemetry">Loading telemetry…</pre>
   </aside>
 
-  <div class="hint">Drag to look · WASD / Arrows move · Shift sprint · Space / Q up &amp; down · G walk/fly · T tour</div>
+  <div class="hint">Drag to look · WASD / Arrows move · Shift sprint · Space jump/up · Q down · G walk/fly · T tour</div>
 
   <script type="module" src="src/world-app.js"></script>
 </body>

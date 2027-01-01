@@ -1,22 +1,21 @@
 /**
  * Interactive open-world camera controller supporting:
- * - cinematic: looping spline flyover showcasing water, forests, and alpine peaks
+ * - cinematic: looping spline flyover showcasing glacial lake, forests, and snow-capped peaks
  * - fly: unrestricted 3D camera (WASD/Arrows, Space/E up, Q/C down, Shift sprint, drag look)
- * - walk: terrain-following first-person explorer with gentle stride bob
+ * - walk: physics-backed terrain explorer with gravity, jumping, slope sliding, and prop collision
  */
 
 import { CinematicCamera } from './cinematic-camera.js';
 import { InputManager } from './input.js';
+import { TerrainPhysics } from './physics.js';
 import { sampleHeight } from './noise.js';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
 export function createWorldCinematic(worldConfig) {
   const water = worldConfig.waterLevel ?? 0;
-  const pt = (x, z, clearance) => [x, Math.max(water + 6, sampleHeight(x, z, worldConfig)) + clearance, z];
   return new CinematicCamera(
     [
-      // Launch vista: elevated ridge overlooking glacial lake straight toward the towering snow-capped wall.
       { time: 0, position: [-18, Math.max(water + 24, sampleHeight(-18, 108, worldConfig) + 12), 108], target: [2, 18, -170], fov: 50 },
       { time: 11, position: [52, Math.max(water + 22, sampleHeight(52, 68, worldConfig) + 11), 68], target: [-28, 16, -155], fov: 48 },
       { time: 23, position: [74, Math.max(water + 30, sampleHeight(74, -22, worldConfig) + 16), -22], target: [-45, 22, -165], fov: 48 },
@@ -29,9 +28,10 @@ export function createWorldCinematic(worldConfig) {
 }
 
 export class WorldCameraController {
-  constructor(canvas, worldConfig, { mode = 'cinematic', onModeChange = null } = {}) {
+  constructor(canvas, worldConfig, { mode = 'cinematic', physics = null, onModeChange = null } = {}) {
     this.canvas = canvas;
     this.worldConfig = worldConfig;
+    this.physics = physics ?? new TerrainPhysics(worldConfig);
     this.mode = mode;
     this.onModeChange = onModeChange;
     this.cinematic = createWorldCinematic(worldConfig);
@@ -47,6 +47,9 @@ export class WorldCameraController {
     this.position = [...this.cinematic.pose.position];
     this.target = [...this.cinematic.pose.target];
     this.fov = this.cinematic.pose.fov;
+    this.velocityY = 0;
+    this.grounded = false;
+    this.moving = false;
     this.yaw = -Math.PI * 0.42;
     this.pitch = -0.14;
     this.speed = 26;
@@ -88,11 +91,12 @@ export class WorldCameraController {
   }
 
   get pose() {
-    return {
-      position: this.position,
-      target: this.target,
-      fov: this.fov,
-    };
+    return { position: this.position, target: this.target, fov: this.fov };
+  }
+
+  forwardVector() {
+    const cp = Math.cos(this.pitch);
+    return [-Math.sin(this.yaw) * cp, Math.sin(this.pitch), -Math.cos(this.yaw) * cp];
   }
 
   syncAnglesFromTarget() {
@@ -106,6 +110,7 @@ export class WorldCameraController {
 
   setWorldConfig(config) {
     this.worldConfig = config;
+    this.physics.setWorldConfig(config);
     this.cinematic = createWorldCinematic(config);
     if (this.mode === 'cinematic') {
       const p = this.cinematic.pose;
@@ -118,20 +123,29 @@ export class WorldCameraController {
 
   setMode(mode) {
     if (mode === this.mode) return;
-    if (this.mode === 'cinematic') {
-      this.syncAnglesFromTarget();
-    }
+    if (this.mode === 'cinematic') this.syncAnglesFromTarget();
     this.mode = mode;
     if (mode === 'cinematic') {
       this.cinematic.play();
     } else if (mode === 'walk') {
       const floor = Math.max(this.worldConfig.waterLevel ?? 0, sampleHeight(this.position[0], this.position[2], this.worldConfig));
       this.position[1] = floor + this.eyeHeight;
+      this.velocityY = 0;
+      this.grounded = true;
       this.fov = 60;
     } else {
       this.fov = 56;
     }
     this.onModeChange?.(mode);
+  }
+
+  applyState({ mode, position, yaw, pitch }) {
+    if (position && position.length === 3) this.position = [...position];
+    if (Number.isFinite(yaw)) this.yaw = yaw;
+    if (Number.isFinite(pitch)) this.pitch = clamp(pitch, -1.42, 1.42);
+    if (mode) this.setMode(mode);
+    const look = this.forwardVector();
+    this.target = [this.position[0] + look[0] * 12, this.position[1] + look[1] * 12, this.position[2] + look[2] * 12];
   }
 
   update(dt) {
@@ -144,6 +158,7 @@ export class WorldCameraController {
     }
 
     if (this.mode === 'cinematic') {
+      this.moving = false;
       const pose = this.cinematic.update(dt);
       this.position = [...pose.position];
       this.target = [...pose.target];
@@ -162,27 +177,31 @@ export class WorldCameraController {
     fwd[2] /= fLen;
     const right = [Math.cos(this.yaw), 0, -Math.sin(this.yaw)];
 
-    const moving = Math.abs(moveZ) + Math.abs(moveX) > 0;
-    this.position[0] += (fwd[0] * moveZ + right[0] * moveX) * step;
-    this.position[1] += (fwd[1] * moveZ + moveY) * step;
-    this.position[2] += (fwd[2] * moveZ + right[2] * moveX) * step;
+    this.moving = Math.abs(moveZ) + Math.abs(moveX) > 0;
+    const rawX = this.position[0] + (fwd[0] * moveZ + right[0] * moveX) * step;
+    const rawZ = this.position[2] + (fwd[2] * moveZ + right[2] * moveX) * step;
 
-    const water = this.worldConfig.waterLevel ?? 0;
-    const groundY = sampleHeight(this.position[0], this.position[2], this.worldConfig);
     if (this.mode === 'walk') {
-      if (moving) this.walkPhase += dt * (boost > 1 ? 11.5 : 7.5);
-      const bob = moving ? Math.sin(this.walkPhase) * 0.11 : 0;
-      const targetY = Math.max(groundY, water - 0.15) + this.eyeHeight + bob;
-      this.position[1] += (targetY - this.position[1]) * Math.min(1, dt * 10);
+      const [rx, rz] = this.physics.resolveMove(this.position, rawX, rawZ, this.eyeHeight, dt);
+      this.position[0] = rx;
+      this.position[2] = rz;
+      this.physics.stepVertical(this, dt, this.eyeHeight, this.input.pressed('up'));
+      if (this.moving && this.grounded) this.walkPhase += dt * (boost > 1 ? 11.5 : 7.5);
     } else {
+      this.position[0] = rawX;
+      this.position[2] = rawZ;
+      this.position[1] += (fwd[1] * moveZ + moveY) * step;
+      const water = this.worldConfig.waterLevel ?? 0;
+      const groundY = sampleHeight(this.position[0], this.position[2], this.worldConfig);
       const minY = Math.max(groundY + 1.6, water + 1.2);
       if (this.position[1] < minY) this.position[1] = minY;
     }
 
-    const lookFwd = [-Math.sin(this.yaw) * cp, sp, -Math.cos(this.yaw) * cp];
+    const lookFwd = this.forwardVector();
+    const bob = this.mode === 'walk' && this.moving && this.grounded ? Math.sin(this.walkPhase) * 0.1 : 0;
     this.target = [
       this.position[0] + lookFwd[0] * 12,
-      this.position[1] + lookFwd[1] * 12,
+      this.position[1] + bob + lookFwd[1] * 12,
       this.position[2] + lookFwd[2] * 12,
     ];
   }

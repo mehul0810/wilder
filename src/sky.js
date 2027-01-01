@@ -186,7 +186,16 @@ vec3 sampleAtmosphere(vec3 d, bool includeDiscAndClouds) {
       }
     }
 
-    // Layered sculpted drifting clouds with shaded slate bases & warm sunlit rims
+    // High-altitude wispy cirrus clouds catching distant sunlight
+    if (dir.y > 0.04) {
+      vec2 cirrusUv = dir.xz / (dir.y + 0.25) * 0.95 + vec2(uTime * 0.006, -uTime * 0.003);
+      float cir = skyFbm(cirrusUv * vec2(1.0, 2.6));
+      float cirMask = smoothstep(0.56, 0.86, cir) * (0.22 + 0.26 * uCloudCover) * smoothstep(0.04, 0.22, dir.y);
+      vec3 cirCol = mix(uSkyHorizon, uLightColor * 0.45 + vec3(0.55), 0.55);
+      sky = mix(sky, cirCol, cirMask * 0.5);
+    }
+
+    // Layered sculpted drifting cumulus clouds with shaded slate bases & warm sunlit rims
     if (dir.y > 0.02 && uCloudCover > 0.01) {
       vec2 cloudUv = dir.xz / (dir.y + 0.14) * 1.65;
       vec2 drift = vec2(uTime * 0.016, uTime * 0.007);
@@ -199,7 +208,7 @@ vec3 sampleAtmosphere(vec3 d, bool includeDiscAndClouds) {
       float selfShadow = clamp(1.0 - (nSun - n1) * 3.8, 0.16, 1.2);
       float heightTint = smoothstep(0.35, 0.85, n1);
 
-      vec3 cloudShadow = mix(uSkyZenith, uSkyHorizon, 0.22) * 0.65;
+      vec3 cloudShadow = mix(uSkyZenith, uSkyHorizon, 0.22) * (0.48 + 0.2 * (1.0 - uCloudCover * 0.45));
       vec3 cloudLit = mix(cloudShadow, uSkyHorizon * 0.95 + uLightColor * 0.42, selfShadow * (0.45 + 0.55 * heightTint));
       cloudLit += mieTint * pow(mu, 5.0) * 0.9 * (1.0 - density * 0.45);
       float fadeHorizon = smoothstep(0.02, 0.19, dir.y);

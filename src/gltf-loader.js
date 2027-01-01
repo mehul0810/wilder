@@ -238,6 +238,9 @@ export class GltfLoader {
   parse(json, buffers) {
     if (json?.asset?.version?.split('.')[0] !== '2')
       throw new Error('Only glTF 2.x assets are supported');
+    if (Array.isArray(json.extensionsRequired) && json.extensionsRequired.includes('KHR_texture_basisu')) {
+      throw new Error('KHR_texture_basisu (KTX2) requires an external decoder plugin');
+    }
     const materials = (json.materials ?? []).map((m, i) => {
       const p = m.pbrMetallicRoughness ?? {},
         textures = {};
@@ -251,20 +254,17 @@ export class GltfLoader {
           if ((ref.texCoord ?? 0) !== 0)
             throw new Error('Only TEXCOORD_0 is supported');
           const t = json.textures?.[ref.index],
+            sampler = json.samplers?.[t?.sampler],
             image = json.images?.[t?.source];
           if (!image) throw new Error('Missing core texture image');
-          if (image?.uri)
-            textures[slot] = {
-              uri: image.uri,
-              encoding:
-                slot === 'baseColor' || slot === 'emissive' ? 'srgb' : 'linear',
-            };
+          const meta = {
+            encoding: slot === 'baseColor' || slot === 'emissive' ? 'srgb' : 'linear',
+            wrapS: sampler?.wrapS ?? null,
+            wrapT: sampler?.wrapT ?? null,
+          };
+          if (image?.uri) textures[slot] = { uri: image.uri, ...meta };
           else if (image?.bufferView !== undefined)
-            textures[slot] = {
-              uri: `gltf-buffer-view:${image.bufferView}`,
-              encoding:
-                slot === 'baseColor' || slot === 'emissive' ? 'srgb' : 'linear',
-            };
+            textures[slot] = { uri: `gltf-buffer-view:${image.bufferView}`, ...meta };
         }
       return createPbrMaterial({
         name: m.name ?? `Material ${i}`,
@@ -273,6 +273,8 @@ export class GltfLoader {
         roughnessFactor: p.roughnessFactor ?? 1,
         emissiveFactor: m.emissiveFactor ?? [0, 0, 0],
         alphaMode: m.alphaMode ?? 'OPAQUE',
+        alphaCutoff: m.alphaCutoff ?? 0.5,
+        normalScale: m.normalTexture?.scale ?? 1.0,
         textures,
       });
     });

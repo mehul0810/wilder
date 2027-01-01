@@ -1,6 +1,7 @@
 /**
- * Chunked open-world terrain streaming with multi-LOD skirted meshes,
- * deterministic prop instancing, per-frame build budgets, and eviction lifecycle.
+ * Chunked open-world terrain streaming with multi-LOD skirted meshes, AABB bounds,
+ * optional Web Worker off-thread generation, deterministic prop instancing,
+ * heightmap baking for real water depth/foam, per-frame budgets, and eviction lifecycle.
  */
 
 import { DEFAULT_WORLD_CONFIG, sampleHeight, sampleNormal } from './noise.js';
@@ -17,7 +18,51 @@ export function chooseChunkLod(distanceMeters, lodScale = 1.0) {
 }
 
 /**
- * Build a skirted terrain chunk mesh in world space (positions, normals, uvs, indices).
+ * Compute world-space AABB for a positions array.
+ */
+export function computeBounds(positions) {
+  const min = [Infinity, Infinity, Infinity];
+  const max = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < positions.length; i += 3) {
+    if (positions[i] < min[0]) min[0] = positions[i];
+    if (positions[i + 1] < min[1]) min[1] = positions[i + 1];
+    if (positions[i + 2] < min[2]) min[2] = positions[i + 2];
+    if (positions[i] > max[0]) max[0] = positions[i];
+    if (positions[i + 1] > max[1]) max[1] = positions[i + 1];
+    if (positions[i + 2] > max[2]) max[2] = positions[i + 2];
+  }
+  return { min, max };
+}
+
+/**
+ * Bake a centered RGBA8 heightfield grid (R/G = 16-bit encoded height in [-40, 120]m)
+ * for exact water depth, Beer-Lambert absorption, shoreline foam, and wet rock bands.
+ */
+export function buildHeightmapRGBA(centerX, centerZ, span = 640, size = 192, config = DEFAULT_WORLD_CONFIG) {
+  const data = new Uint8Array(size * size * 4);
+  const minH = -40;
+  const maxH = 120;
+  const range = maxH - minH;
+  const half = span * 0.5;
+  for (let z = 0; z < size; z++) {
+    const wz = centerZ - half + (z / (size - 1)) * span;
+    for (let x = 0; x < size; x++) {
+      const wx = centerX - half + (x / (size - 1)) * span;
+      const h = sampleHeight(wx, wz, config);
+      const norm = Math.max(0, Math.min(1, (h - minH) / range));
+      const v16 = Math.round(norm * 65535);
+      const idx = (z * size + x) * 4;
+      data[idx] = (v16 >> 8) & 255;
+      data[idx + 1] = v16 & 255;
+      data[idx + 2] = 0;
+      data[idx + 3] = 255;
+    }
+  }
+  return { data, size, centerX, centerZ, span, minH, maxH };
+}
+
+/**
+ * Build a skirted terrain chunk mesh in world space (positions, normals, uvs, indices, bounds).
  * Downward skirts around all four borders eliminate cracks between neighboring LOD tiers.
  */
 export function buildChunkMesh(cx, cz, chunkSize, segments, config = DEFAULT_WORLD_CONFIG) {
@@ -26,7 +71,6 @@ export function buildChunkMesh(cx, cz, chunkSize, segments, config = DEFAULT_WOR
   const step = chunkSize / segments;
   const row = segments + 1;
   const surfaceVerts = row * row;
-  // 4 border skirts, each having `row` vertices dropped downward.
   const skirtVerts = row * 4;
   const totalVerts = surfaceVerts + skirtVerts;
 
@@ -62,7 +106,6 @@ export function buildChunkMesh(cx, cz, chunkSize, segments, config = DEFAULT_WOR
     for (let gx = 0; gx < segments; gx++) {
       const a = gz * row + gx;
       const b = a + row;
-      // CCW upward-facing winding in right-handed Y-up coordinates
       indices[ptr++] = a;
       indices[ptr++] = b;
       indices[ptr++] = a + 1;
@@ -110,12 +153,12 @@ export function buildChunkMesh(cx, cz, chunkSize, segments, config = DEFAULT_WOR
     }
   };
 
-  addSkirt((i) => i, true); // North edge (z = z0)
-  addSkirt((i) => segments * row + i, false); // South edge (z = z0 + size)
-  addSkirt((i) => i * row, false); // West edge (x = x0)
-  addSkirt((i) => i * row + segments, true); // East edge (x = x0 + size)
+  addSkirt((i) => i, true);
+  addSkirt((i) => segments * row + i, false);
+  addSkirt((i) => i * row, false);
+  addSkirt((i) => i * row + segments, true);
 
-  return { positions, normals, uvs, indices };
+  return { positions, normals, uvs, indices, bounds: computeBounds(positions) };
 }
 
 export class WorldStreamer {
@@ -124,14 +167,33 @@ export class WorldStreamer {
     config = DEFAULT_WORLD_CONFIG,
     maxBuildsPerFrame = 4,
     onEvictChunk = null,
+    useWorker = false,
   } = {}) {
     this.chunkSize = chunkSize;
     this.config = { ...DEFAULT_WORLD_CONFIG, ...config };
     this.maxBuildsPerFrame = maxBuildsPerFrame;
     this.onEvictChunk = onEvictChunk;
     this.chunks = new Map();
+    this.pending = new Map(); // key -> job meta
     this.evictedCount = 0;
     this.lastBuildMs = 0;
+    this.jobSeq = 0;
+    this.worker = null;
+    this.generation = 0;
+
+    if (useWorker && typeof Worker !== 'undefined') {
+      try {
+        this.worker = new Worker(new URL('./world-worker.js', import.meta.url), { type: 'module' });
+        this.worker.onmessage = (e) => this.handleWorkerResult(e.data);
+        this.worker.onerror = () => {
+          this.worker?.terminate();
+          this.worker = null;
+          this.pending.clear();
+        };
+      } catch {
+        this.worker = null;
+      }
+    }
   }
 
   key(cx, cz) {
@@ -144,17 +206,48 @@ export class WorldStreamer {
   }
 
   clear() {
+    this.generation++;
+    this.pending.clear();
     for (const chunk of this.chunks.values()) {
       this.onEvictChunk?.(chunk);
     }
     this.chunks.clear();
   }
 
+  handleWorkerResult(msg) {
+    const key = this.key(msg.cx, msg.cz);
+    const job = this.pending.get(key);
+    if (!job || job.id !== msg.id || job.generation !== this.generation) return;
+    this.pending.delete(key);
+
+    const existing = this.chunks.get(key);
+    const mesh = msg.mesh ? { ...msg.mesh, bounds: computeBounds(msg.mesh.positions) } : existing?.mesh;
+    if (!mesh) return;
+    const props = msg.props ?? existing?.props ?? null;
+
+    if (existing && existing.mesh !== mesh) {
+      this.onEvictChunk?.(existing);
+    }
+    this.chunks.set(key, {
+      key,
+      cx: msg.cx,
+      cz: msg.cz,
+      lod: msg.lod,
+      distance: job.dist,
+      mesh,
+      bounds: mesh.bounds,
+      props,
+      densityKey: job.wantsProps ? job.densityKey : -1,
+      triangles: mesh.indices.length / 3,
+      version: (existing?.version ?? 0) + 1,
+    });
+  }
+
   /**
    * Update resident chunks around world camera position (x, z).
-   * Respects `maxBuildsPerFrame` after initial warm start so streaming stays hitch-free.
+   * Dispatches off-thread jobs when Web Worker is enabled (except `immediate` warm start).
    */
-  update(camX, camZ, { viewRadius = 4, lodScale = 1.0, propDensity = 0.85, propDistance = 150, immediate = false } = {}) {
+  update(camX, camZ, { viewRadius = 4, lodScale = 1.0, propDensity = 0.85, propDistance = 195, immediate = false } = {}) {
     const t0 = typeof performance !== 'undefined' ? performance.now() : 0;
     const centerX = Math.floor(camX / this.chunkSize);
     const centerZ = Math.floor(camZ / this.chunkSize);
@@ -167,13 +260,12 @@ export class WorldStreamer {
         const chunkCenterX = (cx + 0.5) * this.chunkSize;
         const chunkCenterZ = (cz + 0.5) * this.chunkSize;
         const dist = Math.hypot(chunkCenterX - camX, chunkCenterZ - camZ);
-        if (dist > (viewRadius + 0.6) * this.chunkSize) continue;
+        if (dist > (viewRadius + 0.65) * this.chunkSize) continue;
         const lod = chooseChunkLod(dist, lodScale);
         needed.push({ cx, cz, key: this.key(cx, cz), dist, lod });
       }
     }
 
-    // Prioritize closest chunks first so foreground detail always streams in immediately.
     needed.sort((a, b) => a.dist - b.dist);
 
     const budget = immediate ? Infinity : this.maxBuildsPerFrame;
@@ -183,11 +275,36 @@ export class WorldStreamer {
     for (const item of needed) {
       activeKeys.add(item.key);
       const existing = this.chunks.get(item.key);
-      const wantsProps = item.dist <= propDistance + this.chunkSize * 0.6;
+      const wantsProps = item.dist <= propDistance + this.chunkSize * 1.4;
       const densityKey = Math.round(propDensity * 10);
 
       if (existing && existing.lod === item.lod && (!wantsProps || existing.densityKey === densityKey)) {
         existing.distance = item.dist;
+        continue;
+      }
+
+      if (this.worker && !immediate) {
+        if (this.pending.has(item.key) || this.pending.size >= 8) continue;
+        const id = ++this.jobSeq;
+        this.pending.set(item.key, {
+          id,
+          generation: this.generation,
+          dist: item.dist,
+          wantsProps,
+          densityKey,
+        });
+        this.worker.postMessage({
+          id,
+          cx: item.cx,
+          cz: item.cz,
+          chunkSize: this.chunkSize,
+          lod: item.lod,
+          config: this.config,
+          needMesh: !existing || existing.lod !== item.lod,
+          wantsProps: wantsProps && (!existing || existing.densityKey !== densityKey || !existing.props),
+          density: propDensity,
+        });
+        built++;
         continue;
       }
 
@@ -218,14 +335,15 @@ export class WorldStreamer {
         lod: item.lod,
         distance: item.dist,
         mesh,
+        bounds: mesh.bounds,
         props,
         densityKey: wantsProps ? densityKey : -1,
         triangles: mesh.indices.length / 3,
+        version: (existing?.version ?? 0) + 1,
       });
       built++;
     }
 
-    // Hysteresis ring prevents thrashing when walking back and forth across a chunk border.
     const evictDist = (viewRadius + 1.25) * this.chunkSize;
     for (const [key, chunk] of this.chunks) {
       if (activeKeys.has(key)) continue;
@@ -234,6 +352,7 @@ export class WorldStreamer {
       if (Math.hypot(chunkCenterX - camX, chunkCenterZ - camZ) > evictDist) {
         this.onEvictChunk?.(chunk);
         this.chunks.delete(key);
+        this.pending.delete(key);
         this.evictedCount++;
       }
     }
@@ -270,6 +389,14 @@ export class WorldStreamer {
       evicted: this.evictedCount,
       estimatedMB: Number((bytes / (1024 * 1024)).toFixed(2)),
       lastBuildMs: Number(this.lastBuildMs.toFixed(2)),
+      workerActive: !!this.worker,
+      pendingJobs: this.pending.size,
     };
+  }
+
+  dispose() {
+    this.worker?.terminate();
+    this.worker = null;
+    this.clear();
   }
 }

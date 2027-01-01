@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULT_WORLD_CONFIG } from './noise.js';
 import { scatterChunkProps } from './props.js';
-import { buildChunkMesh, chooseChunkLod, LOD_SEGMENTS, WorldStreamer } from './world.js';
+import { buildChunkMesh, buildHeightmapRGBA, chooseChunkLod, LOD_SEGMENTS, WorldStreamer } from './world.js';
 
 test('chooseChunkLod selects finer detail near camera and respects lodScale', () => {
   assert.equal(chooseChunkLod(10, 1.0), 0);
@@ -13,7 +13,7 @@ test('chooseChunkLod selects finer detail near camera and respects lodScale', ()
   assert.equal(chooseChunkLod(120, 2.0), 0);
 });
 
-test('buildChunkMesh produces finite skirted geometry with valid triangle indices', () => {
+test('buildChunkMesh produces finite skirted geometry, AABB bounds, and valid indices', () => {
   const segs = LOD_SEGMENTS[2];
   const mesh = buildChunkMesh(1, -2, 64, segs, DEFAULT_WORLD_CONFIG);
   const vertCount = mesh.positions.length / 3;
@@ -25,15 +25,23 @@ test('buildChunkMesh produces finite skirted geometry with valid triangle indice
   assert.equal(mesh.indices.length % 3, 0);
   assert.ok(mesh.positions.every(Number.isFinite));
   assert.ok(mesh.indices.every((idx) => idx < vertCount));
+  assert.ok(mesh.bounds.min[0] <= mesh.bounds.max[0]);
+  assert.ok(mesh.bounds.min[1] < mesh.bounds.max[1]);
 });
 
-test('scatterChunkProps is deterministic and respects density stride', () => {
+test('scatterChunkProps is deterministic and includes reeds and impostors', () => {
   const a = scatterChunkProps(0, -1, 64, DEFAULT_WORLD_CONFIG, { density: 0.8 });
   const b = scatterChunkProps(0, -1, 64, DEFAULT_WORLD_CONFIG, { density: 0.8 });
-  for (const key of ['pine', 'oak', 'rock', 'grass']) {
+  for (const key of ['pine', 'oak', 'rock', 'grass', 'reeds', 'impostor']) {
     assert.deepEqual(a[key], b[key]);
     assert.equal(a[key].length % 8, 0);
   }
+});
+
+test('buildHeightmapRGBA encodes bounded heightfield grid', () => {
+  const hm = buildHeightmapRGBA(0, 0, 256, 32, DEFAULT_WORLD_CONFIG);
+  assert.equal(hm.data.length, 32 * 32 * 4);
+  assert.equal(hm.data[3], 255);
 });
 
 test('WorldStreamer respects per-frame build budget and evicts far chunks', () => {

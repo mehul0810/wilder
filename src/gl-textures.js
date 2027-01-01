@@ -46,6 +46,8 @@ export class MaterialTextures {
                 gl.UNSIGNED_BYTE,
                 image,
               );
+              if (ref.wrapS) gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, ref.wrapS);
+              if (ref.wrapT) gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, ref.wrapT);
               gl.generateMipmap(gl.TEXTURE_2D);
               if (gl.getError() !== gl.NO_ERROR)
                 throw new Error('Texture upload failed');

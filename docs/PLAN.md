@@ -31,10 +31,15 @@ Make browser game creation faster through reusable systems and editor tooling, w
 | glTF / GLB scene import | Geometry, material factors and four sampled maps | Import representative real-world glTF 2 assets with texture, transform, and malformed-file checks |
 | Shadow maps | Initial directional map with 3×3 filtering | Verify acne, bias, and cost on diverse scenes and GPUs |
 | Environment lighting | Prefiltered LDR panorama and procedural fallback | Validate HDR, filtering quality and physical GPU costs |
-| Open-world streaming | Implemented | `WorldStreamer` streams skirted 4-LOD terrain chunks (`32×32`..`6×6`) with per-frame build budgets and hysteresis eviction |
-| Adaptive dynamic detail | Implemented | `AdaptiveDetailController` scales resolution, chunk radius, LOD rings, prop density/distance, shadows, and bloom from rolling p90 frame time |
-| Atmospheric sky & water | Implemented | Rayleigh/Mie sky, 24h sun/moon ephemeris, clouds, night stars, aerial height fog, reflective animated water |
-| HDR post-processing | Implemented | `RGBA16F` offscreen target (`RGBA8` fallback), separable Gaussian bloom, ACES filmic tone mapping, vignette |
+| Open-world streaming | Implemented | `WorldStreamer` streams skirted 4-LOD terrain chunks (`32×32`..`6×6`) via optional Web Worker (`world-worker.js`) with AABBs & hysteresis eviction |
+| Adaptive dynamic detail | Implemented | `AdaptiveDetailController` scales resolution, chunk radius, LOD rings, prop density/distance, shadows, and bloom from `max(CPU, GPU)` p90 |
+| Atmospheric sky & weather | Implemented | Rayleigh/Mie sky, dual-layer cirrus+cumulus clouds, crepuscular shafts, `clear`/`overcast`/`mist`/`rain`/`snow` + 3D particle pass |
+| Water & cliffs | Implemented | Heightmap-driven real water depth, Beer-Lambert absorption, animated shoreline foam, wet-shore sheen, and triplanar cliff strata |
+| Foliage & impostors | Implemented | Soft bent-normal pines/oaks, shoreline reeds, snow-dusted high-altitude foliage, batched instancing, and far-forest cross-quad impostors |
+| HDR post-processing | Implemented | `RGBA16F` offscreen target (`RGBA8` fallback), separable bloom, crepuscular shafts, ACES tone mapping, vignette, and toggleable FXAA |
+| Physics & audio | Implemented | Replaceable `TerrainPhysics` (slope slide, gravity/jump, prop colliders, raycast) and opt-in procedural Web Audio soundscape |
+| Scene format & glTF | Implemented | Versioned JSON save/load, URL query vista presets, in-world `.glb`/`.gltf` placement, `MASK`/`BLEND`, `normalScale`, sampler wrapping |
+| WebGPU backend | Experimental | `src/webgpu-renderer.js` satisfies the renderer contract (`webgpu → webgl2 → canvas2d`); unverified on physical WebGPU hardware |
 | Photorealism | Long-term | Visual quality target paired with authored assets and device-specific GPU frame budgets |
 
 ## Milestones

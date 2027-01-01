@@ -1,10 +1,16 @@
 import { GameEngine, Scene, Canvas2DRenderer } from './engine.js';
+import { WebGPURenderer } from './webgpu-renderer.js';
 import { WebGL2Renderer } from './webgl2-renderer.js';
 import { AdaptiveDetailController } from './adaptive-detail.js';
 import { DEFAULT_WORLD_CONFIG, sampleBiome, sampleHeight } from './noise.js';
-import { WorldStreamer } from './world.js';
+import { buildHeightmapRGBA, WorldStreamer } from './world.js';
 import { createPropArchetypes } from './props.js';
 import { TIME_PRESETS } from './sky.js';
+import { WeatherSystem } from './weather.js';
+import { TerrainPhysics } from './physics.js';
+import { AmbientAudio } from './audio.js';
+import { GltfLoader } from './gltf-loader.js';
+import { deserializeWorldState, encodeWorldParams, parseWorldParams, serializeWorldState } from './scene-format.js';
 import { WorldCameraController } from './world-controller.js';
 import { planeMesh } from './mesh.js';
 
@@ -13,6 +19,7 @@ const hudStats = document.querySelector('#telemetry');
 const hudBadge = document.querySelector('#badge');
 const modeSelect = document.querySelector('#quality-mode');
 const camSelect = document.querySelector('#camera-mode');
+const weatherSelect = document.querySelector('#weather-mode');
 const timeSlider = document.querySelector('#time-slider');
 const timeLabel = document.querySelector('#time-label');
 const timeToggle = document.querySelector('#time-play');
@@ -21,34 +28,57 @@ const fogSlider = document.querySelector('#fog-slider');
 const windSlider = document.querySelector('#wind-slider');
 const exposureSlider = document.querySelector('#exposure-slider');
 const waterSlider = document.querySelector('#water-slider');
+const fxaaToggle = document.querySelector('#fxaa-toggle');
+const bloomToggle = document.querySelector('#bloom-toggle');
+const audioBtn = document.querySelector('#audio-toggle');
 const seedBtn = document.querySelector('#new-seed');
+const placeGltfInput = document.querySelector('#place-gltf');
+const shareBtn = document.querySelector('#copy-vista');
+const saveBtn = document.querySelector('#save-scene');
+const loadInput = document.querySelector('#load-scene');
 const panelToggle = document.querySelector('#panel-toggle');
 const panel = document.querySelector('#hud-panel');
 const seedReadout = document.querySelector('#seed-label');
 
-const worldConfig = { ...DEFAULT_WORLD_CONFIG };
-const detailController = new AdaptiveDetailController('adaptive', { targetFps: 60 });
+// Hydrate initial settings from URL query params (?seed=...&hour=...&mode=...&weather=...&cam=...&water=...)
+const urlParams = parseWorldParams(globalThis.location?.search ?? '');
+const worldConfig = {
+  ...DEFAULT_WORLD_CONFIG,
+  seed: urlParams.seed ?? DEFAULT_WORLD_CONFIG.seed,
+  waterLevel: urlParams.waterLevel ?? DEFAULT_WORLD_CONFIG.waterLevel,
+};
+const detailController = new AdaptiveDetailController(urlParams.mode ?? 'adaptive', { targetFps: 60 });
+const weather = new WeatherSystem(urlParams.weather ?? 'clear');
+const physics = new TerrainPhysics(worldConfig);
+const audio = new AmbientAudio();
 const atmosphere = {
-  hour: 16.95, // Golden late-afternoon light right on launch for strong shadows & atmospheric warmth
+  hour: urlParams.hour ?? 16.95,
   azimuth: 232,
-  cloudCover: 0.44,
-  fogDensity: 0.0021,
-  windSpeed: 1.0,
+  cloudCover: weather.current.cloudCover,
+  fogDensity: weather.current.fogDensity,
+  windSpeed: weather.current.windSpeed,
+  wetness: weather.current.wetness,
+  sunDim: weather.current.sunDim,
+  precipitation: weather.current.precipitation,
+  precipKind: weather.current.precipKind,
   waterLevel: worldConfig.waterLevel,
   exposure: 1.02,
   time: 0,
 };
 let playTimeCycle = false;
+let manualWeatherOverride = false;
+const placedMeta = [];
+const placedReleases = [];
+const placedIds = [];
 
 const scene = new Scene();
 const camera = new WorldCameraController(canvas, worldConfig, {
-  mode: 'cinematic',
-  onModeChange: (m) => {
-    camSelect.value = m;
-  },
+  mode: urlParams.cam ?? 'cinematic',
+  physics,
+  onModeChange: (m) => { camSelect.value = m; },
 });
 
-const renderer = new WebGL2Renderer({
+const glRenderer = new WebGL2Renderer({
   camera,
   quality: 'ultra',
   shadows: true,
@@ -56,8 +86,10 @@ const renderer = new WebGL2Renderer({
   atmosphere,
   fogEnabled: true,
   bloom: true,
+  fxaa: true,
   far: 1200,
 });
+const gpuRenderer = new WebGPURenderer({ camera, quality: 'ultra', atmosphere });
 
 const terrainMaterial = {
   name: 'WorldTerrain',
@@ -75,7 +107,12 @@ const waterMaterial = {
 };
 
 const archetypes = createPropArchetypes();
+const propKeys = Object.keys(archetypes);
 const chunkEntityIds = new Map();
+const batchedPropIds = new Map(); // kind -> entityId
+const batchedPropArrays = new Map(); // kind -> Float32Array
+let lastChunkSignature = '';
+
 const waterPlane = planeMesh();
 const waterEntityId = scene.add({
   mesh: waterPlane,
@@ -86,62 +123,103 @@ const waterEntityId = scene.add({
 });
 
 function releaseChunkEntities(chunk) {
-  const ids = chunkEntityIds.get(chunk.key);
-  if (ids) {
-    for (const id of ids) scene.remove(id);
+  const id = chunkEntityIds.get(chunk.key);
+  if (id !== undefined) {
+    scene.remove(id);
     chunkEntityIds.delete(chunk.key);
   }
-  renderer.releaseMesh(chunk.mesh);
-  if (chunk.props) {
-    for (const arr of Object.values(chunk.props)) renderer.releaseInstances(arr);
-  }
+  physics.removeChunkColliders(chunk.key);
+  glRenderer.releaseMesh(chunk.mesh);
 }
 
 const streamer = new WorldStreamer({
   chunkSize: 64,
   config: worldConfig,
   maxBuildsPerFrame: 4,
+  useWorker: true,
   onEvictChunk: releaseChunkEntities,
 });
 
-function syncChunkEntities() {
-  for (const chunk of streamer.chunks.values()) {
-    const existing = chunkEntityIds.get(chunk.key);
-    const sig = `${chunk.lod}:${chunk.densityKey}`;
-    if (existing && existing.sig === sig) continue;
-    if (existing) {
-      for (const id of existing) scene.remove(id);
+let lastHmCenter = [Infinity, Infinity];
+function refreshHeightmap(force = false) {
+  const px = camera.position[0];
+  const pz = camera.position[2];
+  if (!force && Math.hypot(px - lastHmCenter[0], pz - lastHmCenter[1]) < 48) return;
+  lastHmCenter = [px, pz];
+  const hm = buildHeightmapRGBA(px, pz, 640, 192, worldConfig);
+  glRenderer.setHeightmap(hm);
+}
+
+function rebuildPropBatches() {
+  for (const kind of propKeys) {
+    let total = 0;
+    for (const chunk of streamer.chunks.values()) {
+      const arr = chunk.props?.[kind];
+      if (arr && arr.length >= 8) total += arr.length;
     }
-    const ids = [];
-    ids.sig = sig;
-    ids.push(
-      scene.add({
-        mesh: chunk.mesh,
-        material: terrainMaterial,
-        position: [0, 0, 0],
-        scale: [1, 1, 1],
-      }),
-    );
-    if (chunk.props) {
-      const center = [
-        (chunk.cx + 0.5) * streamer.chunkSize,
-        (chunk.cz + 0.5) * streamer.chunkSize,
-      ];
-      for (const [kind, instances] of Object.entries(chunk.props)) {
-        if (!instances || instances.length < 8) continue;
-        const arch = archetypes[kind];
-        ids.push(
-          scene.add({
-            mesh: arch.mesh,
-            material: arch.material,
-            instances,
-            chunkCenter: center,
-            castShadow: arch.castShadow,
-          }),
-        );
+    const prevArr = batchedPropArrays.get(kind);
+    const prevId = batchedPropIds.get(kind);
+    if (prevId !== undefined) scene.remove(prevId);
+    if (prevArr) glRenderer.releaseInstances(prevArr);
+    batchedPropArrays.delete(kind);
+    batchedPropIds.delete(kind);
+
+    if (total < 8) continue;
+    const merged = new Float32Array(total);
+    let offset = 0;
+    const min = [Infinity, Infinity, Infinity];
+    const max = [-Infinity, -Infinity, -Infinity];
+    for (const chunk of streamer.chunks.values()) {
+      const arr = chunk.props?.[kind];
+      if (!arr || arr.length < 8) continue;
+      merged.set(arr, offset);
+      offset += arr.length;
+      if (chunk.bounds) {
+        for (let a = 0; a < 3; a++) {
+          if (chunk.bounds.min[a] < min[a]) min[a] = chunk.bounds.min[a];
+          if (chunk.bounds.max[a] > max[a]) max[a] = chunk.bounds.max[a];
+        }
       }
     }
-    chunkEntityIds.set(chunk.key, ids);
+    max[1] += 18;
+    const arch = archetypes[kind];
+    const id = scene.add({
+      mesh: arch.mesh,
+      material: arch.material,
+      instances: merged,
+      bounds: Number.isFinite(min[0]) ? { min, max } : null,
+      castShadow: arch.castShadow,
+    });
+    batchedPropArrays.set(kind, merged);
+    batchedPropIds.set(kind, id);
+  }
+}
+
+function syncChunkEntities() {
+  let changed = false;
+  let sig = '';
+  for (const chunk of streamer.chunks.values()) {
+    const v = `${chunk.key}:${chunk.version}`;
+    sig += v + ';';
+    const existingId = chunkEntityIds.get(chunk.key);
+    const existing = existingId !== undefined ? scene.entities.get(existingId) : null;
+    if (existing && existing.chunkVersion === chunk.version) continue;
+    if (existingId !== undefined) scene.remove(existingId);
+    const id = scene.add({
+      mesh: chunk.mesh,
+      material: terrainMaterial,
+      bounds: chunk.bounds,
+      chunkVersion: chunk.version,
+      position: [0, 0, 0],
+      scale: [1, 1, 1],
+    });
+    chunkEntityIds.set(chunk.key, id);
+    physics.setChunkColliders(chunk.key, chunk.props);
+    changed = true;
+  }
+  if (changed || sig !== lastChunkSignature) {
+    lastChunkSignature = sig;
+    rebuildPropBatches();
   }
 }
 
@@ -156,16 +234,13 @@ function fallback(ctx) {
   ctx.fillRect(0, 0, 960, 540);
   ctx.fillStyle = '#e5edf0';
   ctx.font = '24px system-ui';
-  ctx.fillText('WebGL2 is unavailable on this browser.', 40, 96);
+  ctx.fillText('WebGL2 and WebGPU are unavailable on this browser.', 40, 96);
   ctx.font = '15px system-ui';
-  ctx.fillText('Open-world 3D rendering requires WebGL2; Canvas 2D fallback is active.', 40, 130);
+  ctx.fillText('Canvas 2D fallback is active.', 40, 130);
 }
 
-// Initial warm-start world population right around the launch camera vista.
-streamer.update(camera.position[0], camera.position[2], {
-  ...detailController.settings(),
-  immediate: true,
-});
+// Initial synchronous warm-start around launch camera vista.
+streamer.update(camera.position[0], camera.position[2], { ...detailController.settings(), immediate: true });
 syncChunkEntities();
 
 let hudTimer = 0;
@@ -177,9 +252,23 @@ scene.addSystem({
       timeSlider.value = atmosphere.hour.toFixed(2);
       timeLabel.textContent = formatHour(atmosphere.hour);
     }
+
+    const wState = weather.update(dt);
+    if (!manualWeatherOverride) {
+      atmosphere.cloudCover = wState.cloudCover;
+      atmosphere.fogDensity = wState.fogDensity;
+      atmosphere.windSpeed = wState.windSpeed;
+      cloudSlider.value = wState.cloudCover.toFixed(2);
+      fogSlider.value = wState.fogDensity.toFixed(4);
+      windSlider.value = wState.windSpeed.toFixed(2);
+    }
+    atmosphere.wetness = wState.wetness;
+    atmosphere.sunDim = wState.sunDim;
+    atmosphere.precipitation = wState.precipitation;
+    atmosphere.precipKind = wState.precipKind;
+
     camera.update(dt);
 
-    // Keep water plane centered on camera X/Z so horizon stays seamless.
     const waterEntity = scene.entities.get(waterEntityId);
     if (waterEntity) {
       waterEntity.position[0] = camera.position[0];
@@ -187,60 +276,98 @@ scene.addSystem({
       waterEntity.position[2] = camera.position[2];
     }
 
+    refreshHeightmap(false);
     const d = detailController.settings();
     streamer.update(camera.position[0], camera.position[2], d);
     syncChunkEntities();
+
+    const px = camera.position[0];
+    const pz = camera.position[2];
+    const groundH = sampleHeight(px, pz, worldConfig);
+    const biome = sampleBiome(px, pz, worldConfig, groundH);
+    audio.update({
+      dt,
+      altitude: camera.position[1] - worldConfig.waterLevel,
+      windSpeed: atmosphere.windSpeed,
+      waterDist: Math.max(0, groundH - worldConfig.waterLevel),
+      rainAmount: atmosphere.precipKind === 'rain' ? atmosphere.precipitation : 0,
+      moving: camera.moving && camera.mode === 'walk',
+      biome,
+    });
 
     hudTimer += dt;
     if (hudTimer >= 0.25) {
       hudTimer = 0;
       const m = engine.loop?.metrics() ?? { fps: 0, p95: 0 };
       const ws = streamer.stats();
-      const rs = renderer.renderStats;
-      const px = camera.position[0];
-      const pz = camera.position[2];
-      const groundH = sampleHeight(px, pz, worldConfig);
-      const biome = sampleBiome(px, pz, worldConfig, groundH);
+      const rs = selected === 'webgpu' ? gpuRenderer.renderStats : glRenderer.renderStats;
       const adapterLabel = rs.software ? 'software renderer' : 'hardware GPU';
-      hudBadge.textContent = `${m.fps} FPS · ${d.mode.toUpperCase()} · ${Math.round(d.resolutionScale * 100)}% · ${ws.chunksLoaded} chunks · ${biome}`;
+      const gpuLine = rs.gpuMs !== null && rs.gpuMs !== undefined ? ` · GPU ${rs.gpuMs.toFixed(2)} ms` : '';
+      hudBadge.textContent = `${m.fps} FPS · ${d.mode.toUpperCase()} · ${rs.drawCalls} calls · ${weather.presetName} · ${biome}`;
       hudStats.textContent = [
         `Renderer: ${selected} (${rs.hdr ? 'HDR RGBA16F' : 'RGBA8'} · ${adapterLabel})`,
-        `Adapter: ${rs.gpu.slice(0, 62)}`,
-        `Frame: ${m.fps} FPS · p95 ${m.p95.toFixed(2)} ms · ${canvas.width}×${canvas.height} (cap ${d.maxOutput})`,
+        `Adapter: ${String(rs.gpu).slice(0, 62)}`,
+        `Frame: ${m.fps} FPS · p95 ${m.p95.toFixed(2)} ms${gpuLine} · ${canvas.width}×${canvas.height}`,
         `Adaptive: detail ${Math.round(d.detailFactor * 100)}% · res ${Math.round(d.resolutionScale * 100)}% (${d.lastAction}, #${d.adjustments})`,
-        `World: ${ws.chunksLoaded} chunks · LOD [${ws.lodCounts.join('/')}] · evicted ${ws.evicted}`,
+        `World: ${ws.chunksLoaded} ch · LOD [${ws.lodCounts.join('/')}] · ${ws.workerActive ? `worker(${ws.pendingJobs})` : 'sync'} · ev ${ws.evicted}`,
         `Budgets: view ${d.viewRadius} ch · LOD ×${d.lodScale} · props ${Math.round(d.propDensity * 100)}% @ ${d.propDistance}m`,
-        `Shadows: 2-cascade CSM ${rs.shadowSize}px @ ${d.shadowDistance}m · bloom ${d.bloomEnabled ? 'on' : 'off'}`,
+        `Post: CSM ${rs.shadowSize}px · bloom ${d.bloomEnabled && glRenderer.bloomEnabled ? 'on' : 'off'} · FXAA ${glRenderer.fxaaEnabled ? 'on' : 'off'}`,
         `Draw: ${rs.drawCalls} calls · ${rs.triangles.toLocaleString()} tris · ${rs.instances.toLocaleString()} inst · ${rs.culled} culled`,
-        `Memory (CPU est.): ${ws.estimatedMB} MB · build ${ws.lastBuildMs} ms`,
+        `Weather: ${weather.presetName} (wet ${Math.round(wState.wetness * 100)}%) · Memory: ${ws.estimatedMB} MB`,
         `Camera: (${px.toFixed(1)}, ${camera.position[1].toFixed(1)}, ${pz.toFixed(1)}) · ${biome}`,
-        `Timing note: JS callback time only; not GPU hardware benchmark.`,
+        `Note: JS callback timing unless GPU timer ext active.`,
       ].join('\n');
     }
   },
   dispose() {
     camera.dispose();
-    streamer.clear();
+    audio.dispose();
+    streamer.dispose();
+    for (const rel of placedReleases) rel();
   },
 });
 
 const engine = new GameEngine({
   scene,
-  renderers: [renderer, new Canvas2DRenderer(fallback, { quality: 'ultra' })],
+  renderers: [gpuRenderer, glRenderer, new Canvas2DRenderer(fallback, { quality: 'ultra' })],
 });
 const selected = await engine.initialize(canvas);
+if (selected === 'webgl2') refreshHeightmap(true);
 engine.start();
 
-// Wire UI controls
+// Reflect initial URL-hydrated controls
+modeSelect.value = detailController.mode;
+camSelect.value = camera.mode;
+weatherSelect.value = weather.presetName;
 seedReadout.textContent = `Seed #${worldConfig.seed}`;
 timeSlider.value = atmosphere.hour.toFixed(2);
 timeLabel.textContent = formatHour(atmosphere.hour);
+waterSlider.value = String(worldConfig.waterLevel);
+if (globalThis.innerWidth < 760) {
+  panel.classList.add('collapsed');
+  panelToggle.textContent = 'Controls';
+}
+
+function regenerateWorld(newSeed) {
+  worldConfig.seed = newSeed;
+  seedReadout.textContent = `Seed #${worldConfig.seed}`;
+  streamer.setConfig(worldConfig);
+  camera.setWorldConfig(worldConfig);
+  lastChunkSignature = '';
+  streamer.update(camera.position[0], camera.position[2], { ...detailController.settings(), immediate: true });
+  syncChunkEntities();
+  refreshHeightmap(true);
+}
 
 modeSelect.addEventListener('change', () => {
   detailController.setMode(modeSelect.value);
-  renderer.resize();
+  glRenderer.resize();
 });
 camSelect.addEventListener('change', () => camera.setMode(camSelect.value));
+weatherSelect.addEventListener('change', () => {
+  manualWeatherOverride = false;
+  weather.setPreset(weatherSelect.value);
+});
 timeSlider.addEventListener('input', () => {
   atmosphere.hour = parseFloat(timeSlider.value);
   timeLabel.textContent = formatHour(atmosphere.hour);
@@ -258,25 +385,126 @@ for (const btn of document.querySelectorAll('[data-preset]')) {
     timeLabel.textContent = formatHour(h);
   });
 }
-cloudSlider.addEventListener('input', () => { atmosphere.cloudCover = parseFloat(cloudSlider.value); });
-fogSlider.addEventListener('input', () => { atmosphere.fogDensity = parseFloat(fogSlider.value); });
-windSlider.addEventListener('input', () => { atmosphere.windSpeed = parseFloat(windSlider.value); });
+cloudSlider.addEventListener('input', () => { manualWeatherOverride = true; atmosphere.cloudCover = parseFloat(cloudSlider.value); });
+fogSlider.addEventListener('input', () => { manualWeatherOverride = true; atmosphere.fogDensity = parseFloat(fogSlider.value); });
+windSlider.addEventListener('input', () => { manualWeatherOverride = true; atmosphere.windSpeed = parseFloat(windSlider.value); });
 exposureSlider.addEventListener('input', () => { atmosphere.exposure = parseFloat(exposureSlider.value); });
+fxaaToggle.addEventListener('change', () => { glRenderer.fxaaEnabled = fxaaToggle.checked; });
+bloomToggle.addEventListener('change', () => { glRenderer.bloomEnabled = bloomToggle.checked; });
+audioBtn.addEventListener('click', async () => {
+  const on = await audio.toggle();
+  audioBtn.textContent = on ? 'Audio On' : 'Audio Off';
+});
 waterSlider.addEventListener('input', () => {
   worldConfig.waterLevel = parseFloat(waterSlider.value);
   atmosphere.waterLevel = worldConfig.waterLevel;
   streamer.setConfig(worldConfig);
+  physics.setWorldConfig(worldConfig);
+  lastChunkSignature = '';
   streamer.update(camera.position[0], camera.position[2], { ...detailController.settings(), immediate: true });
   syncChunkEntities();
+  refreshHeightmap(true);
 });
-seedBtn.addEventListener('click', () => {
-  worldConfig.seed = Math.floor(1000 + Math.random() * 89999);
-  seedReadout.textContent = `Seed #${worldConfig.seed}`;
-  streamer.setConfig(worldConfig);
-  camera.setWorldConfig(worldConfig);
-  streamer.update(camera.position[0], camera.position[2], { ...detailController.settings(), immediate: true });
-  syncChunkEntities();
+seedBtn.addEventListener('click', () => regenerateWorld(Math.floor(1000 + Math.random() * 89999)));
+
+placeGltfInput.addEventListener('change', async () => {
+  const file = placeGltfInput.files?.[0];
+  if (!file || selected !== 'webgl2') return;
+  try {
+    const model = await new GltfLoader().loadFile(file);
+    const release = await glRenderer.prepareModel(model);
+    placedReleases.push(release);
+    const dir = camera.forwardVector();
+    const hit = physics.raycastTerrain(camera.position, dir, { maxDistance: 120 });
+    const placePos = hit ? hit.point : [
+      camera.position[0] + dir[0] * 14,
+      sampleHeight(camera.position[0] + dir[0] * 14, camera.position[2] + dir[2] * 14, worldConfig),
+      camera.position[2] + dir[2] * 14,
+    ];
+    for (const ent of model.entities) {
+      const m = new Float32Array(ent.modelMatrix ?? [1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]);
+      m[12] += placePos[0];
+      m[13] += placePos[1];
+      m[14] += placePos[2];
+      placedIds.push(scene.add({ ...ent, modelMatrix: m }));
+    }
+    placedMeta.push({ name: file.name, position: placePos, scale: 1 });
+  } catch (err) {
+    hudBadge.textContent = `glTF error: ${err.message}`;
+  } finally {
+    placeGltfInput.value = '';
+  }
 });
+
+shareBtn.addEventListener('click', async () => {
+  const query = encodeWorldParams({
+    seed: worldConfig.seed,
+    hour: atmosphere.hour,
+    mode: detailController.mode,
+    weather: weather.presetName,
+    cam: camera.mode,
+    waterLevel: worldConfig.waterLevel,
+  });
+  const url = `${location.origin}${location.pathname}${query}`;
+  history.replaceState(null, '', query || location.pathname);
+  try { await navigator.clipboard?.writeText(url); } catch {}
+  shareBtn.textContent = 'Copied!';
+  setTimeout(() => { shareBtn.textContent = 'Copy Vista'; }, 1200);
+});
+
+saveBtn.addEventListener('click', () => {
+  const json = JSON.stringify(
+    serializeWorldState({
+      worldConfig,
+      atmosphere,
+      weather: weather.presetName,
+      qualityMode: detailController.mode,
+      camera,
+      fxaa: glRenderer.fxaaEnabled,
+      bloom: glRenderer.bloomEnabled,
+      placed: placedMeta,
+    }),
+    null,
+    2,
+  );
+  const blob = new Blob([json], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `wilder-world-${worldConfig.seed}.json`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+});
+
+loadInput.addEventListener('change', async () => {
+  const file = loadInput.files?.[0];
+  if (!file) return;
+  try {
+    const state = deserializeWorldState(await file.text());
+    worldConfig.waterLevel = state.world.waterLevel;
+    atmosphere.waterLevel = state.world.waterLevel;
+    waterSlider.value = String(state.world.waterLevel);
+    Object.assign(atmosphere, state.atmosphere);
+    timeSlider.value = atmosphere.hour.toFixed(2);
+    timeLabel.textContent = formatHour(atmosphere.hour);
+    manualWeatherOverride = false;
+    weather.setPreset(state.weather, { instant: true });
+    weatherSelect.value = state.weather;
+    detailController.setMode(state.qualityMode);
+    modeSelect.value = state.qualityMode;
+    glRenderer.fxaaEnabled = state.post.fxaa;
+    fxaaToggle.checked = state.post.fxaa;
+    glRenderer.bloomEnabled = state.post.bloom;
+    bloomToggle.checked = state.post.bloom;
+    regenerateWorld(state.world.seed);
+    camera.applyState(state.camera);
+    camSelect.value = camera.mode;
+  } catch (err) {
+    hudBadge.textContent = `Load error: ${err.message}`;
+  } finally {
+    loadInput.value = '';
+  }
+});
+
 panelToggle.addEventListener('click', () => {
   const collapsed = panel.classList.toggle('collapsed');
   panelToggle.textContent = collapsed ? 'Controls' : 'Hide';

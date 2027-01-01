@@ -1,6 +1,6 @@
 /**
- * Procedural 3D world prop archetypes (vertex positions, normals, UVs, vertex colors)
- * and deterministic per-chunk biome scatter into GPU-ready instance Float32Arrays.
+ * Procedural 3D world prop archetypes with bent canopy normals, UVs, and vertex colors:
+ * pine, oak, weathered boulder, wild grass tuft, shoreline reeds, and far-forest cross-quad impostors.
  *
  * Instance layout (8 floats per instance):
  * [posX, posY, posZ, scale, rotY, tintR, tintG, tintB]
@@ -46,25 +46,29 @@ function addCylinder(out, rBot, rTop, y0, y1, segs, colBot, colTop) {
 }
 
 function addConeTier(out, radius, yBase, height, segs, droop, colRim, colTip, seed = 1) {
+  const center = [0, yBase + height * 0.25, 0];
   const tipIdx = pushVertex(out, [0, yBase + height, 0], [0, 1, 0], [0.5, 1], colTip);
   const ring = [];
   for (let i = 0; i <= segs; i++) {
     const u = i / segs;
     const a = u * Math.PI * 2;
-    const jitter = 0.84 + 0.3 * hash2D(i, Math.round(yBase * 10), seed);
+    const jitter = 0.8 + 0.36 * hash2D(i, Math.round(yBase * 10), seed);
     const r = radius * jitter;
     const ca = Math.cos(a);
     const sa = Math.sin(a);
-    const py = yBase - droop * (jitter - 0.84);
+    const py = yBase - droop * (jitter - 0.8);
+    // Soft bent normal blending outward canopy silhouette with upward sky hemisphere.
+    const bx = ca * r * 0.72;
+    const by = (py + 1.1) - center[1];
+    const bz = sa * r * 0.72;
     ring.push(
-      pushVertex(out, [ca * r, py, sa * r], [ca * 0.85, 0.48, sa * 0.85], [u, 0], colRim),
+      pushVertex(out, [ca * r, py, sa * r], [bx, Math.max(0.55, by), bz], [u, 0], colRim),
     );
   }
-  // Underside center for shadowed silhouette when viewed from below
-  const underIdx = pushVertex(out, [0, yBase + height * 0.08, 0], [0, -1, 0], [0.5, 0.5], [
-    colRim[0] * 0.42,
-    colRim[1] * 0.46,
-    colRim[2] * 0.42,
+  const underIdx = pushVertex(out, [0, yBase + height * 0.08, 0], [0, -0.85, 0], [0.5, 0.5], [
+    colRim[0] * 0.38,
+    colRim[1] * 0.42,
+    colRim[2] * 0.38,
   ]);
   for (let i = 0; i < segs; i++) {
     out.indices.push(ring[i], tipIdx, ring[i + 1]);
@@ -72,7 +76,7 @@ function addConeTier(out, radius, yBase, height, segs, droop, colRim, colTip, se
   }
 }
 
-function addDeformedBlob(out, cx, cy, cz, rx, ry, rz, rings, segs, colLow, colHigh, seed, craggy = 0.16) {
+function addDeformedBlob(out, cx, cy, cz, rx, ry, rz, rings, segs, colLow, colHigh, seed, craggy = 0.16, bendUp = 0.0) {
   const base = out.positions.length / 3;
   for (let y = 0; y <= rings; y++) {
     const v = y / rings;
@@ -96,7 +100,14 @@ function addDeformedBlob(out, cx, cy, cz, rx, ry, rz, rings, segs, colLow, colHi
         colLow[1] + (colHigh[1] - colLow[1]) * t,
         colLow[2] + (colHigh[2] - colLow[2]) * t,
       ];
-      pushVertex(out, p, [nx / Math.max(0.2, rx), ny / Math.max(0.2, ry), nz / Math.max(0.2, rz)], [u, v], c);
+      // Optional bent normal keeps tree crowns lushly shaded from sky hemisphere.
+      pushVertex(
+        out,
+        p,
+        [nx / Math.max(0.2, rx), ny / Math.max(0.2, ry) + bendUp, nz / Math.max(0.2, rz)],
+        [u, v],
+        c,
+      );
     }
   }
   for (let y = 0; y < rings; y++) {
@@ -110,27 +121,26 @@ function addDeformedBlob(out, cx, cy, cz, rx, ry, rz, rings, segs, colLow, colHi
 
 export function createPineMesh() {
   const out = { positions: [], normals: [], uvs: [], colors: [], indices: [] };
-  // Tapered bark trunk (warm dark brown with root AO)
-  addCylinder(out, 0.34, 0.14, -0.35, 3.6, 7, [0.16, 0.11, 0.08], [0.24, 0.16, 0.1]);
-  // 5 layered alpine spruce whorls with deeper interior shadow & sunlit tips
-  addConeTier(out, 2.35, 1.55, 2.55, 9, 0.55, [0.07, 0.16, 0.08], [0.14, 0.28, 0.12], 11);
-  addConeTier(out, 1.98, 2.95, 2.45, 9, 0.48, [0.08, 0.18, 0.09], [0.16, 0.31, 0.13], 23);
-  addConeTier(out, 1.58, 4.35, 2.25, 8, 0.42, [0.09, 0.2, 0.09], [0.19, 0.35, 0.14], 37);
-  addConeTier(out, 1.15, 5.65, 2.05, 8, 0.34, [0.11, 0.23, 0.1], [0.22, 0.38, 0.16], 53);
-  addConeTier(out, 0.68, 6.85, 1.8, 7, 0.22, [0.13, 0.26, 0.11], [0.26, 0.43, 0.18], 71);
+  addCylinder(out, 0.36, 0.13, -0.4, 4.0, 7, [0.14, 0.09, 0.06], [0.22, 0.14, 0.09]);
+  addConeTier(out, 2.55, 1.45, 2.75, 10, 0.65, [0.05, 0.13, 0.06], [0.12, 0.25, 0.1], 11);
+  addConeTier(out, 2.15, 2.9, 2.55, 10, 0.55, [0.06, 0.15, 0.07], [0.14, 0.28, 0.11], 23);
+  addConeTier(out, 1.75, 4.35, 2.35, 9, 0.48, [0.07, 0.17, 0.08], [0.16, 0.31, 0.12], 37);
+  addConeTier(out, 1.32, 5.75, 2.15, 9, 0.4, [0.09, 0.2, 0.08], [0.19, 0.34, 0.14], 53);
+  addConeTier(out, 0.88, 7.0, 1.95, 8, 0.28, [0.11, 0.22, 0.09], [0.22, 0.38, 0.16], 71);
+  addConeTier(out, 0.45, 8.15, 1.65, 7, 0.16, [0.13, 0.25, 0.1], [0.26, 0.42, 0.18], 89);
   return finalizeGeometry(out.positions, out.normals, out.uvs, out.colors, out.indices);
 }
 
 export function createOakMesh() {
   const out = { positions: [], normals: [], uvs: [], colors: [], indices: [] };
-  addCylinder(out, 0.42, 0.2, -0.35, 2.7, 8, [0.17, 0.12, 0.08], [0.27, 0.19, 0.12]);
-  // Layered billowing crown lobes
-  const darkLeaf = [0.11, 0.22, 0.07];
-  const litLeaf = [0.28, 0.44, 0.12];
-  addDeformedBlob(out, 0, 4.1, 0, 2.25, 1.75, 2.15, 7, 10, darkLeaf, litLeaf, 1.3, 0.2);
-  addDeformedBlob(out, -1.2, 3.6, 0.6, 1.35, 1.15, 1.3, 5, 8, darkLeaf, litLeaf, 3.1, 0.22);
-  addDeformedBlob(out, 1.25, 3.7, -0.5, 1.4, 1.18, 1.35, 5, 8, darkLeaf, litLeaf, 5.4, 0.22);
-  addDeformedBlob(out, 0.35, 5.05, 0.35, 1.35, 1.15, 1.25, 5, 8, darkLeaf, litLeaf, 7.2, 0.2);
+  addCylinder(out, 0.44, 0.2, -0.4, 2.9, 8, [0.15, 0.1, 0.07], [0.24, 0.17, 0.11]);
+  const darkLeaf = [0.09, 0.19, 0.055];
+  const litLeaf = [0.25, 0.4, 0.1];
+  addDeformedBlob(out, 0, 4.25, 0, 2.35, 1.75, 2.25, 7, 10, darkLeaf, litLeaf, 1.3, 0.22, 0.45);
+  addDeformedBlob(out, -1.25, 3.65, 0.65, 1.4, 1.2, 1.35, 5, 8, darkLeaf, litLeaf, 3.1, 0.24, 0.4);
+  addDeformedBlob(out, 1.3, 3.75, -0.55, 1.45, 1.22, 1.4, 5, 8, darkLeaf, litLeaf, 5.4, 0.24, 0.4);
+  addDeformedBlob(out, 0.35, 5.2, 0.35, 1.4, 1.18, 1.3, 5, 8, darkLeaf, litLeaf, 7.2, 0.22, 0.55);
+  addDeformedBlob(out, -0.6, 4.9, -0.8, 1.15, 0.95, 1.1, 5, 8, darkLeaf, litLeaf, 9.1, 0.24, 0.5);
   return finalizeGeometry(out.positions, out.normals, out.uvs, out.colors, out.indices);
 }
 
@@ -141,54 +151,98 @@ export function createRockMesh() {
     0,
     0.35,
     0,
-    1.18,
-    0.72,
-    1.02,
+    1.22,
+    0.76,
+    1.05,
     6,
     9,
-    [0.19, 0.2, 0.21],
-    [0.42, 0.41, 0.38],
+    [0.16, 0.17, 0.18],
+    [0.39, 0.38, 0.35],
     2.7,
-    0.26,
+    0.29,
+    0.0,
   );
   return finalizeGeometry(out.positions, out.normals, out.uvs, out.colors, out.indices);
 }
 
 export function createGrassMesh() {
   const out = { positions: [], normals: [], uvs: [], colors: [], indices: [] };
-  const bladeCount = 5;
+  const bladeCount = 6;
   for (let i = 0; i < bladeCount; i++) {
     const a = (i / bladeCount) * Math.PI * 2 + 0.25;
     const ox = Math.cos(a) * 0.18;
     const oz = Math.sin(a) * 0.18;
     const tx = -Math.sin(a) * 0.085;
     const tz = Math.cos(a) * 0.085;
-    const leanX = Math.cos(a) * 0.28;
-    const leanZ = Math.sin(a) * 0.28;
+    const leanX = Math.cos(a) * 0.3;
+    const leanZ = Math.sin(a) * 0.3;
     const h = 0.65 + (i % 3) * 0.18;
-    const baseCol = [0.11, 0.2, 0.06];
-    const midCol = [0.22, 0.38, 0.09];
-    const tipCol = [0.39, 0.51, 0.15];
-    const nx = Math.cos(a) * 0.4;
-    const nz = Math.sin(a) * 0.4;
-    const i0 = pushVertex(out, [ox - tx, -0.05, oz - tz], [nx, 0.9, nz], [0, 0], baseCol);
-    const i1 = pushVertex(out, [ox + tx, -0.05, oz + tz], [nx, 0.9, nz], [1, 0], baseCol);
-    const i2 = pushVertex(
-      out,
-      [ox - tx * 0.55 + leanX * 0.4, h * 0.55, oz - tz * 0.55 + leanZ * 0.4],
-      [nx, 0.9, nz],
-      [0, 0.55],
-      midCol,
-    );
-    const i3 = pushVertex(
-      out,
-      [ox + tx * 0.55 + leanX * 0.4, h * 0.55, oz + tz * 0.55 + leanZ * 0.4],
-      [nx, 0.9, nz],
-      [1, 0.55],
-      midCol,
-    );
-    const i4 = pushVertex(out, [ox + leanX, h, oz + leanZ], [nx, 0.95, nz], [0.5, 1], tipCol);
+    const baseCol = [0.09, 0.17, 0.05];
+    const midCol = [0.19, 0.35, 0.08];
+    const tipCol = [0.36, 0.49, 0.14];
+    const nx = Math.cos(a) * 0.35;
+    const nz = Math.sin(a) * 0.35;
+    const i0 = pushVertex(out, [ox - tx, -0.05, oz - tz], [nx, 0.92, nz], [0, 0], baseCol);
+    const i1 = pushVertex(out, [ox + tx, -0.05, oz + tz], [nx, 0.92, nz], [1, 0], baseCol);
+    const i2 = pushVertex(out, [ox - tx * 0.55 + leanX * 0.4, h * 0.55, oz - tz * 0.55 + leanZ * 0.4], [nx, 0.92, nz], [0, 0.55], midCol);
+    const i3 = pushVertex(out, [ox + tx * 0.55 + leanX * 0.4, h * 0.55, oz + tz * 0.55 + leanZ * 0.4], [nx, 0.92, nz], [1, 0.55], midCol);
+    const i4 = pushVertex(out, [ox + leanX, h, oz + leanZ], [nx, 0.96, nz], [0.5, 1], tipCol);
     out.indices.push(i0, i1, i2, i1, i3, i2, i2, i3, i4);
+  }
+  return finalizeGeometry(out.positions, out.normals, out.uvs, out.colors, out.indices);
+}
+
+export function createReedMesh() {
+  const out = { positions: [], normals: [], uvs: [], colors: [], indices: [] };
+  const stalks = 6;
+  for (let i = 0; i < stalks; i++) {
+    const a = (i / stalks) * Math.PI * 2 + 0.4;
+    const ox = Math.cos(a) * 0.22;
+    const oz = Math.sin(a) * 0.22;
+    const tx = -Math.sin(a) * 0.055;
+    const tz = Math.cos(a) * 0.055;
+    const leanX = Math.cos(a) * 0.24;
+    const leanZ = Math.sin(a) * 0.24;
+    const h = 1.45 + (i % 3) * 0.35;
+    const rootCol = [0.11, 0.14, 0.06];
+    const stemCol = [0.24, 0.32, 0.11];
+    const headCol = [0.34, 0.26, 0.12];
+    const i0 = pushVertex(out, [ox - tx, -0.1, oz - tz], [0, 1, 0], [0, 0], rootCol);
+    const i1 = pushVertex(out, [ox + tx, -0.1, oz + tz], [0, 1, 0], [1, 0], rootCol);
+    const i2 = pushVertex(out, [ox - tx * 0.65 + leanX * 0.5, h * 0.72, oz - tz * 0.65 + leanZ * 0.5], [0, 1, 0], [0, 0.7], stemCol);
+    const i3 = pushVertex(out, [ox + tx * 0.65 + leanX * 0.5, h * 0.72, oz + tz * 0.65 + leanZ * 0.5], [0, 1, 0], [1, 0.7], stemCol);
+    const i4 = pushVertex(out, [ox + leanX, h, oz + leanZ], [0, 1, 0], [0.5, 1], headCol);
+    out.indices.push(i0, i1, i2, i1, i3, i2, i2, i3, i4);
+  }
+  return finalizeGeometry(out.positions, out.normals, out.uvs, out.colors, out.indices);
+}
+
+/**
+ * Low-poly cross-plane silhouette impostor (6 triangles total) for distant mountain forests.
+ */
+export function createTreeImpostorMesh() {
+  const out = { positions: [], normals: [], uvs: [], colors: [], indices: [] };
+  const dark = [0.035, 0.085, 0.035];
+  const mid = [0.055, 0.125, 0.048];
+  const tip = [0.09, 0.17, 0.065];
+  // 3 stacked tapered conifer tiers across two crossed planes for natural skyline silhouettes.
+  const tiers = [
+    { y0: 0.6, y1: 3.1, w: 1.55, c0: dark, c1: mid },
+    { y0: 2.3, y1: 4.9, w: 1.22, c0: dark, c1: mid },
+    { y0: 4.0, y1: 6.4, w: 0.85, c0: mid, c1: tip },
+  ];
+  for (let p = 0; p < 2; p++) {
+    const a = (p * Math.PI) / 2;
+    const ca = Math.cos(a);
+    const sa = Math.sin(a);
+    const nx = -sa * 0.45;
+    const nz = ca * 0.45;
+    for (const t of tiers) {
+      const i0 = pushVertex(out, [-ca * t.w, t.y0, -sa * t.w], [nx, 0.88, nz], [0, 0], t.c0);
+      const i1 = pushVertex(out, [ca * t.w, t.y0, sa * t.w], [nx, 0.88, nz], [1, 0], t.c0);
+      const i2 = pushVertex(out, [0, t.y1, 0], [nx * 0.4, 0.96, nz * 0.4], [0.5, 1], t.c1);
+      out.indices.push(i0, i1, i2);
+    }
   }
   return finalizeGeometry(out.positions, out.normals, out.uvs, out.colors, out.indices);
 }
@@ -197,22 +251,32 @@ export function createPropArchetypes() {
   return {
     pine: {
       mesh: createPineMesh(),
-      material: { name: 'Pine', baseColorFactor: [1, 1, 1, 1], metallicFactor: 0, roughnessFactor: 0.78, foliage: true, windAmp: 0.22 },
+      material: { name: 'Pine', baseColorFactor: [1, 1, 1, 1], metallicFactor: 0, roughnessFactor: 0.78, foliage: true, windAmp: 0.22, snowCap: true },
       castShadow: true,
     },
     oak: {
       mesh: createOakMesh(),
-      material: { name: 'Oak', baseColorFactor: [1, 1, 1, 1], metallicFactor: 0, roughnessFactor: 0.74, foliage: true, windAmp: 0.16 },
+      material: { name: 'Oak', baseColorFactor: [1, 1, 1, 1], metallicFactor: 0, roughnessFactor: 0.74, foliage: true, windAmp: 0.16, snowCap: false },
       castShadow: true,
     },
     rock: {
       mesh: createRockMesh(),
-      material: { name: 'Boulder', baseColorFactor: [1, 1, 1, 1], metallicFactor: 0.02, roughnessFactor: 0.88, foliage: false, windAmp: 0.0 },
+      material: { name: 'Boulder', baseColorFactor: [1, 1, 1, 1], metallicFactor: 0.02, roughnessFactor: 0.88, foliage: false, windAmp: 0.0, snowCap: true },
       castShadow: true,
     },
     grass: {
       mesh: createGrassMesh(),
-      material: { name: 'Grass', baseColorFactor: [1, 1, 1, 1], metallicFactor: 0, roughnessFactor: 0.72, foliage: true, windAmp: 0.24 },
+      material: { name: 'Grass', baseColorFactor: [1, 1, 1, 1], metallicFactor: 0, roughnessFactor: 0.72, foliage: true, windAmp: 0.26, snowCap: false },
+      castShadow: false,
+    },
+    reeds: {
+      mesh: createReedMesh(),
+      material: { name: 'Reeds', baseColorFactor: [1, 1, 1, 1], metallicFactor: 0, roughnessFactor: 0.78, foliage: true, windAmp: 0.34, snowCap: false },
+      castShadow: false,
+    },
+    impostor: {
+      mesh: createTreeImpostorMesh(),
+      material: { name: 'DistantForest', baseColorFactor: [1, 1, 1, 1], metallicFactor: 0, roughnessFactor: 0.88, foliage: true, windAmp: 0.04, snowCap: false, impostor: true },
       castShadow: false,
     },
   };
@@ -220,7 +284,7 @@ export function createPropArchetypes() {
 
 /**
  * Deterministic biome-aware prop scatter for a single terrain chunk.
- * Returns { pine, oak, rock, grass } Float32Arrays with stride 8 floats per instance.
+ * Returns { pine, oak, rock, grass, reeds, impostor } Float32Arrays with stride 8 floats per instance.
  */
 export function scatterChunkProps(cx, cz, chunkSize, config, { density = 1.0 } = {}) {
   const seed = config.seed ?? 4219;
@@ -233,8 +297,9 @@ export function scatterChunkProps(cx, cz, chunkSize, config, { density = 1.0 } =
   const oak = [];
   const rock = [];
   const grass = [];
+  const reeds = [];
+  const impostor = [];
 
-  // Trees & rocks on a jittered lattice so spacing feels natural without overlaps.
   const treeCells = Math.max(3, Math.round(7 * Math.sqrt(dScale)));
   const cellW = chunkSize / treeCells;
   for (let gz = 0; gz < treeCells; gz++) {
@@ -248,12 +313,21 @@ export function scatterChunkProps(cx, cz, chunkSize, config, { density = 1.0 } =
       const px = x0 + (gx + 0.14 + r0 * 0.72) * cellW;
       const pz = z0 + (gz + 0.14 + r1 * 0.72) * cellW;
       const h = sampleHeight(px, pz, config);
-      if (h < waterLevel + 1.05) continue;
-
       const n = sampleNormal(px, pz, config, 0.9);
       const slope = 1 - n[1];
       const moisture = sampleMoisture(px, pz, config);
       const rot = r2 * Math.PI * 2;
+
+      if (h >= waterLevel + 0.05 && h < waterLevel + 1.35) {
+        if (r3 < 0.42 && slope < 0.25) {
+          reeds.push(px, h - 0.12, pz, 0.85 + r2 * 0.6, rot, 0.9 + r0 * 0.2, 0.95 + r1 * 0.15, 0.75 + r2 * 0.2);
+        } else if (r3 > 0.78) {
+          const s = 0.55 + r1 * 1.1;
+          rock.push(px, h - 0.18 * s, pz, s, rot, 0.62, 0.63, 0.62);
+        }
+        continue;
+      }
+      if (h < waterLevel + 1.05) continue;
 
       if (slope > 0.22 && slope < 0.62 && r3 < 0.45) {
         const s = 0.85 + r2 * 2.4;
@@ -271,16 +345,17 @@ export function scatterChunkProps(cx, cz, chunkSize, config, { density = 1.0 } =
         continue;
       }
 
-      // Lush conifer & oak forest distribution across foothills and lakeside slopes
       const treeChance = (moisture > 0.45 ? 0.68 : 0.38) * (h > waterLevel + 20 ? 0.68 : 1.0);
       if (r3 < treeChance) {
         const tint = 0.72 + r0 * 0.36;
         if (h > waterLevel + 8.5 || moisture > 0.48) {
           const s = 1.05 + r2 * 1.35;
           pine.push(px, h - 0.15, pz, s, rot, tint * 0.86, tint * 1.02, tint * 0.84);
+          impostor.push(px, h - 0.2, pz, s * 0.98, rot, tint * 0.84, tint * 0.98, tint * 0.82);
         } else {
           const s = 0.92 + r2 * 0.9;
           oak.push(px, h - 0.12, pz, s, rot, tint * 0.98, tint * 0.96, tint * 0.78);
+          impostor.push(px, h - 0.2, pz, s * 0.75, rot, tint * 0.96, tint * 0.94, tint * 0.76);
         }
       } else if (r3 > 0.89) {
         const s = 0.6 + r1 * 1.25;
@@ -290,7 +365,6 @@ export function scatterChunkProps(cx, cz, chunkSize, config, { density = 1.0 } =
     }
   }
 
-  // Dense meadow grass tufts in fertile mid-elevation zones.
   const grassCells = Math.max(5, Math.round(13 * Math.sqrt(dScale)));
   const gCell = chunkSize / grassCells;
   for (let gz = 0; gz < grassCells; gz++) {
@@ -318,5 +392,7 @@ export function scatterChunkProps(cx, cz, chunkSize, config, { density = 1.0 } =
     oak: new Float32Array(oak),
     rock: new Float32Array(rock),
     grass: new Float32Array(grass),
+    reeds: new Float32Array(reeds),
+    impostor: new Float32Array(impostor),
   };
 }

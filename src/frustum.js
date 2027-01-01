@@ -17,8 +17,7 @@ function localBounds(positions) {
 
 // Test the most positive box corner against each local-space clip plane.
 // Matrix is projection * view * model, in column-major order.
-export function intersectsFrustum(positions, m) {
-  const { min, max } = localBounds(positions);
+export function intersectsBoxFrustum(min, max, m) {
   for (let row = 0; row < 3; row++) {
     for (let sign = -1; sign <= 1; sign += 2) {
       let distance = m[15] + sign * m[12 + row];
@@ -30,4 +29,9 @@ export function intersectsFrustum(positions, m) {
     }
   }
   return true;
+}
+
+export function intersectsFrustum(positions, m) {
+  const { min, max } = localBounds(positions);
+  return intersectsBoxFrustum(min, max, m);
 }

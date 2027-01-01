@@ -1,4 +1,4 @@
-import { intersectsFrustum } from './frustum.js';
+import { intersectsBoxFrustum, intersectsFrustum } from './frustum.js';
 import { lighting } from './lighting.js';
 import { uploadPanorama } from './environment.js';
 import { MaterialTextures } from './gl-textures.js';
@@ -35,6 +35,59 @@ void main() {
   outColor = vec4(sampleAtmosphere(dir, true), 1.0);
 }`;
 
+// Lightweight GPU precipitation particle pass (rain streaks & snowflakes wrapping around camera).
+const precipVertex = `#version 300 es
+precision highp float;
+precision highp int;
+uniform mat4 uViewProj;
+uniform vec3 uEye;
+uniform float uTime;
+uniform float uWindSpeed;
+uniform int uKind; // 1 = rain, 2 = snow
+out float vAlpha;
+float phash(float n) { return fract(sin(n) * 43758.5453123); }
+void main() {
+  float id = float(gl_VertexID);
+  float rx = phash(id * 1.17) - 0.5;
+  float ry = phash(id * 2.31);
+  float rz = phash(id * 3.73) - 0.5;
+  float boxW = 90.0;
+  float boxH = 42.0;
+  float fallSpeed = uKind == 2 ? (1.8 + phash(id * 5.1) * 1.4) : (26.0 + phash(id * 5.1) * 10.0);
+  float driftX = uKind == 2 ? sin(uTime * 0.9 + id) * 1.8 : 0.0;
+  vec3 offset = vec3(
+    mod(rx * boxW + uTime * uWindSpeed * (uKind == 2 ? 2.4 : 4.5) + driftX - uEye.x, boxW) - boxW * 0.5,
+    mod(ry * boxH - uTime * fallSpeed - uEye.y, boxH) - boxH * 0.35,
+    mod(rz * boxW - uEye.z, boxW) - boxW * 0.5
+  );
+  vec3 wp = uEye + offset;
+  float dist = length(offset);
+  vAlpha = 1.0 - smoothstep(18.0, 48.0, dist);
+  gl_Position = uViewProj * vec4(wp, 1.0);
+  gl_PointSize = uKind == 2 ? clamp(120.0 / max(dist, 2.0), 2.0, 6.0) : clamp(95.0 / max(dist, 2.0), 1.5, 4.0);
+}`;
+
+const precipFragment = `#version 300 es
+precision highp float;
+precision highp int;
+in float vAlpha;
+uniform int uKind;
+uniform float uPrecipAmount;
+out vec4 outColor;
+void main() {
+  vec2 c = gl_PointCoord - 0.5;
+  if (uKind == 1) {
+    // Thin vertical rain streak
+    if (abs(c.x) > 0.14) discard;
+    outColor = vec4(0.72, 0.82, 0.92, vAlpha * 0.42 * uPrecipAmount);
+  } else {
+    float r = dot(c, c);
+    if (r > 0.25) discard;
+    float soft = 1.0 - smoothstep(0.05, 0.25, r);
+    outColor = vec4(0.92, 0.95, 1.0, soft * vAlpha * 0.72 * uPrecipAmount);
+  }
+}`;
+
 const vertex = `#version 300 es
 in vec3 position;
 in vec3 normal;
@@ -54,7 +107,10 @@ uniform bool uHasColor;
 uniform float uTime;
 uniform float uWindSpeed;
 uniform float uWindAmp;
-uniform float uPropDistance;
+uniform float uFadeInStart;
+uniform float uFadeInEnd;
+uniform float uFadeOutStart;
+uniform float uFadeOutEnd;
 uniform vec3 eye;
 
 out vec2 texCoord;
@@ -78,7 +134,6 @@ void main() {
     float sa = sin(rot);
     vec3 local = position * s;
 
-    // Height-weighted organic wind sway keeps roots anchored while canopies/grass flutter.
     if (uWindAmp > 0.001) {
       float phase = instPosScale.x * 0.13 + instPosScale.z * 0.17;
       float bend = max(position.y, 0.0);
@@ -93,7 +148,9 @@ void main() {
     worldP = vec4(rotated + instPosScale.xyz, 1.0);
     vColor *= instRotTint.yzw;
     float dist = length(worldP.xyz - eye);
-    vFade = 1.0 - smoothstep(uPropDistance * 0.72, uPropDistance, dist);
+    float fadeIn = uFadeInEnd > uFadeInStart ? smoothstep(uFadeInStart, uFadeInEnd, dist) : 1.0;
+    float fadeOut = 1.0 - smoothstep(uFadeOutStart, uFadeOutEnd, dist);
+    vFade = fadeIn * fadeOut;
   } else {
     worldP = model * vec4(position, 1.0);
     nLocal = normalMatrix * normal;
@@ -126,17 +183,37 @@ uniform sampler2D shadowMap0;
 uniform sampler2D shadowMap1;
 uniform bool shadowsEnabled;
 uniform sampler2D colorMap, mrMap, normalMap, emissiveMap;
+uniform sampler2D uHeightMap;
+uniform bool uHasHeightMap;
+uniform vec2 uHmCenter;
+uniform float uHmSpan;
+uniform float uHmMinH;
+uniform float uHmMaxH;
 uniform vec3 emissive;
 uniform int mapMask;
-uniform int uSurfaceMode; // 0 = standard PBR, 1 = procedural open-world terrain, 2 = animated water
+uniform int uSurfaceMode; // 0 = standard PBR, 1 = procedural terrain, 2 = animated water
 uniform float uWaterLevel;
 uniform float uFoliageWrap;
+uniform float uWetness;
+uniform float uSunDim;
+uniform float uAlphaCutoff;
+uniform float uNormalScale;
+uniform bool uSnowCap;
 uniform bool uApplyFog;
 uniform bool uUseDither;
 
 out vec4 outColor;
 
 ${lighting}
+
+float sampleTerrainH(vec2 wp) {
+  if (!uHasHeightMap) return uWaterLevel - 6.0;
+  vec2 uv = (wp - uHmCenter) / uHmSpan + 0.5;
+  if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return uWaterLevel - 8.0;
+  vec2 rg = texture(uHeightMap, uv).rg;
+  float norm = (rg.r * 255.0 * 256.0 + rg.g * 255.0) / 65535.0;
+  return uHmMinH + norm * (uHmMaxH - uHmMinH);
+}
 
 float sampleShadowCascade(sampler2D map, vec4 shadowPos, vec3 N, vec3 L, float baseBias) {
   vec3 uvz = shadowPos.xyz / shadowPos.w * 0.5 + 0.5;
@@ -157,7 +234,6 @@ float visibility(vec3 N, vec3 L) {
   if (!shadowsEnabled) return 1.0;
   float s0 = sampleShadowCascade(shadowMap0, shadowPos0, N, L, 0.0012);
   if (s0 >= 0.0) {
-    // Smooth blend into outer cascade near the border of cascade 0.
     vec3 uv0 = shadowPos0.xyz / shadowPos0.w * 0.5 + 0.5;
     float edge = max(abs(uv0.x - 0.5), abs(uv0.y - 0.5)) * 2.0;
     if (edge > 0.82) {
@@ -170,7 +246,6 @@ float visibility(vec3 N, vec3 L) {
   return s1 >= 0.0 ? s1 : 1.0;
 }
 
-// Compute screen-space derivatives in uniform control flow to satisfy GLSL ES 3.00.
 vec3 mappedNormal(vec3 n, vec3 dx, vec3 dy, vec2 du, vec2 dv) {
   float det = du.x * dv.y - du.y * dv.x;
   vec3 t = (dx * dv.y - dy * du.y) * sign(det);
@@ -178,7 +253,9 @@ vec3 mappedNormal(vec3 n, vec3 dx, vec3 dy, vec2 du, vec2 dv) {
   if (dot(t, t) < 1e-20) return n;
   t = normalize(t);
   vec3 b = cross(n, t) * sign(dot(cross(n, t), (dy * du.x - dx * dv.x) * sign(det)));
-  return normalize(mat3(t, b, n) * (texture(normalMap, texCoord).xyz * 2.0 - 1.0));
+  vec3 ns = texture(normalMap, texCoord).xyz * 2.0 - 1.0;
+  ns.xy *= uNormalScale;
+  return normalize(mat3(t, b, n) * ns);
 }
 
 float bayer4(vec2 p) {
@@ -206,6 +283,19 @@ float terrainFbm(vec2 p) {
   return v;
 }
 
+// Triplanar projection eliminates vertical UV stretching on sheer mountain cliffs.
+// Fast-paths nearly flat ground to save 2 of 3 fBM evaluations.
+float triplanarFbm(vec3 wp, vec3 N, float scale) {
+  float fy = terrainFbm(wp.xz * scale);
+  if (abs(N.y) > 0.92) return fy;
+  vec3 w = abs(N);
+  w = w * w * w;
+  w /= max(w.x + w.y + w.z, 0.001);
+  float fx = terrainFbm(wp.zy * scale);
+  float fz = terrainFbm(wp.xy * scale);
+  return fx * w.x + fy * w.y + fz * w.z;
+}
+
 void main() {
   if (uUseDither && vFade < bayer4(gl_FragCoord.xy)) discard;
 
@@ -217,47 +307,59 @@ void main() {
   vec3 V = normalize(eye - worldPosition);
   vec3 L = normalize(uLightDir);
   vec3 N = normalize(worldNormal);
+  vec3 effLightColor = uLightColor * uSunDim;
   float dist = length(eye - worldPosition);
 
   if (uSurfaceMode == 2) {
-    // Animated open-world water with multi-octave wave normals, Fresnel sky reflection,
-    // Beer-Lambert depth absorption tint, sun glitter path, and subtle shoreline foam.
+    // Animated water with real heightmap depth, Beer-Lambert absorption, shoreline foam & sky reflection.
     vec2 wp = worldPosition.xz;
     float t = uTime;
-    float n1 = skyFbm(wp * 0.14 + vec2(t * 0.16, t * 0.08));
-    float n2 = skyFbm(wp * 0.34 + vec2(-t * 0.12, t * 0.21));
+    float n1 = skyNoise(wp * 0.14 + vec2(t * 0.16, t * 0.08));
+    float n2 = skyNoise(wp * 0.38 + vec2(-t * 0.14, t * 0.22));
     float n3 = skyNoise(wp * 1.15 + vec2(t * 0.42, -t * 0.31));
-    float hC = n1 * 0.55 + n2 * 0.32 + n3 * 0.13;
-    float hX = skyFbm((wp + vec2(0.28, 0.0)) * 0.14 + vec2(t * 0.16, t * 0.08)) * 0.55
-             + skyFbm((wp + vec2(0.28, 0.0)) * 0.34 + vec2(-t * 0.12, t * 0.21)) * 0.32
-             + skyNoise((wp + vec2(0.28, 0.0)) * 1.15 + vec2(t * 0.42, -t * 0.31)) * 0.13;
-    float hZ = skyFbm((wp + vec2(0.0, 0.28)) * 0.14 + vec2(t * 0.16, t * 0.08)) * 0.55
-             + skyFbm((wp + vec2(0.0, 0.28)) * 0.34 + vec2(-t * 0.12, t * 0.21)) * 0.32
-             + skyNoise((wp + vec2(0.0, 0.28)) * 1.15 + vec2(t * 0.42, -t * 0.31)) * 0.13;
-    float waveAmp = mix(0.65, 0.12, smoothstep(45.0, 260.0, dist));
-    vec3 wN = normalize(vec3((hC - hX) * waveAmp * 4.2, 1.0, (hC - hZ) * waveAmp * 4.2));
+    float hC = n1 * 0.55 + n2 * 0.30 + n3 * 0.15;
+    float hX = skyNoise((wp + vec2(0.32, 0.0)) * 0.14 + vec2(t * 0.16, t * 0.08)) * 0.55
+             + skyNoise((wp + vec2(0.32, 0.0)) * 0.38 + vec2(-t * 0.14, t * 0.22)) * 0.30
+             + skyNoise((wp + vec2(0.32, 0.0)) * 1.15 + vec2(t * 0.42, -t * 0.31)) * 0.15;
+    float hZ = skyNoise((wp + vec2(0.0, 0.32)) * 0.14 + vec2(t * 0.16, t * 0.08)) * 0.55
+             + skyNoise((wp + vec2(0.0, 0.32)) * 0.38 + vec2(-t * 0.14, t * 0.22)) * 0.30
+             + skyNoise((wp + vec2(0.0, 0.32)) * 1.15 + vec2(t * 0.42, -t * 0.31)) * 0.15;
+    float waveAmp = mix(0.85, 0.14, smoothstep(45.0, 260.0, dist)) * (0.75 + 0.5 * uWetness);
+    vec3 wN = normalize(vec3((hC - hX) * waveAmp * 4.4, 1.0, (hC - hZ) * waveAmp * 4.4));
+
+    float floorH = sampleTerrainH(wp);
+    float waterDepth = max(uWaterLevel - floorH, 0.0);
+    // Beer-Lambert absorption: crystal shallow turquoise -> deep glacial slate blue
+    vec3 shallowCol = vec3(0.08, 0.29, 0.29) * (0.28 + 0.72 * uDayFactor);
+    vec3 deepCol = vec3(0.014, 0.052, 0.095) * (0.25 + 0.75 * uDayFactor);
+    vec3 absorb = exp(-vec3(0.32, 0.13, 0.085) * waterDepth);
+    vec3 waterBody = mix(deepCol, shallowCol, clamp(absorb.g * 0.85, 0.0, 1.0));
+
+    // Animated shoreline foam hugging shallow edges
+    float foamZone = (1.0 - smoothstep(0.05, 1.85, waterDepth));
+    float foamNoise = skyNoise(wp * 1.2 + vec2(t * 0.45, -t * 0.25));
+    float foamWave = 0.5 + 0.5 * sin(waterDepth * 6.5 - t * 2.4 + n1 * 5.0);
+    float foam = foamZone * smoothstep(0.38, 0.82, foamNoise * 0.7 + foamWave * 0.55) * step(0.001, waterDepth);
+    vec3 foamCol = mix(vec3(0.76, 0.84, 0.88), effLightColor * 0.35 + vec3(0.62), 0.35) * (0.3 + 0.7 * uDayFactor);
 
     vec3 R = reflect(-V, wN);
     R.y = max(R.y, 0.02);
-    float fresnel = 0.025 + 0.975 * pow(1.0 - max(dot(wN, V), 0.0), 5.0);
+    float fresnel = 0.03 + 0.97 * pow(1.0 - max(dot(wN, V), 0.0), 5.0);
     vec3 refl = sampleAtmosphere(R, true);
-    vec3 deepCol = vec3(0.015, 0.055, 0.095) * (0.28 + 0.72 * uDayFactor);
-    vec3 shallowCol = vec3(0.06, 0.22, 0.24) * (0.3 + 0.7 * uDayFactor);
-    float swirl = smoothstep(0.32, 0.74, n1);
-    vec3 waterBody = mix(deepCol, shallowCol, swirl * 0.55);
 
-    // Crisp sun specular sparkle path across wave crests
     vec3 H = normalize(V + L);
     float spec = pow(max(dot(wN, H), 0.0), 280.0) * 6.5;
     float broad = pow(max(dot(wN, H), 0.0), 32.0) * 0.22;
     float sh = visibility(wN, L);
-    vec3 color = mix(waterBody, refl, clamp(fresnel * 1.08, 0.06, 0.96))
-      + uLightColor * (spec + broad) * sh;
+    vec3 color = mix(waterBody, refl, clamp(fresnel * 1.08, 0.08, 0.96))
+      + effLightColor * (spec + broad) * sh;
+    color = mix(color, foamCol, foam * 0.72);
 
     color = applyAerialFog(color, worldPosition, eye);
     float edgeFade = smoothstep(420.0, 950.0, dist);
     color = mix(color, mix(uSkyHorizon, uSkyZenith, 0.08), edgeFade);
-    outColor = vec4(color, 0.95);
+    float shoreAlpha = uHasHeightMap ? smoothstep(0.0, 0.42, waterDepth) : 0.94;
+    outColor = vec4(color, clamp(shoreAlpha * (0.86 + 0.14 * fresnel + foam * 0.2), 0.0, 0.97));
     return;
   }
 
@@ -266,17 +368,17 @@ void main() {
   float metal = metallic;
   float rough = roughness;
   float ao = 1.0;
+  float alphaOut = 1.0;
 
   if (uSurfaceMode == 1) {
-    // Multi-biome procedural PBR terrain with slope strata, micro-normals & distance anti-aliasing.
+    // Multi-biome procedural PBR terrain with triplanar cliffs, wet shorelines & snow accumulation.
     float h = worldPosition.y - uWaterLevel;
     float slope = 1.0 - clamp(N.y, 0.0, 1.0);
     float macro = terrainFbm(worldPosition.xz * 0.022);
-    float detail = terrainFbm(worldPosition.xz * 0.19);
+    float detail = triplanarFbm(worldPosition, N, 0.18);
     float fine = skyNoise(worldPosition.xz * 1.65);
-    float strata = 0.5 + 0.5 * sin(worldPosition.y * 1.55 + macro * 6.0);
+    float strata = 0.5 + 0.5 * sin(worldPosition.y * 1.65 + detail * 4.5 + macro * 5.0);
 
-    // Perturb terrain normal at mid/close range; attenuate with distance to keep vistas crisp.
     float detailFade = 1.0 - smoothstep(45.0, 240.0, dist);
     if (detailFade > 0.02) {
       float nx = skyNoise((worldPosition.xz + vec2(0.35, 0.0)) * 0.92) - skyNoise((worldPosition.xz - vec2(0.35, 0.0)) * 0.92);
@@ -285,16 +387,16 @@ void main() {
       N = normalize(N + vec3(-nx, 0.0, -nz) * amp);
     }
 
-    vec3 wetSand = vec3(0.14, 0.11, 0.08);
-    vec3 drySand = vec3(0.33, 0.28, 0.19);
+    vec3 wetSand = vec3(0.11, 0.09, 0.065);
+    vec3 drySand = vec3(0.34, 0.29, 0.2);
     vec3 meadow = mix(vec3(0.09, 0.19, 0.045), vec3(0.19, 0.27, 0.075), macro);
     vec3 forest = vec3(0.055, 0.125, 0.04);
     vec3 heather = vec3(0.19, 0.17, 0.09);
-    vec3 granite = mix(vec3(0.12, 0.13, 0.145), vec3(0.28, 0.26, 0.24), strata * 0.65 + detail * 0.35);
-    vec3 snowCol = vec3(0.84, 0.88, 0.94);
+    // Triplanar strata prevent vertical stretching on steep granite walls.
+    vec3 granite = mix(vec3(0.11, 0.12, 0.135), vec3(0.29, 0.27, 0.25), strata * 0.58 + detail * 0.42);
+    vec3 snowCol = vec3(0.85, 0.89, 0.95);
 
-    // Blend by elevation
-    vec3 col = mix(wetSand, drySand, smoothstep(-0.8, 1.35, h));
+    vec3 col = mix(wetSand, drySand, smoothstep(-0.4, 1.45, h));
     float grassMask = smoothstep(0.95, 3.2, h);
     vec3 grassCol = mix(meadow, forest, smoothstep(0.45, 0.72, macro));
     col = mix(col, grassCol, grassMask);
@@ -302,29 +404,34 @@ void main() {
     float alpineMask = smoothstep(15.0, 26.0, h + (macro - 0.5) * 6.0);
     col = mix(col, mix(heather, granite, 0.46), alpineMask);
 
-    // Exposed rock on steep slopes
-    float rockMask = smoothstep(0.14, 0.32, slope + (detail - 0.5) * 0.08);
+    float rockMask = smoothstep(0.14, 0.32, slope + (detail - 0.5) * 0.09);
     col = mix(col, granite, rockMask);
 
-    // Snow accumulation on high elevation flat/moderate faces
-    float snowHeight = smoothstep(24.0, 34.0, h + (macro - 0.5) * 7.5);
+    float snowHeight = smoothstep(23.5, 33.5, h + (macro - 0.5) * 7.5);
     float snowSlope = 1.0 - smoothstep(0.32, 0.56, slope);
-    float snowMask = snowHeight * snowSlope;
+    float snowMask = clamp(snowHeight * snowSlope + uWetness * 0.0, 0.0, 1.0);
     col = mix(col, snowCol, snowMask);
 
-    // Micro variation & cavity AO
-    col *= mix(0.76, 1.16, detail * 0.65 + fine * 0.35);
-    ao = mix(0.62, 1.0, smoothstep(0.1, 0.78, detail) * (1.0 - rockMask * 0.28));
+    // Wet shoreline darkening + weather wetness sheen
+    float shoreWet = 1.0 - smoothstep(-0.1, 1.4, h);
+    float wet = max(shoreWet, uWetness * 0.65);
+    col *= mix(1.0, 0.68, wet * (1.0 - snowMask));
+
+    col *= mix(0.75, 1.16, detail * 0.65 + fine * 0.35);
+    ao = mix(0.6, 1.0, smoothstep(0.1, 0.78, detail) * (1.0 - rockMask * 0.26));
     albedo = col;
 
-    // Physically plausible roughness across wet shoreline, grass, rock, and sparkling snow
-    float wetRough = mix(0.18, 0.84, smoothstep(-0.1, 1.3, h));
-    rough = mix(wetRough, 0.89, grassMask);
-    rough = mix(rough, 0.8, rockMask);
-    rough = mix(rough, 0.36 + fine * 0.18, snowMask);
+    rough = mix(0.89, 0.8, rockMask);
+    rough = mix(rough, 0.34 + fine * 0.16, snowMask);
+    rough = mix(rough, 0.22, wet * (1.0 - snowMask));
     metal = 0.0;
   } else {
-    if ((mapMask & 1) != 0) albedo *= texture(colorMap, texCoord).rgb;
+    if ((mapMask & 1) != 0) {
+      vec4 tex = texture(colorMap, texCoord);
+      albedo *= tex.rgb;
+      alphaOut = tex.a;
+      if (uAlphaCutoff > 0.0 && alphaOut < uAlphaCutoff) discard;
+    }
     if ((mapMask & 2) != 0) {
       vec2 mr = texture(mrMap, texCoord).gb;
       rough *= mr.x;
@@ -334,17 +441,23 @@ void main() {
     if ((mapMask & 8) != 0) emission *= texture(emissiveMap, texCoord).rgb;
     if (uFoliageWrap > 0.01) {
       float dapple = terrainFbm(worldPosition.xz * 1.15 + worldPosition.y * 0.75);
-      albedo *= mix(0.68, 1.24, dapple);
-      ao = mix(0.62, 1.0, dapple);
+      albedo *= mix(0.66, 1.24, dapple);
+      ao = mix(0.6, 1.0, dapple);
     }
+    if (uSnowCap && worldPosition.y > uWaterLevel + 20.0 && N.y > 0.35) {
+      float dust = smoothstep(20.0, 30.0, worldPosition.y - uWaterLevel) * smoothstep(0.35, 0.72, N.y);
+      albedo = mix(albedo, vec3(0.82, 0.87, 0.94), dust * 0.78);
+      rough = mix(rough, 0.42, dust * 0.78);
+    }
+    rough = mix(rough, max(0.18, rough * 0.45), uWetness * 0.5);
   }
 
   float sh = visibility(N, L);
-  vec3 color = shadeEx(N, V, L, uLightColor, albedo, metal, rough, sh, ao, uFoliageWrap) + emission;
+  vec3 color = shadeEx(N, V, L, effLightColor, albedo, metal, rough, sh, ao, uFoliageWrap) + emission;
   if (uApplyFog) {
     color = applyAerialFog(color, worldPosition, eye);
   }
-  outColor = vec4(color, 1.0);
+  outColor = vec4(color, alphaOut);
 }`;
 
 const depthVertex = `#version 300 es
@@ -418,10 +531,6 @@ function invertMat4(m) {
   return inv;
 }
 
-/**
- * Compute a texel-snapped directional shadow view-projection matrix centered around `focus`
- * to eliminate shadow swimming during camera movement.
- */
 function buildSnappedLightVP(focus, lightDir, halfExtent, shadowSize, depthHalf = 190) {
   const lightPos = [
     focus[0] + lightDir[0] * depthHalf * 0.5,
@@ -431,13 +540,19 @@ function buildSnappedLightVP(focus, lightDir, halfExtent, shadowSize, depthHalf 
   const up = Math.abs(lightDir[1]) > 0.96 ? [0, 0, 1] : [0, 1, 0];
   const view = lookAt(lightPos, focus, up);
   const worldPerTexel = (halfExtent * 2) / Math.max(1, shadowSize);
-  // Snap translation in light space to texel grid increments.
-  const sx = Math.round(view[12] / worldPerTexel) * worldPerTexel;
-  const sy = Math.round(view[13] / worldPerTexel) * worldPerTexel;
-  view[12] = sx;
-  view[13] = sy;
+  view[12] = Math.round(view[12] / worldPerTexel) * worldPerTexel;
+  view[13] = Math.round(view[13] / worldPerTexel) * worldPerTexel;
   const proj = orthographic(-halfExtent, halfExtent, -halfExtent, halfExtent, -depthHalf, depthHalf);
   return multiplyMat4(proj, view);
+}
+
+function projectToScreen(pos, vp) {
+  const x = vp[0]*pos[0] + vp[4]*pos[1] + vp[8]*pos[2] + vp[12];
+  const y = vp[1]*pos[0] + vp[5]*pos[1] + vp[9]*pos[2] + vp[13];
+  const z = vp[2]*pos[0] + vp[6]*pos[1] + vp[10]*pos[2] + vp[14];
+  const w = vp[3]*pos[0] + vp[7]*pos[1] + vp[11]*pos[2] + vp[15];
+  if (w <= 0.01) return null;
+  return [x / w * 0.5 + 0.5, y / w * 0.5 + 0.5, z / w];
 }
 
 export class WebGL2Renderer {
@@ -449,6 +564,7 @@ export class WebGL2Renderer {
     atmosphere = null,
     fogEnabled = false,
     bloom = true,
+    fxaa = true,
     far = 1200,
   } = {}) {
     this.name = 'webgl2';
@@ -459,6 +575,7 @@ export class WebGL2Renderer {
     this.shadows = shadows;
     this.fogEnabled = fogEnabled;
     this.bloomEnabled = bloom;
+    this.fxaaEnabled = fxaa;
     this.far = far;
     this.atmosphere = atmosphere ?? {
       hour: 15.2,
@@ -467,10 +584,18 @@ export class WebGL2Renderer {
       windSpeed: 1.0,
       waterLevel: 0.0,
       exposure: 1.05,
+      wetness: 0.0,
+      sunDim: 1.0,
+      precipitation: 0.0,
+      precipKind: 'none',
     };
     this.buffers = new WeakMap();
     this.instanceBuffers = new WeakMap();
     this.bufferList = new Set();
+    this.heightMap = null;
+    this.heightMapMeta = null;
+    this.timerExt = null;
+    this.pendingQueries = [];
     this.renderStats = {
       drawCalls: 0,
       triangles: 0,
@@ -480,6 +605,7 @@ export class WebGL2Renderer {
       hdr: false,
       gpu: 'unknown',
       software: false,
+      gpuMs: null,
     };
     this.elapsed = 0;
   }
@@ -495,15 +621,16 @@ export class WebGL2Renderer {
     if (!this.gl) throw new Error('WebGL2 unavailable');
     const gl = this.gl;
 
-    // Detect adapter string for honest hardware context reporting (per AGENTS.md).
     const dbg = gl.getExtension('WEBGL_debug_renderer_info');
     const gpuStr = dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
     this.renderStats.gpu = String(gpuStr || 'unknown');
     this.renderStats.software = /swiftshader|llvmpipe|software|warp/i.test(this.renderStats.gpu);
+    this.timerExt = gl.getExtension('EXT_disjoint_timer_query_webgl2');
 
     this.program = link(gl, vertex, fragment);
     this.depthProgram = link(gl, depthVertex, depthFragment);
     this.skyProgram = link(gl, skyVertex, skyFragment);
+    this.precipProgram = link(gl, precipVertex, precipFragment);
     this.skyVao = gl.createVertexArray();
     this.post = new PostProcessor(gl);
 
@@ -515,8 +642,11 @@ export class WebGL2Renderer {
       'mapMask', 'emissive', 'projection', 'view', 'model', 'normalMatrix',
       'lightVP0', 'lightVP1', 'baseColor', 'eye', 'metallic', 'roughness',
       'panorama', 'hasPanorama', 'shadowMap0', 'shadowMap1', 'shadowsEnabled',
-      'uInstanced', 'uHasColor', 'uTime', 'uWindSpeed', 'uWindAmp', 'uPropDistance',
-      'uSurfaceMode', 'uWaterLevel', 'uFoliageWrap', 'uApplyFog', 'uUseDither',
+      'uHeightMap', 'uHasHeightMap', 'uHmCenter', 'uHmSpan', 'uHmMinH', 'uHmMaxH',
+      'uInstanced', 'uHasColor', 'uTime', 'uWindSpeed', 'uWindAmp',
+      'uFadeInStart', 'uFadeInEnd', 'uFadeOutStart', 'uFadeOutEnd',
+      'uSurfaceMode', 'uWaterLevel', 'uFoliageWrap', 'uWetness', 'uSunDim',
+      'uAlphaCutoff', 'uNormalScale', 'uSnowCap', 'uApplyFog', 'uUseDither',
       'uSunDir', 'uLightDir', 'uLightColor', 'uSkyZenith', 'uSkyHorizon',
       'uGroundBounce', 'uDayFactor', 'uHorizonGlow', 'uNightFactor',
       'uCloudCover', 'uFogDensity',
@@ -533,6 +663,15 @@ export class WebGL2Renderer {
       this.skyLocations[name] = gl.getUniformLocation(this.skyProgram, name);
     }
 
+    this.precipLocations = {
+      uViewProj: gl.getUniformLocation(this.precipProgram, 'uViewProj'),
+      uEye: gl.getUniformLocation(this.precipProgram, 'uEye'),
+      uTime: gl.getUniformLocation(this.precipProgram, 'uTime'),
+      uWindSpeed: gl.getUniformLocation(this.precipProgram, 'uWindSpeed'),
+      uKind: gl.getUniformLocation(this.precipProgram, 'uKind'),
+      uPrecipAmount: gl.getUniformLocation(this.precipProgram, 'uPrecipAmount'),
+    };
+
     this.depthLocations = {
       position: gl.getAttribLocation(this.depthProgram, 'position'),
       instPosScale: gl.getAttribLocation(this.depthProgram, 'instPosScale'),
@@ -548,8 +687,9 @@ export class WebGL2Renderer {
       gl.uniform1i(gl.getUniformLocation(this.program, name), i + 1),
     );
     gl.uniform1i(this.locations.shadowMap0, 0);
-    gl.uniform1i(this.locations.shadowMap1, 6);
     gl.uniform1i(this.locations.panorama, 5);
+    gl.uniform1i(this.locations.shadowMap1, 6);
+    gl.uniform1i(this.locations.uHeightMap, 7);
 
     this.observer = new ResizeObserver(() => this.resize());
     this.observer.observe(canvas);
@@ -564,6 +704,21 @@ export class WebGL2Renderer {
       this.createShadowTargets(this.shadowSize);
     }
     this.resize();
+  }
+
+  setHeightmap(hm) {
+    const gl = this.gl;
+    if (!gl || !hm) return;
+    if (!this.heightMap) {
+      this.heightMap = gl.createTexture();
+    }
+    gl.bindTexture(gl.TEXTURE_2D, this.heightMap);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, hm.size, hm.size, 0, gl.RGBA, gl.UNSIGNED_BYTE, hm.data);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    this.heightMapMeta = hm;
   }
 
   makeDepthTarget(size) {
@@ -753,7 +908,24 @@ export class WebGL2Renderer {
     gl.uniform1f(locs.uFogDensity, this.atmosphere.fogDensity ?? 0.0022);
   }
 
-  renderShadowCascade(scene, target, matrix, maxDist, camPos) {
+  pollGpuQueries() {
+    const gl = this.gl;
+    if (!this.timerExt || this.pendingQueries.length === 0) return;
+    const disjoint = gl.getParameter(this.timerExt.GPU_DISJOINT_EXT);
+    while (this.pendingQueries.length > 0) {
+      const q = this.pendingQueries[0];
+      const available = gl.getQueryParameter(q, gl.QUERY_RESULT_AVAILABLE);
+      if (!available) break;
+      this.pendingQueries.shift();
+      if (!disjoint) {
+        const ns = gl.getQueryParameter(q, gl.QUERY_RESULT);
+        this.renderStats.gpuMs = ns / 1e6;
+      }
+      gl.deleteQuery(q);
+    }
+  }
+
+  renderShadowCascade(scene, target, matrix) {
     const gl = this.gl;
     gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
     gl.viewport(0, 0, this.shadowSize, this.shadowSize);
@@ -767,15 +939,17 @@ export class WebGL2Renderer {
       if (!e.mesh || !e.material || e.castShadow === false || e.material.water) continue;
       if (e.instances) {
         if (e.instances.length < 8) continue;
-        if (e.chunkCenter && Math.hypot(e.chunkCenter[0] - camPos[0], e.chunkCenter[1] - camPos[2]) > maxDist + 48) {
-          continue;
-        }
+        if (e.bounds && !intersectsBoxFrustum(e.bounds.min, e.bounds.max, matrix)) continue;
         const m = this.bindGeometry(e.mesh, this.depthLocations, e.instances);
         gl.uniform1i(this.depthLocations.uInstanced, 1);
         gl.drawElementsInstanced(gl.TRIANGLES, m.count, m.indexType, 0, e.instances.length / 8);
       } else {
         const model = this.model(e);
-        if (!intersectsFrustum(e.mesh.positions, multiplyMat4(matrix, model))) continue;
+        if (e.bounds && !e.modelMatrix && !e.position) {
+          if (!intersectsBoxFrustum(e.bounds.min, e.bounds.max, matrix)) continue;
+        } else if (!intersectsFrustum(e.mesh.positions, multiplyMat4(matrix, model))) {
+          continue;
+        }
         const m = this.bindGeometry(e.mesh, this.depthLocations, null);
         gl.uniform1i(this.depthLocations.uInstanced, 0);
         gl.uniformMatrix4fv(this.depthLocations.model, false, model);
@@ -792,22 +966,29 @@ export class WebGL2Renderer {
   }
 
   render(scene, _alpha, metrics) {
+    this.pollGpuQueries();
+    const frameMetric = this.renderStats.gpuMs !== null ? Math.max(metrics.p95, this.renderStats.gpuMs) : metrics.p95;
     const detail = this.detailController?.settings();
     if (this.detailController) {
-      if (this.detailController.update(metrics.p95)) this.resize();
+      if (this.detailController.update(frameMetric)) this.resize();
       if (this.shadows && detail.shadowSize && detail.shadowSize !== this.shadowSize) {
         this.createShadowTargets(detail.shadowSize);
       }
-    } else if (this.quality.update(metrics.p95)) {
+    } else if (this.quality.update(frameMetric)) {
       this.resize();
     }
 
     const gl = this.gl;
+    let query = null;
+    if (this.timerExt && this.pendingQueries.length < 4) {
+      query = gl.createQuery();
+      gl.beginQuery(this.timerExt.TIME_ELAPSED_EXT, query);
+    }
+
     const c = this.camera.pose ?? this.camera;
     const sun = computeSunState(this.atmosphere.hour ?? 15.2, this.atmosphere.azimuth ?? 232);
     const time = this.atmosphere.time ?? (this.elapsed += 1 / 60);
 
-    // Shadow focus follows the camera ahead of the eye in open world, or stays at origin for studio demos.
     const fwdX = c.target[0] - c.position[0];
     const fwdZ = c.target[2] - c.position[2];
     const fwdLen = Math.hypot(fwdX, fwdZ) || 1;
@@ -824,11 +1005,10 @@ export class WebGL2Renderer {
     const lightVP1 = buildSnappedLightVP(focusFar, sun.activeLightDir, farExtent, this.shadowSize || 1024, this.fogEnabled ? 260 : 60);
 
     if (this.shadows && this.shadowCascades) {
-      this.renderShadowCascade(scene, this.shadowCascades[0], lightVP0, nearExtent * 1.4, c.position);
-      this.renderShadowCascade(scene, this.shadowCascades[1], lightVP1, farExtent * 1.4, c.position);
+      this.renderShadowCascade(scene, this.shadowCascades[0], lightVP0);
+      this.renderShadowCascade(scene, this.shadowCascades[1], lightVP1);
     }
 
-    // Main scene HDR pass
     this.post.allocate(this.canvas.width, this.canvas.height);
     this.post.bindScene();
     gl.clearColor(sun.horizon[0], sun.horizon[1], sun.horizon[2], 1);
@@ -839,7 +1019,7 @@ export class WebGL2Renderer {
     const viewProjection = multiplyMat4(projection, view);
     const invViewProj = invertMat4(viewProjection);
 
-    // Draw atmospheric sky dome behind all geometry (depth = 0.99999)
+    // Sky dome
     gl.depthMask(false);
     gl.useProgram(this.skyProgram);
     gl.bindVertexArray(this.skyVao);
@@ -850,7 +1030,7 @@ export class WebGL2Renderer {
     gl.bindVertexArray(null);
     gl.depthMask(true);
 
-    // Main PBR / terrain / instanced foliage / water pass
+    // Main PBR / terrain / batched instanced foliage pass
     gl.useProgram(this.program);
     gl.uniformMatrix4fv(this.locations.projection, false, projection);
     gl.uniformMatrix4fv(this.locations.view, false, view);
@@ -860,7 +1040,8 @@ export class WebGL2Renderer {
     gl.uniform1i(this.locations.shadowsEnabled, this.shadows && this.shadowCascades ? 1 : 0);
     gl.uniform1f(this.locations.uWindSpeed, this.atmosphere.windSpeed ?? 1.0);
     gl.uniform1f(this.locations.uWaterLevel, this.atmosphere.waterLevel ?? 0.0);
-    gl.uniform1f(this.locations.uPropDistance, detail?.propDistance ?? 160);
+    gl.uniform1f(this.locations.uWetness, this.atmosphere.wetness ?? 0.0);
+    gl.uniform1f(this.locations.uSunDim, this.atmosphere.sunDim ?? 1.0);
     gl.uniform1i(this.locations.uApplyFog, this.fogEnabled ? 1 : 0);
     this.uploadAtmosphereUniforms(this.locations, sun, time);
 
@@ -872,11 +1053,23 @@ export class WebGL2Renderer {
     gl.bindTexture(gl.TEXTURE_2D, this.environment ?? null);
     gl.uniform1i(this.locations.hasPanorama, this.environment ? 1 : 0);
 
-    let drawCalls = 1; // sky
+    gl.activeTexture(gl.TEXTURE7);
+    gl.bindTexture(gl.TEXTURE_2D, this.heightMap ?? null);
+    gl.uniform1i(this.locations.uHasHeightMap, this.heightMapMeta ? 1 : 0);
+    if (this.heightMapMeta) {
+      gl.uniform2f(this.locations.uHmCenter, this.heightMapMeta.centerX, this.heightMapMeta.centerZ);
+      gl.uniform1f(this.locations.uHmSpan, this.heightMapMeta.span);
+      gl.uniform1f(this.locations.uHmMinH, this.heightMapMeta.minH);
+      gl.uniform1f(this.locations.uHmMaxH, this.heightMapMeta.maxH);
+    }
+
+    const propDist = detail?.propDistance ?? 225;
+    let drawCalls = 1;
     let triangles = 1;
     let instances = 0;
     let culled = 0;
     const waterEntities = [];
+    const blendEntities = [];
 
     for (const e of scene.entities.values()) {
       if (!e.mesh || !e.material) continue;
@@ -884,21 +1077,33 @@ export class WebGL2Renderer {
         waterEntities.push(e);
         continue;
       }
+      if (e.material.alphaMode === 'BLEND') {
+        blendEntities.push(e);
+        continue;
+      }
       const mode = e.material.terrain ? 1 : 0;
       if (e.instances) {
         const count = e.instances.length / 8;
         if (count < 1) continue;
-        if (e.chunkCenter && Math.hypot(e.chunkCenter[0] - c.position[0], e.chunkCenter[1] - c.position[2]) > (detail?.propDistance ?? 160) + 55) {
+        if (e.bounds && !intersectsBoxFrustum(e.bounds.min, e.bounds.max, viewProjection)) {
           culled++;
           continue;
         }
+        const isImpostor = !!e.material.impostor;
         const m = this.bindGeometry(e.mesh, this.locations, e.instances);
         gl.uniform1i(this.locations.uInstanced, 1);
         gl.uniform1i(this.locations.uHasColor, m.color ? 1 : 0);
         gl.uniform1i(this.locations.uSurfaceMode, mode);
         gl.uniform1i(this.locations.uUseDither, 1);
+        gl.uniform1f(this.locations.uFadeInStart, isImpostor ? propDist * 0.72 : 0.0);
+        gl.uniform1f(this.locations.uFadeInEnd, isImpostor ? propDist * 0.96 : 0.0);
+        gl.uniform1f(this.locations.uFadeOutStart, isImpostor ? 390.0 : propDist * 0.74);
+        gl.uniform1f(this.locations.uFadeOutEnd, isImpostor ? 490.0 : propDist);
         gl.uniform1f(this.locations.uWindAmp, e.material.windAmp ?? 0.0);
         gl.uniform1f(this.locations.uFoliageWrap, e.material.foliage ? 0.55 : 0.0);
+        gl.uniform1i(this.locations.uSnowCap, e.material.snowCap ? 1 : 0);
+        gl.uniform1f(this.locations.uAlphaCutoff, 0.0);
+        gl.uniform1f(this.locations.uNormalScale, 1.0);
         gl.uniform1i(this.locations.mapMask, 0);
         gl.uniform3fv(this.locations.emissive, e.material.emissiveFactor ?? [0, 0, 0]);
         gl.uniform3fv(this.locations.baseColor, (e.material.baseColorFactor ?? [1, 1, 1, 1]).slice(0, 3));
@@ -910,7 +1115,12 @@ export class WebGL2Renderer {
         instances += count;
       } else {
         const model = this.model(e);
-        if (!intersectsFrustum(e.mesh.positions, multiplyMat4(viewProjection, model))) {
+        if (e.bounds && !e.modelMatrix && (!e.position || (e.position[0] === 0 && e.position[1] === 0 && e.position[2] === 0))) {
+          if (!intersectsBoxFrustum(e.bounds.min, e.bounds.max, viewProjection)) {
+            culled++;
+            continue;
+          }
+        } else if (!intersectsFrustum(e.mesh.positions, multiplyMat4(viewProjection, model))) {
           culled++;
           continue;
         }
@@ -921,6 +1131,9 @@ export class WebGL2Renderer {
         gl.uniform1i(this.locations.uUseDither, 0);
         gl.uniform1f(this.locations.uWindAmp, 0.0);
         gl.uniform1f(this.locations.uFoliageWrap, 0.0);
+        gl.uniform1i(this.locations.uSnowCap, 0);
+        gl.uniform1f(this.locations.uAlphaCutoff, e.material.alphaMode === 'MASK' ? (e.material.alphaCutoff ?? 0.5) : 0.0);
+        gl.uniform1f(this.locations.uNormalScale, e.material.normalScale ?? 1.0);
         gl.uniformMatrix4fv(this.locations.model, false, model);
         gl.uniformMatrix3fv(this.locations.normalMatrix, false, normalMatrix3(model));
         if (mode === 0) this.textures.bind(e.material, this.locations);
@@ -937,10 +1150,28 @@ export class WebGL2Renderer {
       }
     }
 
-    // Translucent water pass after opaque geometry
-    if (waterEntities.length > 0) {
+    // Translucent glTF blend & reflective water passes
+    if (waterEntities.length > 0 || blendEntities.length > 0) {
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      for (const e of blendEntities) {
+        const model = this.model(e);
+        const m = this.bindGeometry(e.mesh, this.locations, null);
+        gl.uniform1i(this.locations.uInstanced, 0);
+        gl.uniform1i(this.locations.uHasColor, m.color ? 1 : 0);
+        gl.uniform1i(this.locations.uSurfaceMode, 0);
+        gl.uniform1i(this.locations.uUseDither, 0);
+        gl.uniform1f(this.locations.uAlphaCutoff, 0.0);
+        gl.uniformMatrix4fv(this.locations.model, false, model);
+        gl.uniformMatrix3fv(this.locations.normalMatrix, false, normalMatrix3(model));
+        this.textures.bind(e.material, this.locations);
+        gl.uniform3fv(this.locations.baseColor, (e.material.baseColorFactor ?? [1, 1, 1, 1]).slice(0, 3));
+        gl.uniform1f(this.locations.metallic, e.material.metallicFactor ?? 0);
+        gl.uniform1f(this.locations.roughness, e.material.roughnessFactor ?? 0.85);
+        gl.drawElements(gl.TRIANGLES, m.count, m.indexType, 0);
+        drawCalls++;
+        triangles += m.count / 3;
+      }
       for (const e of waterEntities) {
         const model = this.model(e);
         const m = this.bindGeometry(e.mesh, this.locations, null);
@@ -961,7 +1192,44 @@ export class WebGL2Renderer {
       gl.disable(gl.BLEND);
     }
 
-    // HDR tone mapping & bloom composite
+    // Dynamic weather precipitation pass (rain streaks / snowflakes)
+    const precipAmount = this.atmosphere.precipitation ?? 0;
+    const precipKind = this.atmosphere.precipKind === 'snow' ? 2 : this.atmosphere.precipKind === 'rain' ? 1 : 0;
+    if (precipKind > 0 && precipAmount > 0.05) {
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.depthMask(false);
+      gl.useProgram(this.precipProgram);
+      gl.bindVertexArray(this.skyVao);
+      gl.uniformMatrix4fv(this.precipLocations.uViewProj, false, viewProjection);
+      gl.uniform3fv(this.precipLocations.uEye, c.position);
+      gl.uniform1f(this.precipLocations.uTime, time);
+      gl.uniform1f(this.precipLocations.uWindSpeed, this.atmosphere.windSpeed ?? 1.0);
+      gl.uniform1i(this.precipLocations.uKind, precipKind);
+      gl.uniform1f(this.precipLocations.uPrecipAmount, precipAmount);
+      const particleCount = Math.round((precipKind === 2 ? 900 : 1200) * precipAmount);
+      gl.drawArrays(gl.POINTS, 0, particleCount);
+      gl.bindVertexArray(null);
+      gl.depthMask(true);
+      gl.disable(gl.BLEND);
+      drawCalls++;
+    }
+
+    // Project sun direction far from eye for screen-space crepuscular sun shafts
+    const sunWorld = [
+      c.position[0] + sun.sunDir[0] * 600,
+      c.position[1] + sun.sunDir[1] * 600,
+      c.position[2] + sun.sunDir[2] * 600,
+    ];
+    const sunScr = projectToScreen(sunWorld, viewProjection);
+    const lookDir = [c.target[0] - c.position[0], c.target[1] - c.position[1], c.target[2] - c.position[2]];
+    const lLen = Math.hypot(lookDir[0], lookDir[1], lookDir[2]) || 1;
+    const sunAlign = Math.max(0, (lookDir[0] * sun.sunDir[0] + lookDir[1] * sun.sunDir[1] + lookDir[2] * sun.sunDir[2]) / lLen);
+    const shaftStrength =
+      sunScr && sun.sunDir[1] > -0.02 && this.fogEnabled
+        ? Math.pow(sunAlign, 3.0) * (0.14 + sun.horizonGlow * 0.24) * (this.atmosphere.sunDim ?? 1.0)
+        : 0.0;
+
     const bloomActive = this.detailController ? detail.bloomEnabled && this.bloomEnabled : this.bloomEnabled;
     const exposure = (this.atmosphere.exposure ?? 1.0) * sun.exposure;
     this.post.compose({
@@ -969,7 +1237,16 @@ export class WebGL2Renderer {
       bloomEnabled: bloomActive,
       bloomThreshold: 1.05,
       bloomStrength: 0.24,
+      fxaaEnabled: this.fxaaEnabled,
+      sunScreenPos: sunScr ? [sunScr[0], sunScr[1]] : [0.5, 0.7],
+      shaftStrength,
+      shaftTint: [1.0, 0.76 + sun.dayFactor * 0.14, 0.45 + sun.dayFactor * 0.3],
     });
+
+    if (query) {
+      gl.endQuery(this.timerExt.TIME_ELAPSED_EXT);
+      this.pendingQueries.push(query);
+    }
 
     this.renderStats.drawCalls = drawCalls;
     this.renderStats.triangles = Math.round(triangles);
@@ -991,6 +1268,12 @@ export class WebGL2Renderer {
     this.post?.dispose();
     this.setEnvironment(null);
     this.releaseShadowTargets();
+    if (this.heightMap && this.gl) this.gl.deleteTexture(this.heightMap);
+    this.heightMap = null;
+    if (this.gl) {
+      for (const q of this.pendingQueries) this.gl.deleteQuery(q);
+    }
+    this.pendingQueries = [];
     this.buffers = new WeakMap();
     this.instanceBuffers = new WeakMap();
     const gl = this.gl;
@@ -1000,6 +1283,7 @@ export class WebGL2Renderer {
       if (this.program) gl.deleteProgram(this.program);
       if (this.depthProgram) gl.deleteProgram(this.depthProgram);
       if (this.skyProgram) gl.deleteProgram(this.skyProgram);
+      if (this.precipProgram) gl.deleteProgram(this.precipProgram);
     }
     this.bufferList = new Set();
     this.gl = null;

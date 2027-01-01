@@ -1,5 +1,6 @@
 /**
- * HDR offscreen framebuffer + half-res separable Gaussian bloom + ACES filmic composite pass.
+ * HDR offscreen framebuffer + half-res separable Gaussian bloom + screen-space crepuscular
+ * sun shafts + ACES filmic tone mapping + subtle vignette + fast FXAA anti-aliasing.
  * Automatically falls back to RGBA8 when EXT_color_buffer_float is unavailable.
  */
 
@@ -45,9 +46,14 @@ precision highp float;
 in vec2 vUv;
 uniform sampler2D uScene;
 uniform sampler2D uBloom;
+uniform vec2 uTexelSize;
 uniform float uExposure;
 uniform float uBloomStrength;
 uniform bool uBloomEnabled;
+uniform bool uFxaaEnabled;
+uniform vec2 uSunScreenPos;
+uniform float uShaftStrength;
+uniform vec3 uShaftTint;
 out vec4 outColor;
 
 vec3 aces(vec3 x) {
@@ -58,20 +64,71 @@ vec3 linearToSrgb(vec3 c) {
   return mix(12.92 * c, 1.055 * pow(max(c, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c));
 }
 
-void main() {
-  vec3 hdr = texture(uScene, vUv).rgb;
-  if (uBloomEnabled) {
-    hdr += texture(uBloom, vUv).rgb * uBloomStrength;
-  }
+float lumaOf(vec3 c) {
+  return dot(c, vec3(0.299, 0.587, 0.114));
+}
+
+vec3 baseTone(vec2 uv) {
+  vec3 hdr = texture(uScene, uv).rgb;
+  if (uBloomEnabled) hdr += texture(uBloom, uv).rgb * uBloomStrength;
   vec3 mapped = aces(hdr * uExposure);
-  // Subtle optical vignette for cinematic framing without crushing corners.
-  vec2 centered = vUv - 0.5;
-  float vig = 1.0 - dot(centered, centered) * 0.26;
-  mapped *= clamp(vig, 0.72, 1.0);
-  // Mild perceptual contrast & saturation balance.
-  float luma = dot(mapped, vec3(0.2126, 0.7152, 0.0722));
+  vec2 centered = uv - 0.5;
+  float vig = 1.0 - dot(centered, centered) * 0.24;
+  mapped *= clamp(vig, 0.74, 1.0);
+  float luma = lumaOf(mapped);
   mapped = mix(vec3(luma), mapped, 1.06);
-  outColor = vec4(linearToSrgb(clamp(mapped, 0.0, 1.0)), 1.0);
+  return linearToSrgb(clamp(mapped, 0.0, 1.0));
+}
+
+void main() {
+  vec3 rgbM = baseTone(vUv);
+
+  if (uFxaaEnabled) {
+    // Fast FXAA edge-directed smoothing on cheap 2-tap tone-mapped sRGB output.
+    vec2 t = uTexelSize;
+    vec3 rgbNW = baseTone(vUv + vec2(-t.x, -t.y));
+    vec3 rgbNE = baseTone(vUv + vec2( t.x, -t.y));
+    vec3 rgbSW = baseTone(vUv + vec2(-t.x,  t.y));
+    vec3 rgbSE = baseTone(vUv + vec2( t.x,  t.y));
+
+    float lM = lumaOf(rgbM);
+    float lNW = lumaOf(rgbNW);
+    float lNE = lumaOf(rgbNE);
+    float lSW = lumaOf(rgbSW);
+    float lSE = lumaOf(rgbSE);
+    float lMin = min(lM, min(min(lNW, lNE), min(lSW, lSE)));
+    float lMax = max(lM, max(max(lNW, lNE), max(lSW, lSE)));
+
+    if (lMax - lMin >= max(0.0312, lMax * 0.125)) {
+      vec2 dir;
+      dir.x = -((lNW + lNE) - (lSW + lSE));
+      dir.y =  ((lNW + lSW) - (lNE + lSE));
+      float dirReduce = max((lNW + lNE + lSW + lSE) * 0.03125, 0.0078125);
+      float rcpDirMin = 1.0 / (min(abs(dir.x), abs(dir.y)) + dirReduce);
+      dir = clamp(dir * rcpDirMin, vec2(-6.0), vec2(6.0)) * t;
+
+      vec3 rgbA = 0.5 * (baseTone(vUv + dir * (1.0 / 3.0 - 0.5)) + baseTone(vUv + dir * (2.0 / 3.0 - 0.5)));
+      vec3 rgbB = rgbA * 0.5 + 0.25 * (baseTone(vUv + dir * -0.5) + baseTone(vUv + dir * 0.5));
+      float lB = lumaOf(rgbB);
+      rgbM = (lB < lMin || lB > lMax) ? rgbA : rgbB;
+    }
+  }
+
+  // Evaluate radial crepuscular sun shafts ONCE per pixel (never inside FXAA taps).
+  if (uShaftStrength > 0.001) {
+    vec2 delta = (uSunScreenPos - vUv) * (1.0 / 8.0) * 0.65;
+    vec2 st = vUv;
+    float weight = 0.24;
+    vec3 accum = vec3(0.0);
+    for (int i = 0; i < 8; i++) {
+      st += delta;
+      accum += texture(uBloom, clamp(st, vec2(0.0), vec2(1.0))).rgb * weight;
+      weight *= 0.86;
+    }
+    rgbM = clamp(rgbM + linearToSrgb(clamp(aces(accum * uShaftTint * uShaftStrength * uExposure), 0.0, 1.0)) * 0.55, 0.0, 1.0);
+  }
+
+  outColor = vec4(rgbM, 1.0);
 }`;
 
 function compile(gl, type, source) {
@@ -116,9 +173,14 @@ export class PostProcessor {
     this.compLocs = {
       scene: gl.getUniformLocation(this.compProg, 'uScene'),
       bloom: gl.getUniformLocation(this.compProg, 'uBloom'),
+      texelSize: gl.getUniformLocation(this.compProg, 'uTexelSize'),
       exposure: gl.getUniformLocation(this.compProg, 'uExposure'),
       bloomStrength: gl.getUniformLocation(this.compProg, 'uBloomStrength'),
       bloomEnabled: gl.getUniformLocation(this.compProg, 'uBloomEnabled'),
+      fxaaEnabled: gl.getUniformLocation(this.compProg, 'uFxaaEnabled'),
+      sunScreenPos: gl.getUniformLocation(this.compProg, 'uSunScreenPos'),
+      shaftStrength: gl.getUniformLocation(this.compProg, 'uShaftStrength'),
+      shaftTint: gl.getUniformLocation(this.compProg, 'uShaftTint'),
     };
     this.targets = null;
   }
@@ -203,14 +265,22 @@ export class PostProcessor {
     gl.viewport(0, 0, this.width, this.height);
   }
 
-  compose({ exposure = 1.0, bloomEnabled = true, bloomThreshold = 1.05, bloomStrength = 0.24 } = {}) {
+  compose({
+    exposure = 1.0,
+    bloomEnabled = true,
+    bloomThreshold = 1.05,
+    bloomStrength = 0.24,
+    fxaaEnabled = true,
+    sunScreenPos = [0.5, 0.7],
+    shaftStrength = 0.0,
+    shaftTint = [1.0, 0.85, 0.65],
+  } = {}) {
     const gl = this.gl;
     const { scene, bloomA, bloomB } = this.targets;
     gl.disable(gl.DEPTH_TEST);
     gl.bindVertexArray(this.vao);
 
-    if (bloomEnabled && bloomA.complete && bloomB.complete) {
-      // Bright pass into bloomA
+    if ((bloomEnabled || shaftStrength > 0.001) && bloomA.complete && bloomB.complete) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, bloomA.fbo);
       gl.viewport(0, 0, bloomA.width, bloomA.height);
       gl.useProgram(this.brightProg);
@@ -220,7 +290,6 @@ export class PostProcessor {
       gl.uniform1f(this.brightLocs.threshold, bloomThreshold);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
 
-      // Two separable ping-pong blur iterations for soft cinematic halo
       gl.useProgram(this.blurProg);
       gl.uniform1i(this.blurLocs.source, 0);
       for (let pass = 0; pass < 2; pass++) {
@@ -237,7 +306,6 @@ export class PostProcessor {
       }
     }
 
-    // Composite to default framebuffer
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, this.width, this.height);
     gl.useProgram(this.compProg);
@@ -247,9 +315,14 @@ export class PostProcessor {
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, bloomA.tex);
     gl.uniform1i(this.compLocs.bloom, 1);
+    gl.uniform2f(this.compLocs.texelSize, 1 / this.width, 1 / this.height);
     gl.uniform1f(this.compLocs.exposure, exposure);
     gl.uniform1f(this.compLocs.bloomStrength, bloomStrength);
     gl.uniform1i(this.compLocs.bloomEnabled, bloomEnabled ? 1 : 0);
+    gl.uniform1i(this.compLocs.fxaaEnabled, fxaaEnabled ? 1 : 0);
+    gl.uniform2fv(this.compLocs.sunScreenPos, sunScreenPos);
+    gl.uniform1f(this.compLocs.shaftStrength, shaftStrength);
+    gl.uniform3fv(this.compLocs.shaftTint, shaftTint);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
     gl.bindVertexArray(null);
