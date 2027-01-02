@@ -1,3 +1,4 @@
+import { environmentWeight } from './radiometry.js';
 import {skyLutVectors} from './atmosphere.js';
 import {cloudTransmission} from './clouds.js';
 import {frameBytes,packetCount,skyOffset} from './lake-interaction.js';
@@ -122,7 +123,7 @@ fn fs(in : VSOut) -> @location(0) vec4<f32> {
   }else if(obj.surface.w<0.){
     ao=mix(1.,orm.r,-obj.surface.w);
   }
-  let emission = textureSample(emissiveMap,materialSampler,in.uv).rgb*obj.emission.rgb;
+  var emission = textureSample(emissiveMap,materialSampler,in.uv).rgb*obj.emission.rgb;
   if (obj.pbr.z > 0.) {
     let dx=dpdx(in.worldPos);
     let dy=dpdy(in.worldPos);
@@ -142,7 +143,7 @@ fn fs(in : VSOut) -> @location(0) vec4<f32> {
 
   let skyMix = N.y * 0.5 + 0.5;
   let skyAmbient = mix(frame.skyHorizon.rgb, frame.skyZenith.rgb, skyMix);
-  let amb = mix(skyAmbient, skyDiffuse(N), frame.skyLut[0].w) * 0.55;
+  let amb = mix(skyAmbient, skyDiffuse(N), frame.skyLut[0].w) * 0.62;
   let indoor=sheltered(in.worldPos);
   if(indoor){ao*=contact(in.worldPos,N);}
   let exposed=select(1.,0.,indoor)*smoothstep(.25,.92,N.y)*(1.-max(0.,obj.surface.x));
@@ -185,14 +186,6 @@ fn fs(in : VSOut) -> @location(0) vec4<f32> {
     ao*=.6+.4*dapple;
     albedo*=.66+.58*dapple;
   }
-  if (obj.surface.z == 4.) {
-    let across = dot(in.worldPos.xz,vec2f(1.,.64));
-    let knot = cloudNoise(vec2f(across*3.8,in.worldPos.y*1.6));
-    let rings = sin(across*245.+knot*17.)*(1.-smoothstep(.004,.012,worldPixel));
-    let fibers = cloudNoise(vec2f(across*61.,in.worldPos.y*2.));
-    albedo *= .66+.55*fibers+.12*rings;
-    mr.x = .46+.25*fibers;
-  }
   ${finishShader(true)}
   let ndl=max(dot(N,L),0.);
   let V=normalize(frame.eye.xyz-in.worldPos);
@@ -203,18 +196,21 @@ fn fs(in : VSOut) -> @location(0) vec4<f32> {
     let axis=select(vec3f(0.,1.,0.),vec3f(0.,0.,1.),abs(N.y)>=.98);
     mr.x*=1.-obj.fabric.y*.55*abs(dot(normalize(cross(N,axis)),H));
   }
-  let a2=pow(clamp(mr.x,.06,1.),4.);
+  let rough=clamp(mr.x,.06,1.);
+  let a2=pow(rough,4.);
   let d=nh*nh*(a2-1.)+1.;
   let D=a2/(3.14159*d*d);
   let G=.5/max(ndl*sqrt(nv*nv*(1.-a2)+a2)+nv*sqrt(ndl*ndl*(1.-a2)+a2),1e-6);
   let f0=mix(vec3f(.04),albedo,mr.y);
   let F=f0+(1.-f0)*pow(1.-clamp(dot(V,H),0.,1.),5.);
-  let diffuse=(1.-F)*albedo*(1.-mr.y);
+  ${environmentWeight(true)}
+  let diffuse=albedo*(1.-mr.y);
   let reflected=reflect(-V,N);
-  let env=roomRadiance(in.worldPos,reflected,mr.x,skyRadiance(reflected,mix(frame.skyHorizon.rgb,frame.skyZenith.rgb,max(reflected.y,0.))));
+  let skySpec=skyRadiance(reflected,mix(frame.skyHorizon.rgb,frame.skyZenith.rgb,max(reflected.y,0.)));
+  let env=roomRadiance(in.worldPos,reflected,rough,mix(skySpec,skyDiffuse(reflected),rough*frame.skyLut[0].w));
   ${cloudTransmission(true)}
   let lit=sunlight(in.worldPos,ndl)*sunThrough;
-  var col=diffuse*amb*ao+f0*mix(env,amb,mr.x)*(.72+.28*ao)+lit*(diffuse/3.14159+D*G*F)*frame.lightColor.rgb*ndl+emission;
+  var col=(1.-specWeight)*diffuse*amb*ao+specWeight*env*(.72+.28*ao)+lit*((1.-F)*diffuse/3.14159+D*G*F)*frame.lightColor.rgb*ndl+emission;
   ${scattering(true)}
   col+=albedo*obj.fabric.x*pow(1.-min(nv,1.),5.)*frame.lightColor.rgb*lit;
   if(indoor){col+=diskLighting(in.worldPos,N,V,albedo,mr.x,mr.y);}

@@ -1,3 +1,4 @@
+import { loadStump, woodland } from './woodland.js';
 import { emitRipple } from './lake-interaction.js';
 import { surveyCamera, trackingStep } from './survey-camera.js';
 import { kayakWake } from './water-optics.js';
@@ -21,7 +22,7 @@ const fixedWeather = ['clear', 'mist', 'rain', 'overcast'].find(
 const scene = new Scene(),
   camera = {};
 let weather = new WeatherSystem(fixedWeather);
-let controls, run, shore, previousPose;
+let controls, run, shore, wood, previousPose;
 const atmosphere = {
   physicalSky: true,
   waterLevel: 0,
@@ -65,6 +66,7 @@ function view() {
     time: t,
   });
   $('#weather').textContent = WEATHER_PRESETS[weather.presetName].label;
+  wood?.update(camera.position);
   shore?.update(camera.position, camera.target);
   previousPose = surveyLens(
     camera,
@@ -286,6 +288,7 @@ async function benchmark(frames, scans, repeats = 1) {
             scanTiles: scans?.tiles.length ?? 0,
             scanBudgetBytes: scans?.geometryLimit ?? null,
             shoreline: !!shore,
+            stumpInstances: wood?.count ?? 0,
             cinematic: scene.cinematic,
             shaftFog: atmosphere.shaftFog,
             terrainRadius: world.radius,
@@ -392,6 +395,10 @@ async function start() {
       failure(new Error('WebGPU device lost. Reload to restart.'));
   });
   scene.probe = lakeLight();
+  const stump = loadStump().catch((error) => {
+    console.warn('Woodland scan unavailable', error);
+    return null;
+  });
   const rocks = loadRocks().catch((error) => {
     console.warn('Shoreline scan unavailable', error);
     return null;
@@ -414,7 +421,9 @@ async function start() {
     await new Promise(requestAnimationFrame);
   }
 
-  const meshes = await rocks;
+  const [meshes, stumpMesh] = await Promise.all([rocks, stump]);
+  if (stumpMesh) wood = woodland(scene, renderer, stumpMesh);
+  document.body.dataset.stumps = String(wood?.count ?? 0);
   if (meshes) shore = shoreline(scene, renderer, meshes);
   panel('intro');
   await renderer.presented;
@@ -443,6 +452,7 @@ async function start() {
       mode = 'error';
       run?.abort();
       controls.dispose();
+      wood?.dispose();
       shore?.dispose();
       world.dispose();
       renderer.dispose();

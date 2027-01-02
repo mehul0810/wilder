@@ -30,6 +30,15 @@ module.exports = async function temporalReadback() {
     [0, 0],
     [1, 1, [1, 0.5, 1]],
   ];
+  // The last four cases use stationary water. Accept small radiance
+  // changes, reject dry surfaces, mismatched depth and moving highlights.
+  for (const [z, c] of [
+    [-1, 0.28],
+    [1, 0.28],
+    [-2, 0.28],
+    [-1, 4],
+  ])
+    cases.push([z, z, [c, c, c], true]);
   const gl = document.createElement('canvas').getContext('webgl2');
   if (!gl.getExtension('EXT_color_buffer_float')) throw Error('HDR required');
   const program = gl.createProgram();
@@ -57,6 +66,7 @@ module.exports = async function temporalReadback() {
   gl.useProgram(program);
   const loc = (name) => gl.getUniformLocation(program, name);
   gl.uniformMatrix4fv(loc('inverseVP'), false, identity);
+  gl.uniformMatrix4fv(loc('previousVP'), false, identity);
   gl.uniform1i(loc('valid'), 1);
   function texture(unit, name, pixels) {
     gl.activeTexture(gl.TEXTURE0 + unit);
@@ -139,7 +149,13 @@ module.exports = async function temporalReadback() {
   });
   const webgl = [],
     webgpu = [];
-  for (const [a, b, rgb = [0.75, 0.75, 0.75]] of cases) {
+  for (const [a, b, rgb = [0.75, 0.75, 0.75], water] of cases) {
+    if (water) {
+      write(raw, current(0));
+      gl.activeTexture(gl.TEXTURE2);
+      put(image(() => [0, 0, -3, 1]));
+      gl.activeTexture(gl.TEXTURE3);
+    }
     const pixels = history(a, b, rgb);
     put(pixels);
     gl.drawArrays(gl.TRIANGLES, 0, 3);

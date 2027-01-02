@@ -1,8 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { stations, launch, advance } from './survey.js';
 import { daylight, computeSunState } from './sky.js';
 import { pierLight } from './alpine-light.js';
-import { measureSurvey, adapterClass, baseline } from './survey-benchmark.js';
+import {
+  measureSurvey,
+  adapterClass,
+  baseline,
+  timingIssue,
+} from './survey-benchmark.js';
 
 test('higher air mass preferentially attenuates blue sunlight', () => {
   const low = daylight(0.1),
@@ -71,6 +77,7 @@ test('benchmark excludes warmup, separates frame pacing and timer samples, and r
   assert.equal(result.pacing.meanFps, 50);
   assert.equal(result.peakScanGeometryBytes, 50);
   assert.equal(result.gpuTiming, null);
+  assert.equal(result.gpuCoverage, 0);
   assert.equal(renderer.adaptiveResolution, true);
   assert.equal(renderer.onGpuSample, undefined);
   renderer.renderStats.gpu = 'Apple M2';
@@ -84,7 +91,7 @@ test('screen effects are identified in reports and failed captures invalidate th
   renderer.screenReflections = true;
   renderer.contactShadows = true;
   const r = await measureSurvey(args);
-  assert.equal(r.scene, 'glass-tarn-v8');
+  assert.equal(r.scene, 'glass-tarn-v9');
   assert.equal(r.screenReflections, true);
   assert.equal(r.contactShadows, true);
   renderer.renderStats.reflectionCaptureFailed = true;
@@ -131,7 +138,12 @@ test('baseline requires comparable full routes and gates pacing claims on hardwa
     classification: 'hardware-reported',
     adapter: 'Apple M2',
     output: [1920, 1080],
-    gpuTiming: { samples: 300, medianMs: 9 },
+    gpuTiming: { samples: 300, medianMs: 9, p95Ms: 11 },
+    legs: [...stations.map((s) => s.name), 'Docked'].map((name) => ({
+      name,
+      frames: 600,
+      gpuTiming: { samples: 50, medianMs: 9, p95Ms: 11 },
+    })),
     pacing: { frames: 3600, p95Ms },
   }));
   assert.equal(baseline(runs).medianP95Ms, 16);
@@ -143,6 +155,21 @@ test('baseline requires comparable full routes and gates pacing claims on hardwa
       /Inconsistent/,
     );
   }
+  const r = runs[0];
+  assert.match(timingIssue({ ...r, adapter: 'SwiftShader' }), /adapter/);
+  assert.match(timingIssue({ ...r, legs: r.legs.slice(1) }), /Incomplete/);
+  assert.match(
+    timingIssue({ ...r, gpuTiming: { ...r.gpuTiming, samples: 1 } }),
+    /Insufficient/,
+  );
+  assert.match(
+    timingIssue({ ...r, gpuTiming: { ...r.gpuTiming, samples: 299 } }),
+    /counts/,
+  );
+  r.legs[2].gpuTiming.samples = 1;
+  assert.equal(baseline(runs).targetHz, null);
+  assert.match(baseline(runs).issues[0], /Glacier Wall/);
+  r.legs[2].gpuTiming.samples = 50;
   runs[0].classification = 'software';
   assert.equal(baseline(runs).targetHz, null);
   runs[0].classification = 'hardware-reported';
@@ -204,4 +231,25 @@ test('late timer samples stay with the submitting leg and exclude warmup', async
   const software = await measureSurvey(args);
   assert.equal(software.gpuTiming, null);
   assert.ok(software.legs.every((l) => l.gpuTiming === null));
+});
+
+test('a full guided route assigns sparse timer results to all five stations and docking', async () => {
+  const { args, renderer } = fixture();
+  const state = launch();
+  renderer.renderStats.gpu = 'Apple M2';
+  args.frames = 3600;
+  args.draw = (i) => {
+    const leg = stations[state.index]?.name ?? 'Docked';
+    if (i >= 0) advance(state, { guided: true }, 1 / 60);
+    if (i % 10 === 0) renderer.onGpuSample?.(7);
+    return { leg, chunksLoaded: 0, residentBytes: 0, scanBytes: 0 };
+  };
+  const report = await measureSurvey(args);
+  assert.equal(report.gpuCoverage, 0.1);
+  assert.equal(report.timerScope, 'render-query');
+  assert.equal(report.legs.at(-1).name, 'Docked');
+  assert.equal(timingIssue(report), null);
+  const docked = report.legs.at(-1);
+  docked.gpuTiming.samples = Math.ceil(docked.frames * 0.05) - 1;
+  assert.match(timingIssue(report), /Docked/);
 });

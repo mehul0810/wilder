@@ -1,4 +1,4 @@
-import { historyFilter, varianceClip } from './temporal-history.js';
+import { historyFilter, varianceClip, waterHistory } from './temporal-history.js';
 // Eight centered Halton samples in pixel units.
 export function jitterProjection(matrix, frame, width, height) {
   const i = frame % 8;
@@ -19,24 +19,33 @@ vec3 toYCoCg(vec3 c){
 }
 vec3 toRGB(vec3 c){return vec3(c.x+c.y-c.z,c.x+c.z,c.x-c.y-c.z);}
 ${historyFilter(false)}
+${waterHistory(false)}
 void main(){
   vec3 color = texture(currentColor,vUv).rgb;
   float depth = texture(currentDepth,vUv).r;
   vec4 world = inverseVP * vec4(vec3(vUv,depth)*2.-1.,1.);
   // Store camera-space distance in history alpha. Sky has no geometry.
   result = vec4(color, depth >= 1. ? 0. : 1./world.w);
-  if(!valid || depth >= 1.) return;
+  if(depth >= 1.) return;
   ivec2 pixel = ivec2(vUv*vec2(textureSize(motionMap,0)));
   vec4 prev = texelFetch(motionMap,pixel,0);
+  bool water=prev.w==1. && prev.z==-3.;
+  if(water) result.a=-result.a;
+  if(!valid) return;
+  if(water) prev=previousVP*(world/world.w);
   if(prev.w <= 0. || abs(prev.z)>prev.w) return;
   vec2 uv = prev.xy/prev.w*.5+.5;
   // The motion buffer represents pixel centres at the internal resolution.
   // Carry each output sample's fractional offset into the full-size history.
   vec2 size = vec2(textureSize(currentColor,0));
   bool upscale = textureSize(history,0).x > int(size.x);
-  if(upscale) uv+=vUv-(vec2(pixel)+.5)/size;
+  if(upscale && !water) uv+=vUv-(vec2(pixel)+.5)/size;
   if(any(lessThan(uv,vec2(0))) || any(greaterThan(uv,vec2(1)))) return;
-  vec4 past = gatherHistory(uv,prev.w);
+  vec4 past = gatherHistory(uv,water ? -prev.w : prev.w);
+  if(water){
+    result.rgb=filterWater(color,past,length((uv-vUv)*size));
+    return;
+  }
   if(past.a<=.00001) return;
   vec3 center=toYCoCg(color), lo=center, hi=center;
   vec3 sum=center, squares=center*center;

@@ -232,7 +232,7 @@ export function surveyControls({
         ? [
             report.eligible
               ? 'Hardware-reported · 3 runs'
-              : 'No verified GPU timing',
+              : report.issues.find(Boolean),
             report.medianP95Ms.toFixed(1) + ' ms median p95',
             report.worstP95Ms.toFixed(1) + ' ms worst p95',
             report.eligible

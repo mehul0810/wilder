@@ -431,7 +431,7 @@ void main() {
     float edgeFade = smoothstep(420.0, 950.0, dist);
     color = mix(color, mix(uSkyHorizon, uSkyZenith, 0.08), edgeFade);
     float shoreAlpha = uHasHeightMap ? smoothstep(0.0, 0.42, waterDepth) : 0.94;
-    motion = vec4(0.,0.,-2.,1.);
+    motion = vec4(0.,0.,-3.,1.); // Water, distinct from invalid motion (-2).
     outColor = vec4(color, clamp(shoreAlpha * (0.86 + 0.14 * fresnel + foam * 0.2), 0.0, 0.97));
     return;
   }
@@ -505,17 +505,6 @@ void main() {
     metal = 0.0;
     ${scree(false)}
   } else {
-    if (uSurfaceMode == 4) {
-      // World scale grain for upright boards. Fade fine features beyond
-      // the footprint of one pixel to keep thin slats stable in motion.
-      float across = dot(worldPosition.xz, vec2(1.0, 0.64));
-      float knot = skyNoise(vec2(across * 3.8, worldPosition.y * 1.6));
-      float phase = across * 245.0 + knot * 17.0;
-      float rings = sin(phase) * (1.0 - smoothstep(1.0, 3.14, fwidth(phase)));
-      float fibers = skyNoise(vec2(across * 61.0, worldPosition.y * 2.0));
-      albedo *= 0.66 + 0.55 * fibers + 0.12 * rings;
-      rough = 0.46 + 0.25 * fibers;
-    }
     float worldPixel = max(length(dx),length(dy));
     ${finishShader(false)}
     if(uSurfaceMode==7){

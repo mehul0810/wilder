@@ -4,6 +4,9 @@ const assert = require('node:assert/strict');
 async function main() {
   const baseline = process.argv.includes('--baseline');
   const deviceRun = baseline || process.argv.includes('--device');
+  const height = Number(process.env.WILDER_HEIGHT || 1080);
+  if (deviceRun && ![1080, 1440, 2160].includes(height))
+    throw Error('WILDER_HEIGHT must be 1080, 1440 or 2160');
   const browser = await chromium.launch({
     executablePath: process.env.CHROMIUM || '/usr/bin/chromium',
     args: deviceRun
@@ -68,6 +71,10 @@ async function main() {
       await page.click('#close');
     }
     assert.equal(await page.getAttribute('body', 'data-backend'), backend);
+    assert.ok(
+      Number(await page.getAttribute('body', 'data-stumps')) > 0,
+      'Missing woodland scan',
+    );
     if (advanced) {
       assert.equal(await page.getAttribute('body', 'data-ssr'), 'true');
       assert.equal(await page.getAttribute('body', 'data-contact'), 'true');
@@ -200,6 +207,7 @@ async function main() {
     if (deviceRun || process.argv.includes('--benchmark')) {
       await page.click('#settings');
       if (deviceRun) {
+        await page.selectOption('#output', String(height));
         await page.selectOption('#frames', baseline ? 'baseline' : '3600');
       }
       await page.click('#run');
@@ -213,16 +221,29 @@ async function main() {
       const report = JSON.parse(
         require('node:fs').readFileSync(await download.path(), 'utf8'),
       );
-      if (deviceRun) console.log(JSON.stringify(report));
+      if (deviceRun) {
+        console.log(JSON.stringify(report));
+        if (process.env.WILDER_REPORT)
+          require('node:fs').writeFileSync(
+            process.env.WILDER_REPORT,
+            JSON.stringify(report, null, 2) + '\n',
+            { flag: 'wx' },
+          );
+      }
       if (baseline) {
         assert.equal(report.runs.length, 3);
         assert.equal(report.eligible, true);
       }
       for (const data of baseline ? report.runs : [report]) {
-        assert.equal(data.scene, 'glass-tarn-v8');
+        assert.equal(data.scene, 'glass-tarn-v9');
         if (advanced) assert.equal(data.screenReflections, true);
         else assert.equal(typeof data.screenReflections, 'boolean');
         assert.equal(data.contactShadows, advanced);
+        assert.ok(data.stumpInstances > 0);
+        assert.equal(
+          data.gpuCoverage,
+          (data.gpuTiming?.samples ?? 0) / data.pacing.frames,
+        );
         assert.equal(data.submissionTiming.samples, data.pacing.frames);
         assert.equal(
           data.legs.reduce(
@@ -251,7 +272,9 @@ async function main() {
         assert.equal(data.pacing.frames, deviceRun ? 3600 : 120);
         if (deviceRun) {
           assert.equal(data.classification, 'hardware-reported');
-          assert.deepEqual(data.output, [1920, 1080]);
+          assert.deepEqual(data.output, [(height * 16) / 9, height]);
+          const { timingIssue } = await import('../src/survey-benchmark.js');
+          assert.equal(timingIssue(data), null);
 
           assert.ok(data.gpuTiming?.samples > 0, 'No GPU timestamps available');
         } else {

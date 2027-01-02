@@ -1,3 +1,4 @@
+import { stations } from './survey.js';
 import { frameStats, pacingStats } from './reality-metrics.js';
 
 export function adapterClass({ gpu = '', software }) {
@@ -143,7 +144,7 @@ export async function measureSurvey({
     signal.throwIfAborted();
     const gpuSamples = Array.from(gpuByFrame).filter(Boolean);
     return {
-      scene: 'glass-tarn-v8',
+      scene: 'glass-tarn-v9',
       created: new Date().toISOString(),
       ...context,
       backend: renderer.name,
@@ -187,11 +188,60 @@ export async function measureSurvey({
       peakScanGeometryBytes: peakScans,
       submissionTiming: summarize(submission),
       gpuTiming: summarize(gpuSamples),
+      gpuCoverage: gpuSamples.length / frames,
+      timerScope:
+        renderer.name === 'webgpu'
+          ? 'first-shadow-through-presentation'
+          : 'render-query',
     };
   } finally {
     renderer.adaptiveResolution = adaptive;
     renderer.onGpuSample = callback;
   }
+}
+
+// Guard against cherry-picking a handful of asynchronous timer results.
+// Five percent is an evidence floor, not an estimate for missing samples.
+const route = [...stations.map((s) => s.name), 'Docked'];
+export function timingIssue(r) {
+  if (
+    r.classification !== 'hardware-reported' ||
+    adapterClass({ gpu: r.adapter }) !== 'hardware-reported'
+  )
+    return 'Unverified adapter';
+  const positive = (x) => Number.isFinite(x) && x > 0;
+  const covered = (timing, frames) =>
+    Number.isInteger(timing?.samples) &&
+    timing.samples >= Math.ceil(frames * 0.05) &&
+    timing.samples <= frames &&
+    positive(timing.medianMs) &&
+    positive(timing.p95Ms) &&
+    timing.p95Ms >= timing.medianMs;
+  if (
+    !positive(r.pacing?.p95Ms) ||
+    r.pacing?.frames !== 3600 ||
+    !covered(r.gpuTiming, 3600)
+  )
+    return 'Insufficient full-route timing';
+  if (
+    r.legs?.length !== route.length ||
+    r.legs.some(
+      (leg, i) =>
+        leg.name !== route[i] ||
+        !Number.isInteger(leg.frames) ||
+        leg.frames < 1,
+    ) ||
+    r.legs.reduce((n, l) => n + l.frames, 0) !== 3600
+  )
+    return 'Incomplete route';
+  for (const leg of r.legs)
+    if (!covered(leg.gpuTiming, leg.frames))
+      return 'Insufficient GPU samples for ' + leg.name;
+  if (
+    r.legs.reduce((n, l) => n + l.gpuTiming.samples, 0) !== r.gpuTiming.samples
+  )
+    return 'Inconsistent timer counts';
+  return null;
 }
 
 // Retain every run. Only comparable, timer-backed full routes qualify.
@@ -218,6 +268,10 @@ export function baseline(runs) {
       r.occlusion,
       r.probes,
       r.shoreline,
+      r.stumpInstances,
+      r.viewport,
+      r.dpr,
+      r.timerScope,
       r.scanTiles,
       r.scanBudgetBytes,
       r.reducedMotion,
@@ -225,16 +279,13 @@ export function baseline(runs) {
     ]);
   if (runs.some((r) => r.pacing.frames !== 3600 || key(r) !== key(runs[0])))
     throw Error('Inconsistent baseline runs');
-  const eligible = runs.every(
-    (r) =>
-      r.classification === 'hardware-reported' &&
-      r.gpuTiming?.samples > 0 &&
-      r.gpuTiming.medianMs > 0,
-  );
+  const issues = runs.map(timingIssue);
+  const eligible = issues.every((issue) => !issue);
   const times = runs.map((r) => r.pacing.p95Ms).sort((a, b) => a - b);
   return {
     runs,
     eligible,
+    issues,
     medianP95Ms: times[1],
     worstP95Ms: times[2],
     targetHz: !eligible

@@ -3,8 +3,8 @@ import { instanceBounds, measureInstances } from './instance-visibility.js';
 import { hash2D, sampleHeight } from './noise.js';
 import { tarn } from './tarn.js';
 
-export function decodeRock(data) {
-  if (data.byteLength < 8) throw Error('Missing rock header');
+export function decodeStaticMesh(data) {
+  if (data.byteLength < 8) throw Error('Missing mesh header');
   const [n, length] = new Uint32Array(data, 0, 2);
   if (
     !n ||
@@ -12,9 +12,11 @@ export function decodeRock(data) {
     length % 3 ||
     8 + n * 36 + length * 2 !== data.byteLength
   )
-    throw Error('Invalid rock data');
+    throw Error('Invalid mesh data');
   const indices = new Uint16Array(data, 8 + n * 36, length);
-  if (indices.some((i) => i >= n)) throw Error('Invalid rock index');
+  if (indices.some((i) => i >= n)) throw Error('Invalid mesh index');
+  const attributes = new Float32Array(data, 8, n * 9);
+  if (!attributes.every(Number.isFinite)) throw Error('Invalid mesh attribute');
   return {
     positions: new Float32Array(data, 8, n * 3),
     normals: new Float32Array(data, 8 + n * 12, n * 3),
@@ -22,6 +24,8 @@ export function decodeRock(data) {
     indices,
   };
 }
+
+export const decodeRock = decodeStaticMesh;
 
 export async function loadRocks() {
   return Promise.all(

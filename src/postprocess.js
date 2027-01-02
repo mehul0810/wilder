@@ -1,3 +1,4 @@
+import { bloomSample } from './radiometry.js';
 import { contactTrace } from './screen-space.js';
 import {lensGL} from './cinematic.js';
 import { temporalFragment, jitterProjection } from './temporal.js';
@@ -23,10 +24,8 @@ uniform float uThreshold;
 out vec4 outColor;
 void main() {
   vec3 c = texture(uSource, vUv).rgb;
-  float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
-  float soft = clamp((luma - uThreshold) / max(uThreshold * 0.75, 0.001), 0.0, 1.0);
-  vec3 bloom = c * (soft * soft * step(uThreshold * 0.5, luma));
-  outColor = vec4(min(bloom, vec3(12.0)), 1.0);
+  ${bloomSample(false)}
+  outColor = vec4(bloom, 1.0);
 }`;
 
 const blurFrag = `#version 300 es

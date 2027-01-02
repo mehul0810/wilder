@@ -288,6 +288,7 @@ async function main() {
     // No depth match, half coverage, full coverage, sky, chroma mismatch.
     const full = 0.5 * 0.88 * Math.exp(-0.045 * 0.5);
     const expected = [0.25, 0.25 + full / 2, 0.25 + full, 0.25, 0.25];
+    expected.push(0.25 + 0.65 * 0.03, 0.25, 0.25, 0.25);
     for (const [backend, samples] of Object.entries(temporal)) {
       assert.equal(samples.length, expected.length);
       samples.forEach((sample, i) =>

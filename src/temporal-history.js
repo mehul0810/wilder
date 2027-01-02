@@ -18,7 +18,7 @@ ${gpu ? 'fn gatherHistory(uv:vec2f,z:f32)->vec4f' : 'vec4 gatherHistory(vec2 uv,
       ${decl(i, 'q')}=origin+${i}(x,y);
       if(q.x<0 || q.y<0 || q.x>=size.x || q.y>=size.y){continue;}
       ${decl(v, 'tap')}=${gpu ? 'textureLoad' : 'texelFetch'}(history,q,0);
-      if(abs(tap.a-z)<=.015*z){
+      if(abs(tap.a-z)<=.015*abs(z)){
         ${decl(f, 'w')}=1.-abs(t-${f}(${i}(x,y)));
         total+=${v}(tap.rgb,1.)*(w.x*w.y);
       }
@@ -43,4 +43,20 @@ export function varianceClip(gpu) {
  ${scalar} distanceBox=max(relative.x,max(relative.y,relative.z));
  ${decl} clipped=clamp(midpoint+(old-midpoint)/max(1.,distanceBox),lower,upper);
  `;
+}
+
+// Water carries negative view depth. Its projected position is stable, but
+// moving highlights and reflected silhouettes can change much faster than
+// the geometry. Limit the reuse of old radiance even on a stationary lake.
+export function waterHistory(gpu) {
+  const v = gpu ? 'vec3f' : 'vec3';
+  const f = gpu ? 'let' : 'float';
+  return `
+${gpu ? 'fn filterWater(color:vec3f,past:vec4f,travel:f32)->vec3f' : 'vec3 filterWater(vec3 color,vec4 past,float travel)'} {
+  ${f} scale=.04+length(color);
+  ${f} change=length(past.rgb-color)/scale;
+  ${f} trust=(1.-smoothstep(.14,.56,change))*exp(-.18*travel);
+  ${gpu ? 'let' : v} limit=${v}(.16*scale);
+  return color+clamp(past.rgb-color,-limit,limit)*(.65*past.a*trust);
+}`;
 }

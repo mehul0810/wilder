@@ -124,6 +124,12 @@ export function landscape(scene, renderer, range = 'auto') {
 export function boathouse(scene) {
   const { box, prism, flush } = siteGeometry(scene);
   const cedar = { timber: true, roughnessFactor: 0.72 },
+    roof = { standingSeam: true, metallicFactor: 0.72, roughnessFactor: 0.49 },
+    windowPane = {
+      frostedPane: true,
+      emissiveFactor: [2.6, 1.1, 0.3],
+      roughnessFactor: 0.27,
+    },
     metal = { metallicFactor: 0.48, roughnessFactor: 0.46 },
     lamp = { emissiveFactor: [2.6, 1.1, 0.3] };
   const wood = [0.32, 0.135, 0.048],
@@ -165,11 +171,11 @@ export function boathouse(scene) {
   for (const side of [-1, 1]) {
     const z = 54 + side * 4.65;
     prism(
-      metal,
+      roof,
       dark,
       -6,
       8.5,
-      side < 0
+      side > 0
         ? [
             [3.69, z],
             [6.31, 54],
@@ -184,9 +190,24 @@ export function boathouse(scene) {
           ],
     );
   }
+  // Ridge cap, eaves and fascia cast real shadows without extra batches.
+  box(roof, dark, -6, 6.51, 54, 8.58, 0.12, 0.24);
+  for (const side of [-1, 1]) {
+    box(cedar, trim, -6, 3.74, 54 + side * 4.61, 8.52, 0.22, 0.13);
+    const end = 54 + side * 4.64;
+    const profile = [
+      [3.65, end],
+      [6.25, 54],
+      [6.39, 54],
+      [3.79, end],
+    ];
+    prism(cedar, trim, -10.26, 0.11, side > 0 ? profile : profile.reverse());
+  }
   for (const z of [51.65, 54, 56.35]) {
     box(metal, dark, -9.59, 2.58, z, 0.14, 1.93, 1.88);
-    box(lamp, light, -9.67, 2.58, z, 0.025, 1.73, 1.68);
+    box(cedar, trim, -9.68, 1.59, z, 0.32, 0.11, 2.03);
+    box(cedar, trim, -9.68, 3.58, z, 0.24, 0.12, 2.03);
+    box(windowPane, [0.095, 0.072, 0.056], -9.67, 2.58, z, 0.025, 1.73, 1.68);
     for (const dz of [-0.35, 0.35])
       box(cedar, trim, -9.7, 2.58, z + dz, 0.08, 1.73, 0.055);
     box(cedar, trim, -9.7, 2.78, z, 0.08, 0.055, 1.72);

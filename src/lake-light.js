@@ -29,6 +29,27 @@ export function terrainVisibility(x, h, z, height) {
   };
 }
 
+// Bake segment visibility once, separately from the infinite-distance
+// sun horizon. A ridge behind the emitter must not shadow its contribution.
+export function terrainTransport(height) {
+  return {
+    placeReceiver([x, y, z]) {
+      return [x, Math.max(y, 1, height(x, z) + 1), z];
+    },
+    blocked(a, b) {
+      const dx = b[0] - a[0],
+        dz = b[2] - a[2];
+      const count = Math.ceil(Math.hypot(dx, dz) / 5);
+      for (let j = 1; j < count; j++) {
+        const t = j / count;
+        const y = a[1] + (b[1] - a[1]) * t;
+        if (height(a[0] + dx * t, a[2] + dz * t) > y + 0.25) return true;
+      }
+      return false;
+    },
+  };
+}
+
 // Outdoor scenes have no indoor directional lobes. Reuse the free slots
 // 26..51 of the shared uniform block for a second 4x2x3 lattice.
 export function lakeLight() {
@@ -62,7 +83,14 @@ export function lakeLight() {
       });
     }
   }
-  const valley = probeGrid([0, 15, 0], [122, 24, 100], patches);
+  const valley = probeGrid(
+    [0, 15, 0],
+    [122, 24, 100],
+    patches,
+    [],
+    null,
+    terrainTransport((x, z) => sampleHeight(x, z, tarn)),
+  );
   const round = (a) => a.map((x) => Math.round(64 * x) / 64);
   return {
     count: pier.count + valley.count,

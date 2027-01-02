@@ -27,7 +27,7 @@ export function occluded(origin, ray, boxes) {
   }
   return false;
 }
-function weights(point, normal, patches, boxes) {
+function weights(point, normal, patches, boxes, blocked) {
   const row = patches.map((p) => {
     const ray = delta(point, p.p);
     const d = Math.hypot(...ray);
@@ -42,9 +42,22 @@ function weights(point, normal, patches, boxes) {
     1,
     row.reduce((a, b) => a + b, 0),
   );
-  return row.map((v) => v / sum);
+  // Compile the visibility graph once. Blocked paths lose their energy
+  // instead of concentrating it on the remaining surfaces.
+  const links = [];
+  row.forEach((v, j) => {
+    if (v > 0 && !blocked?.(point, patches[j].p)) links.push({ j, w: v / sum });
+  });
+  return links;
 }
-export function probeGrid(center, half, patches, boxes = [], room = null) {
+export function probeGrid(
+  center,
+  half,
+  patches,
+  boxes = [],
+  room = null,
+  { blocked, placeReceiver } = {},
+) {
   // Static sky visibility is invariant across weather and sun changes.
   const skyRays = [
     [0, 100, 0],
@@ -62,11 +75,12 @@ export function probeGrid(center, half, patches, boxes = [], room = null) {
     ),
   );
   const skyFactors = skyWeights.map((row) => row.reduce((a, b) => a + b, 0));
-  const rays = patches.map((p) => weights(p.p, p.n, patches, boxes));
+  const rays = patches.map((p) => weights(p.p, p.n, patches, boxes, blocked));
   const origins = [];
   function sampleWeights(point, normal, patches, boxes) {
-    origins.push(point);
-    return weights(point, normal, patches, boxes);
+    const receiver = placeReceiver?.(point) ?? point;
+    origins.push(receiver);
+    return weights(receiver, normal, patches, boxes, blocked);
   }
   const samples = [];
   for (let z = 0; z < 3; z++)
@@ -115,6 +129,11 @@ export function probeGrid(center, half, patches, boxes = [], room = null) {
   }
   data.set(center);
   data.set(half, 4);
+  const points = patches.map((p) => p.p);
+  const flux = () => new Float64Array(3 * patches.length);
+  const source = flux(),
+    scratch = flux(),
+    skyFlux = flux();
   let key = '';
   return {
     data,
@@ -144,21 +163,20 @@ export function probeGrid(center, half, patches, boxes = [], room = null) {
       const mask = (rows, points) =>
         occluders.length
           ? rows.map((row, i) =>
-              row.map((w, j) =>
-                w &&
-                occluded(points[i], delta(points[i], patches[j].p), occluders)
-                  ? 0
-                  : w,
+              row.filter(
+                ({ j }) =>
+                  !occluded(
+                    points[i],
+                    delta(points[i], patches[j].p),
+                    occluders,
+                  ),
               ),
             )
           : rows;
-      const links = mask(
-        rays,
-        patches.map((p) => p.p),
-      );
+      const links = mask(rays, points);
       const receivers = mask(samples, origins);
       const ray = light.map((v) => v * 100);
-      const skyFlux = patches.map((p, i) => {
+      patches.forEach((p, i) => {
         const visibility = occluders.length
           ? skyWeights[i].reduce(
               (sum, w, k) =>
@@ -166,45 +184,52 @@ export function probeGrid(center, half, patches, boxes = [], room = null) {
               0,
             )
           : skyFactors[i];
-        return sky.map((c, k) => c * visibility * p.color[k]);
-      });
-      let outgoing = patches.map((p, index) => {
+
         const direct =
           occluded(p.p, ray, boxes) || occluded(p.p, ray, occluders)
             ? 0
             : Math.max(0, dot(p.n, light)) *
               p.exposure *
               (p.visibility?.(light) ?? 1);
-        return p.color.map(
-          (c, k) =>
-            c * direct * color[k] +
-            skyFlux[index][k] +
-            (!p.disk || lamps ? (p.emission?.[k] ?? 0) : 0),
-        );
-      });
-      for (let bounce = 1; bounce <= 4; bounce++) {
-        for (let i = 0; i < samples.length; i++) {
-          receivers[i].forEach((w, j) => {
-            if (!w) return;
-            // The fragment shader already evaluates the disks directly.
-            // Keep other emitters when the flux map supplies the solar bounce.
-            for (let k = 0; k < 3; k++)
-              data[8 + i * 4 + k] +=
-                w *
-                (bounce === 1 && patches[j].disk
-                  ? 0
-                  : bounce === 1 && (i < 24 || i >= 30) && !firstBounce
-                    ? skyFlux[j][k] + (patches[j].emission?.[k] ?? 0)
-                    : outgoing[j][k]);
-          });
+        for (let k = 0; k < 3; k++) {
+          const slot = 3 * i + k;
+          const diffuse = p.color[k];
+          const emission = !p.disk || lamps ? (p.emission?.[k] ?? 0) : 0;
+          skyFlux[slot] = sky[k] * visibility * diffuse + emission;
+          source[slot] = diffuse * direct * color[k] + skyFlux[slot];
         }
-        if (bounce < 4)
-          outgoing = patches.map((p, i) =>
-            p.color.map(
-              (c, k) =>
-                c * links[i].reduce((s, w, j) => s + w * outgoing[j][k], 0),
-            ),
-          );
+      });
+      let outgoing = source,
+        next = scratch;
+      for (let bounce = 1; bounce <= 4; bounce++) {
+        for (let i = 0; i < receivers.length; i++) {
+          // The reflective shadow map can supply the first solar bounce.
+          const incoming =
+            bounce === 1 && (i < 24 || i >= 30) && !firstBounce
+              ? skyFlux
+              : outgoing;
+          for (const { w, j } of receivers[i]) {
+            if (bounce === 1 && patches[j].disk) continue;
+            for (let k = 0; k < 3; k++)
+              data[8 + i * 4 + k] += w * incoming[3 * j + k];
+          }
+        }
+        if (bounce === 4) break;
+        next.fill(0);
+        let peak = 0;
+        for (let i = 0; i < links.length; i++) {
+          for (const { w, j } of links[i])
+            for (let k = 0; k < 3; k++)
+              next[3 * i + k] += w * outgoing[3 * j + k];
+          for (let k = 0; k < 3; k++) {
+            next[3 * i + k] *= patches[i].color[k];
+            peak = Math.max(peak, next[3 * i + k]);
+          }
+        }
+        if (peak === 0) break;
+        const swap = outgoing;
+        outgoing = next;
+        next = swap;
       }
       return data;
     },

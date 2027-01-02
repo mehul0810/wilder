@@ -1,3 +1,4 @@
+import { environmentWeight } from './radiometry.js';
 import { skyShaderChunk } from './sky.js';
 
 export const lighting = `
@@ -36,11 +37,7 @@ vec3 shadeEx(vec3 N, vec3 V, vec3 L, vec3 lightColor, vec3 albedo, float metal, 
   vec3 diffuse = albedo * (1.0 - metal);
   vec3 direct = ((1.0 - F) * diffuse / PI + D * G * F) * lightColor * nl * shadow;
 
-  // Analytic approximation to the integrated split-sum environment BRDF.
-  vec4 r = rough * vec4(-1.0, -0.0275, -0.572, 0.022) + vec4(1.0, 0.0425, 1.04, -0.04);
-  float a004 = min(r.x * r.x, exp2(-9.28 * nv)) * r.x + r.y;
-  vec2 ab = vec2(-1.04, 1.04) * a004 + r.zw;
-  vec3 specWeight = clamp(f0 * ab.x + ab.y, 0.0, 1.0);
+  ${environmentWeight(false)}
   float ambientScale = 0.62 * ao;
   vec3 envDiffuse = (1.0 - specWeight) * diffuse * radiance(N, 6.0) * ambientScale;
   vec3 R = reflect(-V,N);

@@ -1,3 +1,4 @@
+import { bloomSample } from './radiometry.js';
 import { viewRay } from './gpu-sky.js';
 import { contactTrace, reflectionTrace } from './screen-space.js';
 import {skyLutVectors,atmosphereShader} from './atmosphere.js';
@@ -7,17 +8,13 @@ import { GpuTemporal } from './gpu-temporal.js';
 import {lensGPU} from './cinematic.js';
 const offLens=new Float32Array(20);
 // Linear HDR until the final presentation pass. The bloom pass runs at quarter resolution.
-const shader = `
-@group(0) @binding(0) var scene: texture_2d<f32>;
-@group(0) @binding(1) var linearSampler: sampler;
-@group(0) @binding(2) var glow: texture_2d<f32>;
-struct Composite { settings:vec4f, effects:vec4f }
-@group(0) @binding(3) var<uniform> composite:Composite;
-@group(0) @binding(4) var depthMap: texture_depth_2d;
-@group(0) @binding(8) var markers:texture_2d<f32>;
-@group(0) @binding(6) var mirrorMap:texture_2d<f32>;
+// The temporal path resolves water before storing history. Both paths
+// bind the same reflection shader and never trace the same pixel twice.
+const waterShader = (options, camera, mirror) => `struct Composite { settings:vec4f, effects:vec4f }
+@group(0) @binding(${options}) var<uniform> composite:Composite;
+@group(0) @binding(${mirror}) var mirrorMap:texture_2d<f32>;
 struct Camera { vp:mat4x4f, light:vec4f, tint:vec4f, zenith:vec4f, horizon:vec4f, eye:vec4f, weather:vec4f, wake:vec4f, ripples:array<vec4f,${packetCount}>, skyLut:array<vec4f,${skyLutVectors}> }
-@group(0) @binding(5) var<uniform> camera:Camera;
+@group(0) @binding(${camera}) var<uniform> camera:Camera;
 
 // Match the mesh pass's perspective near/far planes and wave normals.
 fn distanceAt(pixel:vec2i)->f32{
@@ -28,7 +25,6 @@ ${waterOptics('camera.ripples')}
 ${atmosphereShader(true,'camera.skyLut','camera.light.xyz')}
 ${viewRay}
 ${reflectionTrace(true)}
-${contactTrace(true)}
 fn reflectSurface(uv:vec2f,base:vec3f,wet:bool)->vec3f{
   let size=vec2f(textureDimensions(markers));
   let ndc=uv*vec2f(2.,-2.)+vec2f(-1.,1.);
@@ -60,6 +56,15 @@ fn reflectSurface(uv:vec2f,base:vec3f,wet:bool)->vec3f{
   }
   return mix(base,reflectedColor,fresnel);
 }
+`;
+const shader = `
+@group(0) @binding(0) var scene: texture_2d<f32>;
+@group(0) @binding(1) var linearSampler: sampler;
+@group(0) @binding(2) var glow: texture_2d<f32>;
+${waterShader(3,5,6)}
+@group(0) @binding(4) var depthMap: texture_depth_2d;
+@group(0) @binding(8) var markers:texture_2d<f32>;
+${contactTrace(true)}
 ${lensGPU}
 struct Quad { @builtin(position) p:vec4f, @location(0) uv:vec2f }
 @vertex fn quad(@builtin(vertex_index) i:u32)->Quad{
@@ -71,7 +76,8 @@ struct Quad { @builtin(position) p:vec4f, @location(0) uv:vec2f }
   var sum=vec3f(0.);
   for(var y=-1;y<=1;y+=2){for(var x=-1;x<=1;x+=2){
     let c=textureSampleLevel(scene,linearSampler,q.uv+vec2f(f32(x),f32(y))*step,0.).rgb;
-    sum+=max(c-1.,vec3f(0.));
+    ${bloomSample(true)}
+    sum+=bloom;
   }}
   return vec4f(sum*.25,1.);
 }
@@ -79,7 +85,7 @@ struct Quad { @builtin(position) p:vec4f, @location(0) uv:vec2f }
   let pixel=textureSample(scene,linearSampler,q.uv);
   let mask=textureLoad(markers,vec2i(q.uv*vec2f(textureDimensions(markers))),0).a;
   var c=pixel.rgb;
-  if(mask<.7 && (composite.effects.x>0. || (mask<.5 && camera.horizon.w==1.))){
+  if(mask<.7 && (mask>.5 || composite.effects.z==0.) && (composite.effects.x>0. || (mask<.5 && camera.horizon.w==1.))){
     c=reflectSurface(q.uv,c,mask>.5);
   }
   if(composite.effects.y>0.){
@@ -162,7 +168,7 @@ export class GpuPost {
       layout: this.extract.getBindGroupLayout(0),
       entries,
     });
-    this.temporal=output?new GpuTemporal(d,target,output.width,output.height,this.view,depth,this.sampler):null;
+    this.temporal=output?new GpuTemporal(d,target,output.width,output.height,this.view,depth,this.sampler,waterShader(6,7,8)):null;
     this.inputs={depth,frame};
     this.mirror=undefined;
     this.bindMirror(null);
@@ -171,6 +177,7 @@ export class GpuPost {
     if(view===this.mirror)return;
     this.mirror=view;
     const {depth,frame}=this.inputs;
+    this.temporal?.bindWater(this.options,frame,view ?? this.bloomView);
     this.presentGroups = (this.temporal?.views??[this.view]).map(source=>this.device.createBindGroup({
       layout: this.present.getBindGroupLayout(0),
       entries: [
@@ -192,7 +199,7 @@ export class GpuPost {
     this.device.queue.writeBuffer(
       this.options,
       0,
-      new Float32Array([exposure, bloom ? 0.24 : 0, near, far, Number(screenReflections), contactStrength, 0, 0]),
+      new Float32Array([exposure, bloom ? 0.24 : 0, near, far, Number(screenReflections), contactStrength, Number(!!this.temporal), 0]),
     );
     const draw = (view, pipeline, group) => {
       const pass = enc.beginRenderPass({
