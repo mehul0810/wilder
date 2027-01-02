@@ -66,6 +66,8 @@ The furnishings use nine static batches and 8,648 triangles. Rounded edges and t
 
 ### Load a tiled scan
 
+The WebGPU KTX2 uploader accepts an optional async `onLevel(view, level, texture)` callback. It receives a view restricted to the mip levels already uploaded, starting with the coarsest. The callback is awaited before the next level is fetched, so a consumer can publish each view in order. The uploader owns the texture until it resolves and destroys it on failure, including callback failure. Consumers must stop using published views if the promise rejects. The current glTF material preparation path still waits for the entire texture before showing the model. Exposing earlier levels in that path remains work to do.
+
 Under **Local scan**, select a JSON manifest and all its self-contained GLB tiles together. Use either `.glb` or `.glb.gz` filenames in the manifest, including detail levels. Gzip requires browser support for DecompressionStream. Each compressed page may expand to at most 64 MiB. The default 96 MiB mesh budget counts unique backing buffers for committed vertex and index data within each page. Budget checks happen after decode and before upload. An oversized detail can fall back to its coarse mesh. Moving away from other resident pages can free space for another attempt. Bake every tile into the same Y-up metre coordinate system as the scene. The center and range control residency. An optional bounding sphere controls projected detail. For example, these two tiles load near the lounge and street cameras respectively.
 
 ```json

@@ -122,7 +122,9 @@ export async function streamKTX2(gl, blob, ref, onLevel) {
 // Preserve the original WebGL entry point.
 export { streamKTX2 as streamETC2 };
 
-export async function uploadGpuKTX2(device, blob, ref) {
+// onLevel receives a view containing only uploaded mip levels. The texture
+// remains owned by this function until completion and is destroyed on failure.
+export async function uploadGpuKTX2(device, blob, ref, onLevel) {
   const { levels, alpha, bc7, block } = await describe(
     blob,
     device.limits.maxTextureDimension2D,
@@ -157,6 +159,13 @@ export async function uploadGpuKTX2(device, blob, ref) {
         { bytesPerRow: columns * block },
         [columns * 4, Math.ceil(level.h / 4) * 4],
       );
+      if (onLevel) {
+        const view = texture.createView({
+          baseMipLevel: level.i,
+          mipLevelCount: levels.length - level.i,
+        });
+        await onLevel(view, level.i, texture);
+      }
     }
     return texture;
   } catch (error) {

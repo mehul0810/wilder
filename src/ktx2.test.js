@@ -119,6 +119,35 @@ test('WebGPU preserves block-sized tails and handles unsupported or truncated up
   );
 });
 
+test('WebGPU exposes only uploaded levels and destroys the texture on callback failure', async (t) => {
+  const old = globalThis.GPUTextureUsage;
+  globalThis.GPUTextureUsage = { TEXTURE_BINDING: 4, COPY_DST: 2 };
+  t.after(() => { globalThis.GPUTextureUsage = old; });
+  const events = [];
+  const device = {
+    limits: { maxTextureDimension2D: 1024 },
+    features: new Set(['texture-compression-etc2']),
+    createTexture: () => ({
+      createView: desc => ({ ...desc }),
+      destroy: () => events.push('destroyed'),
+    }),
+    queue: { writeTexture: ({ mipLevel }) => events.push('write ' + mipLevel) },
+  };
+  const gate = Promise.withResolvers();
+  const ready = Promise.withResolvers();
+  const pending = uploadGpuKTX2(device, new Blob([fixture()]), {}, async (view, level) => {
+    events.push(view);
+    if (level === 1) { ready.resolve(); await gate.promise; }
+  });
+  await ready.promise;
+  assert.deepEqual(events, ['write 1', {baseMipLevel: 1, mipLevelCount: 1}]);
+  gate.resolve();
+  await pending;
+  assert.deepEqual(events.slice(2), ['write 0', {baseMipLevel: 0, mipLevelCount: 2}]);
+  await assert.rejects(uploadGpuKTX2(device, new Blob([fixture()]), {}, () => { throw Error('consumer failed'); }), /consumer failed/);
+  assert.equal(events.at(-1), 'destroyed');
+});
+
 test('WebGL2 selects BPTC for BC7 and rejects unavailable formats', async () => {
   const gl = { getParameter: () => 1024, getExtension: () => null };
   const blob = new Blob([bc7()]);
