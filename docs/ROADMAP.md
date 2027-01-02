@@ -17,8 +17,8 @@
 
 | Priority | Available now | Remaining work |
 | --- | --- | --- |
-| 7. Backend coverage | [WebGPU comparison](../reality.html?backend=webgpu) shares the virtual detail cache, spatial probes, animation, weather state and clearcoat. | Match WebGL2 refraction, solar flux capture and particles. Test more browsers. |
-| 8. Geometry streaming | Projected error and frustum tests select procedural facade clusters. WebGPU compacts instances of up to four shared meshes. WebGL2 batches by lot. CPU selection budgets 144 KiB. Local GLB tiles stream by proximity with up to six authored detail replacements and a coarse coverage budget. Optional sphere bounds and pixel thresholds drive WebGPU detail selection with CPU fallback. | Extend the generated two-level scan morph to offline hierarchies and authored replacements. |
+| 7. Backend coverage | [WebGPU comparison](../reality.html?backend=webgpu) shares the virtual detail cache, spatial probes, animation, weather state and clearcoat. Both renderers now sort glTF BLEND primitives and apply texture and factor opacity. | Match WebGL2 refraction, solar flux capture and particles. Test more browsers. |
+| 8. Geometry streaming | Projected error and frustum tests select procedural facade clusters. WebGPU compacts instances of up to four shared meshes. WebGL2 batches by lot. CPU selection budgets 144 KiB. Local and same-origin player GLB tiles stream by proximity with up to six authored detail replacements and a coarse coverage budget. Optional sphere bounds and pixel thresholds drive WebGPU detail selection with CPU fallback. | Extend the generated two-level scan morph to offline hierarchies and authored replacements. |
 | 9. Texture streaming | A GPU page table maps three levels of facade detail into 64 reusable tiles. WebGPU generates procedural texels in compute and optionally prioritizes sampled pages. Missing pages fall back to coarser levels and then the base map. | Filter across levels and test large datasets. Local gzip pages now feed both backends. |
 | 10. Visibility | WebGPU compute compacts balcony posts and vegetation for indirect draws. Static building bounds enter the spatial index. WebGPU can reject occluded instances before drawing. | Measure the cost of the optional same-frame WebGPU depth hierarchy on dense scenes. |
 | 11. Resource budgets | Reports distinguish the base lot estimate, cluster payloads and detail atlas. Context recovery rebuilds each cache. | Measure CPU staging, driver padding, shadows, history and peak device memory. |
@@ -37,7 +37,7 @@
 
 | Priority | Available now | Remaining work |
 | --- | --- | --- |
-| 17. Animation | [3D study](../3d-demo.html) imports glTF skins and transform clips. CPU skinning supports four influences, inverse binds and hierarchical poses. | GPU skinning, morph targets, foot locking, clip blending in the viewer and motion matching. |
+| 17. Animation | [3D study](../3d-demo.html) imports glTF skins and transform clips. The editor and player blend clips and use WebGPU compute skinning with four influences and CPU fallback. | Measure rig scaling on hardware, add morph targets, foot locking, clip blending in the viewer and motion matching. |
 | 18. People | Walking mannequin has separate eyes, nose, neck and a skin lighting approximation. | Anatomical character assets, expressions, hair, gaze and reference motion. |
 | 19. Physics | Fixed-step suspension, braking, buoyancy and a pinned fabric strip with distance constraints. | Tire forces, full cloth mesh, collision response and measured physical tolerances. |
 | 20. Persistent world | Save and restore one resident, a signal-controlled vehicle, weather accumulation, banner and buoy state locally. | Navigation, agent interactions, population scaling, ecology and save migrations. |

@@ -97,8 +97,6 @@ export class GpuMaterials {
     try {
       for (const { material } of model.entities) {
         if (groups.has(material)) continue;
-        if (material.alphaMode === 'BLEND')
-          throw new Error('Blended glTF materials require WebGL2');
         const maps = [];
         for (const slot of slots) {
           const ref = material.textures?.[slot];

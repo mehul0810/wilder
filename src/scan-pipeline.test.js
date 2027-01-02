@@ -182,6 +182,9 @@ test('atlas bytes, UVs, shared ORM and sampler settings survive both detail leve
   model.images.set('atlas', new Blob([png], { type: 'image/png' }));
   const files = await packTexturedScan(model, 1);
   assert.equal(files.size, 5);
+  for (const tile of JSON.parse(files.get('scan.json')).tiles)
+    for (const level of [tile, ...tile.details])
+      assert.equal(level.bytes, files.get(level.file).length);
   for (const [name, bytes] of files) {
     if (name === 'scan.json') continue;
     const tile = await loader.loadFile(

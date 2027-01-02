@@ -12,7 +12,7 @@ Open [World Editor](editor.html) or [World Editor with WebGPU](editor.html?backe
 
 Place scenery, import a textured GLB or a skinned actor, and save a local project. **Build** downloads a ZIP with the authored sequence, its referenced models and a standalone player. Extract it and serve the folder over localhost or HTTPS. The [editor guide](docs/EDITOR.md) covers controls, animation, export, graphics recovery and testing.
 
-Try the [standalone player](player.html) or [WebGPU player](player.html?backend=webgpu). Pause and choose **Measure** for a repeatable 120-frame run. The downloaded report distinguishes browser frame pacing from available GPU timer samples.
+Try the [standalone player](player.html) or [WebGPU player](player.html?backend=webgpu). Pause and choose **Measure** for a repeatable 120-frame run. The downloaded report distinguishes browser frame pacing from available GPU timer samples. The player supports WebGPU skeletal deformation, glTF transparency and [on-demand scan tiles](docs/SURVEY.md#stream-a-packed-scan-in-the-player). Use the [hardware benchmark](docs/EDITOR.md#benchmark-an-exported-build-on-hardware) for three runs of the same exported build at fixed 1080p, 1440p or 4K.
 
 ## Glass Tarn survey
 

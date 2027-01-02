@@ -1,3 +1,5 @@
+import { backToFront, meshLayout } from './transparency.js';
+import { GpuSkinner } from './gpu-skin.js';
 import { environmentWeight } from './radiometry.js';
 import {skyLutVectors} from './atmosphere.js';
 import {cloudTransmission} from './clouds.js';
@@ -104,6 +106,7 @@ fn vs(@location(0) position : vec3<f32>, @location(1) normal : vec3<f32>, @locat
   return out;
 }
 
+override transparent:bool=false;
 @fragment
 fn fs(in : VSOut) -> @location(0) vec4<f32> {
   var N = normalize(in.worldNorm);
@@ -252,6 +255,7 @@ fn fs(in : VSOut) -> @location(0) vec4<f32> {
   if(frame.skyHorizon.w>=0. && frame.skyZenith.w>0.){
     ${volumeFog(true)}
   }else{col = mix(frame.skyHorizon.rgb,col,exp(-length(delta)*frame.weather.z));}
+  if(transparent){return vec4f(col,clamp(base.a,0.,1.));}
   if(frame.skyHorizon.w==2. && obj.surface.z==6. && N.y>.995){
     return vec4f(col,.75);
   }
@@ -327,6 +331,7 @@ export class WebGPURenderer {
       requiredFeatures: ['timestamp-query', 'texture-compression-bc', 'texture-compression-etc2']
         .filter(feature => adapter.features.has(feature)),
     });
+    this.skinner = new GpuSkinner(this.device);
     this.propPool=new PropPool(streamBudget(navigator.deviceMemory,this.renderStats.software).idleBytes);
     if (timestamps) this.timer = new GpuTimer(this.device);
     this.compute = await this.device.createComputePipelineAsync({
@@ -389,8 +394,9 @@ export class WebGPURenderer {
         },
       ],
     };
+    const layout = meshLayout(this.device);
     this.pipeline = await this.device.createRenderPipelineAsync({
-      layout: 'auto',
+      layout,
       vertex,
       fragment: {
         module,
@@ -412,6 +418,23 @@ export class WebGPURenderer {
       },
     });
 
+    this.transparentPipeline = await this.device.createRenderPipelineAsync({
+      layout, vertex,
+      fragment: {
+        module, entryPoint: 'fs', constants: { transparent: true },
+        targets: [{
+          format: 'rgba16float',
+          // Preserve the opaque surface's temporal and water classification.
+          writeMask: GPUColorWrite.RED | GPUColorWrite.GREEN | GPUColorWrite.BLUE,
+          blend: {
+            color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' },
+            alpha: { srcFactor: 'zero', dstFactor: 'one' },
+          },
+        }],
+      },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'less-equal' },
+    });
     this.skyPipeline = await this.device.createRenderPipelineAsync({
       layout: 'auto',
       vertex: { module, entryPoint: 'skyVS' },
@@ -507,6 +530,7 @@ export class WebGPURenderer {
   }
 
   releaseMesh(mesh) {
+    this.skinner?.release(mesh);
     const buffers = this.meshCache.get(mesh);
     if (!buffers) return;
     for (const b of [
@@ -522,31 +546,34 @@ export class WebGPURenderer {
   }
 
   uploadMesh(mesh) {
+    const usage=GPUBufferUsage.VERTEX|GPUBufferUsage.COPY_DST|(mesh.skinned?GPUBufferUsage.STORAGE:0);
     let data = this.meshCache.get(mesh);
     if(data && data.revision!==mesh.revision){
       if(mesh.skinned && this.post.temporal){
         data.previousPos??=this.device.createBuffer({
-          size:mesh.positions.byteLength,usage:GPUBufferUsage.VERTEX|GPUBufferUsage.COPY_DST
+          size:mesh.positions.byteLength,usage
         });
         [data.pos,data.previousPos]=[data.previousPos,data.pos];
         data.previousRevision=data.revision;
       }
-      this.device.queue.writeBuffer(data.pos,0,mesh.positions);
-      this.device.queue.writeBuffer(data.norm,0,mesh.normals);
+      if(!this.skinner?.pending(mesh)){
+        this.device.queue.writeBuffer(data.pos,0,mesh.positions);
+        this.device.queue.writeBuffer(data.norm,0,mesh.normals);
+      }
       data.revision=mesh.revision;
     }
     if (data) return data;
     const dev = this.device;
     const pos = dev.createBuffer({
       size: mesh.positions.byteLength,
-      usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+      usage,
     });
-    dev.queue.writeBuffer(pos, 0, mesh.positions);
+    if(!this.skinner?.pending(mesh))dev.queue.writeBuffer(pos, 0, mesh.positions);
     const norm = dev.createBuffer({
       size: mesh.normals.byteLength,
-      usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+      usage,
     });
-    dev.queue.writeBuffer(norm, 0, mesh.normals);
+    if(!this.skinner?.pending(mesh))dev.queue.writeBuffer(norm, 0, mesh.normals);
     const color = dev.createBuffer({
       size: mesh.positions.byteLength,
       usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
@@ -680,6 +707,9 @@ export class WebGPURenderer {
     dev.queue.writeBuffer(this.frameBuffer, 0, frameData);
 
     const enc = dev.createCommandEncoder();
+    const timing = this.timer?.begin();
+    // Deform once for shadows, planar reflections, colour and motion.
+    this.renderStats.skinning=this.skinner.encode(enc,scene.entities.values(),mesh=>this.uploadMesh(mesh),timing?.start);
     this.bindAtlas(scene.virtualAtlas,enc);
     const readPages=this.feedback.begin(enc,this.sampling?scene.virtualAtlas:null);
     this.renderStats.sampledPages=this.sampling?scene.virtualAtlas.sampled??0:0;
@@ -804,7 +834,6 @@ export class WebGPURenderer {
       if (batch) pass.drawIndexedIndirect(batch.args, 0);
       else pass.drawIndexed(m.count);
     };
-    const timing = this.timer?.begin();
     const shadowDraws = this.shadows.render(
       enc,
       scene,
@@ -814,7 +843,7 @@ export class WebGPURenderer {
       detail,
       draw,
       cull,
-      timing,
+      this.renderStats.skinning.dispatches ? null : timing,
     );
     this.renderStats.reflectionDraws=region ? this.pool.render(enc,scene,view,projection,c.position,frameData,region,this.shadows.bind,cull,draw) : 0;
     this.renderStats.reflectionPixels=region ? region[2]*region[3] : 0;
@@ -851,12 +880,13 @@ export class WebGPURenderer {
     return pass;
     };
     let pass=begin(false);
-    const glass = [], motionItems=[], instances=[];
+    const glass = [], blended = [], motionItems=[], instances=[];
     let draws = 0;
     let tris = 0;
     for (const e of visible) {
       if (!e.mesh || !e.material || e.instances?.length === 0) continue;
-      if (e.material.transmission > 0) glass.push(e);
+      if (e.material.alphaMode === 'BLEND') blended.push(e);
+      else if (e.material.transmission > 0) glass.push(e);
       else if(split && e.instances)instances.push(e);
       else {
         draw(pass,e,false);
@@ -894,6 +924,13 @@ export class WebGPURenderer {
         pass.setBlendConstant([...opacity, 1]);
         draw(pass, e, false);
       }
+    }
+    this.renderStats.blendedDraws=blended.length;
+    if(blended.length){
+      pass.setPipeline(this.transparentPipeline);
+      pass.setBindGroup(0,this.frameBind);
+      pass.setBindGroup(3,this.shadows.bind);
+      for(const e of backToFront(blended,view))draw(pass,e,false);
     }
     if(this.atmosphere.precipKind==='rain' && this.atmosphere.precipitation>.05){
       this.rain(pass,this.atmosphere.precipitation);

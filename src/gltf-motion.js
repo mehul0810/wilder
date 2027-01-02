@@ -183,7 +183,13 @@ function unit(out) {
   return length ? out.map((v) => v / length) : [0, 0, 0, 1];
 }
 
-export function poseModel(model, seconds = 0, clipIndex = -1, blend = null) {
+export function poseModel(
+  model,
+  seconds = 0,
+  clipIndex = -1,
+  blend = null,
+  skinner = null,
+) {
   const motion = model.motion;
   if (!motion) return;
   const { nodes, parents, order, parts, skins, clips } = motion;
@@ -245,6 +251,7 @@ export function poseModel(model, seconds = 0, clipIndex = -1, blend = null) {
     const { matrices, normals } = palettes.get(part.skin);
     // World-space skin matrices already contain the skeleton's root.
     modelMatrix.set(nodeMatrix());
-    skin(mesh, part.bind, part.ids, part.weights, matrices, normals);
+    if (!skinner?.stage(mesh, part, matrices, normals))
+      skin(mesh, part.bind, part.ids, part.weights, matrices, normals);
   });
 }

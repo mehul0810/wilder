@@ -105,6 +105,24 @@ async function main() {
         fs.writeFileSync(process.env.WILDER_ZIP, bytes);
       console.log('Archive', zip.size, 'entries', bytes.length, 'bytes');
     }
+    const scan = process.env.WILDER_SCAN;
+    if (scan) {
+      const page = fs.readFileSync(scan);
+      const base = { bytes: page.length, range: 100 };
+      zip.set(
+        'scans/scan.json',
+        Buffer.from(
+          JSON.stringify({
+            placement: { translation: [-18, 0, 57] },
+            tiles: [
+              { ...base, file: 'near.glb.gz', center: [0, 0, 0] },
+              { ...base, file: 'far.glb.gz', center: [2000, 0, 0] },
+            ],
+          }),
+        ),
+      );
+      zip.set('scans/near.glb.gz', page);
+    }
     const requests = [];
     await page.route('http://127.0.0.1:3272/**', (route) => {
       const name = new URL(route.request().url()).pathname.slice(1);
@@ -121,9 +139,34 @@ async function main() {
       return route.fulfill({ body, contentType });
     });
     await page.setViewportSize({ width: 420, height: 270 });
-    await page.goto('http://127.0.0.1:3272/index.html?backend=' + backend);
+    await page.goto(
+      'http://127.0.0.1:3272/index.html?backend=' +
+        backend +
+        (scan ? '&scan=1' : ''),
+    );
     await page.waitForSelector('body[data-ready]', { state: 'attached' });
     console.log('Player', await page.innerText('#backend'));
+    if (
+      backend === 'webgpu' &&
+      process.env.WILDER_RIG &&
+      !process.env.WILDER_PLAYER_ZIP
+    ) {
+      const vertices = Number(
+        await page.getAttribute('body', 'data-gpu-vertices'),
+      );
+      assert(vertices > 0, 'Expected a skinned fixture in the WebGPU player');
+      console.log('GPU skinned vertices', vertices);
+    }
+    if (scan) {
+      await page.waitForSelector('body[data-scan-pages="1"]', {
+        state: 'attached',
+      });
+      assert.deepEqual(
+        requests.filter((s) => s.startsWith('scans/')),
+        ['scans/scan.json', 'scans/near.glb.gz'],
+      );
+      console.log('On-demand scan loaded');
+    }
     assert(requests.includes('world.json'));
     assert(requests.includes('src/world-worker.js'));
     for (

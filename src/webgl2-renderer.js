@@ -1,3 +1,4 @@
+import { backToFront } from './transparency.js';
 import { reflectionTrace, reflectionFilter } from './screen-space.js';
 import {darkSkyLut} from './atmosphere.js';
 import {packetCount,calmWater} from './lake-interaction.js';
@@ -208,6 +209,7 @@ in vec4 shadowPos1;
 in float vFade;
 
 uniform vec3 baseColor;
+uniform float uOpacity;
 uniform vec3 eye;
 uniform float metallic;
 uniform float roughness;
@@ -443,7 +445,7 @@ void main() {
   float rough = roughness;
   float ao = 1.0;
   bool indoor=sheltered(worldPosition);
-  float alphaOut = 1.0;
+  float alphaOut = uOpacity;
 
   if (uSurfaceMode == 1) {
     // Multi-biome procedural PBR terrain with triplanar cliffs, wet shorelines & snow accumulation.
@@ -526,9 +528,9 @@ void main() {
         albedo*=2.*detail.r;
         rough=detail.g;
       }
-      alphaOut = tex.a;
-      if (uAlphaCutoff > 0.0 && alphaOut < uAlphaCutoff) discard;
+      alphaOut *= tex.a;
     }
+    if (uAlphaCutoff > 0.0 && alphaOut < uAlphaCutoff) discard;
     if ((mapMask & 2) != 0) {
       vec3 orm = texture(mrMap, texCoord).rgb;
       rough *= orm.g;
@@ -752,7 +754,7 @@ export class WebGL2Renderer {
       'opaqueColor','opaqueDepth','opticsVP','tracePlanes','optics','fabric',
       'tableCapture','motionGroup','uMirrored', 'uPlanar', 'uReflection', 'uPixelSize',
       'room[0]','probes[0]','pageAtlas','facadeId','uSnowDepth','uSurfaceMode', 'uWaterLevel', 'wake','ripples[0]', 'previousWake', 'uFoliageWrap', 'uWetness', 'uSunDim',
-      'uAlphaCutoff', 'uNormalScale', 'uSnowCap','uShaftFog', 'uApplyFog', 'uUseDither',
+      'uAlphaCutoff', 'uOpacity', 'uNormalScale', 'uSnowCap','uShaftFog', 'uApplyFog', 'uUseDither',
       'skyLut[0]', 'uSunDir', 'uLightDir', 'uLightColor', 'uSkyZenith', 'uSkyHorizon',
       'uGroundBounce', 'uDayFactor', 'uHorizonGlow', 'uNightFactor',
       'uCloudCover', 'uFogDensity','uVolume',
@@ -1118,7 +1120,7 @@ export class WebGL2Renderer {
     gl.uniformMatrix4fv(this.depthLocations.lightViewProjection, false, matrix);
 
     for (const e of scene.visible?.(matrix) ?? scene.entities.values()) {
-      if (!e.mesh || !e.material || e.castShadow === false || e.material.water || e.material.transmission>0) continue;
+      if (!e.mesh || !e.material || e.castShadow === false || e.material.water || e.material.alphaMode === 'BLEND' || e.material.transmission>0) continue;
       gl.uniform1f(this.depthLocations.uWindAmp, e.material.windAmp ?? 0);
       if (target.flux) {
         const base = e.bounceColor ?? e.material.baseColorFactor ?? [1,1,1];
@@ -1258,6 +1260,7 @@ export class WebGL2Renderer {
     const priorHull=nextModels && scene.wake?.slice();
     const waterEntities = [];
     const blendEntities = [];
+    gl.uniform1f(this.locations.uOpacity, 1);
 
     for (const e of candidates) {
       if (!e.mesh || !e.material) continue;
@@ -1304,6 +1307,7 @@ export class WebGL2Renderer {
         gl.uniform1f(this.locations.uWindAmp, e.material.windAmp ?? 0.0);
         gl.uniform1f(this.locations.uFoliageWrap, e.material.foliage ? 0.55 : 0.0);
         gl.uniform1i(this.locations.uSnowCap, e.material.snowCap ? 1 : 0);
+        gl.uniform1f(this.locations.uOpacity, 1);
         gl.uniform1f(this.locations.uAlphaCutoff, 0.0);
         gl.uniform1f(this.locations.uNormalScale, 1.0);
         gl.uniform1i(this.locations.mapMask, 0);
@@ -1334,6 +1338,7 @@ export class WebGL2Renderer {
         gl.uniform1f(this.locations.uWindAmp, 0.0);
         gl.uniform1f(this.locations.uFoliageWrap, e.material.foliage ? 0.55 : 0.0);
         gl.uniform1i(this.locations.uSnowCap, 0);
+        gl.uniform1f(this.locations.uOpacity, e.material.alphaMode === 'MASK' ? (e.material.baseColorFactor?.[3] ?? 1) : 1);
         gl.uniform1f(this.locations.uAlphaCutoff, e.material.alphaMode === 'MASK' ? (e.material.alphaCutoff ?? 0.5) : 0.0);
         gl.uniform1f(this.locations.uNormalScale, e.material.normalScale ?? 1.0);
         if (nextModels) {
@@ -1501,7 +1506,8 @@ export class WebGL2Renderer {
       gl.bindTexture(gl.TEXTURE_2D,this.snapshot.depth);
       gl.uniformMatrix4fv(this.locations.opticsVP,false,viewProjection);
     }
-    // Translucent glTF blend & reflective water passes
+    this.renderStats.blendedDraws=blendEntities.filter(e=>e.material.alphaMode==='BLEND').length;
+    // Resolve water depth before depth-tested, non-writing glTF blends.
     if (waterEntities.length > 0 || blendEntities.length > 0) {
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
@@ -1511,30 +1517,7 @@ export class WebGL2Renderer {
       }
       gl.uniform1f(this.locations.motionGroup,0);
       gl.uniform1i(this.locations.facadeId,-1)
-      for (const e of blendEntities) {
-        const mat=e.material;
-        gl.uniform4f(this.locations.optics,captured ? mat.transmission??0:0,mat.ior??1.5,mat.thickness??0,mat.clearcoat??0);
-        gl.uniform3f(this.locations.fabric,mat.sheen??0,mat.anisotropy??0,mat.skin??0);
-        gl.uniform1f(this.locations.uFoliageWrap,0);
-        gl.uniform1i(this.locations.uSnowCap,0);
-        gl.uniform1f(this.locations.uNormalScale,mat.normalScale??1);
-        const model = this.model(e);
-        const m = this.bindGeometry(e.mesh, this.locations, null);
-        gl.uniform1i(this.locations.uInstanced, 0);
-        gl.uniform1i(this.locations.uHasColor, m.color ? 1 : 0);
-        gl.uniform1i(this.locations.uSurfaceMode, 0);
-        gl.uniform1i(this.locations.uUseDither, 0);
-        gl.uniform1f(this.locations.uAlphaCutoff, 0.0);
-        gl.uniformMatrix4fv(this.locations.model, false, model);
-        gl.uniformMatrix3fv(this.locations.normalMatrix, false, normalMatrix3(model));
-        this.textures.bind(e.material, this.locations);
-        gl.uniform3fv(this.locations.baseColor, (e.material.baseColorFactor ?? [1, 1, 1, 1]).slice(0, 3));
-        gl.uniform1f(this.locations.metallic, e.material.metallicFactor ?? 0);
-        gl.uniform1f(this.locations.roughness, e.material.roughnessFactor ?? 0.85);
-        gl.drawElements(gl.TRIANGLES, m.count, m.indexType, 0);
-        drawCalls++;
-        triangles += m.count / 3;
-      }
+      gl.depthMask(true);
       for (const e of waterEntities) {
         gl.uniform1i(this.locations.uPlanar, reflected && !scene.tableMirror && e.material.planar ? 1 : 0);
         const model = this.model(e);
@@ -1553,7 +1536,39 @@ export class WebGL2Renderer {
         drawCalls++;
         triangles += m.count / 3;
       }
+      gl.uniform1i(this.locations.uPlanar, 0);
+      gl.uniform1f(this.locations.uWindAmp, 0.0);
+      // Transparent surfaces do not own depth, motion or classification.
       if (this.post.history) gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+      gl.colorMask(true,true,true,false);
+      for (const e of backToFront(blendEntities,view)) {
+        const mat=e.material;
+        gl.depthMask(mat.alphaMode!=='BLEND');
+        gl.uniform4f(this.locations.optics,captured ? mat.transmission??0:0,mat.ior??1.5,mat.thickness??0,mat.clearcoat??0);
+        gl.uniform3f(this.locations.fabric,mat.sheen??0,mat.anisotropy??0,mat.skin??0);
+        gl.uniform1f(this.locations.uFoliageWrap,0);
+        gl.uniform1i(this.locations.uSnowCap,0);
+        gl.uniform1f(this.locations.uNormalScale,mat.normalScale??1);
+        const model = this.model(e);
+        const m = this.bindGeometry(e.mesh, this.locations, null);
+        gl.uniform1i(this.locations.uInstanced, 0);
+        gl.uniform1i(this.locations.uHasColor, m.color ? 1 : 0);
+        gl.uniform1i(this.locations.uSurfaceMode, 0);
+        gl.uniform1i(this.locations.uUseDither, 0);
+        gl.uniform1f(this.locations.uOpacity, mat.alphaMode==="BLEND" ? (mat.baseColorFactor?.[3]??1) : 1);
+        gl.uniform1f(this.locations.uAlphaCutoff, 0.0);
+        gl.uniformMatrix4fv(this.locations.model, false, model);
+        gl.uniformMatrix3fv(this.locations.normalMatrix, false, normalMatrix3(model));
+        this.textures.bind(e.material, this.locations);
+        gl.uniform3fv(this.locations.baseColor, (e.material.baseColorFactor ?? [1, 1, 1, 1]).slice(0, 3));
+        gl.uniform1f(this.locations.metallic, e.material.metallicFactor ?? 0);
+        gl.uniform1f(this.locations.roughness, e.material.roughnessFactor ?? 0.85);
+        gl.drawElements(gl.TRIANGLES, m.count, m.indexType, 0);
+        drawCalls++;
+        triangles += m.count / 3;
+      }
+      gl.colorMask(true,true,true,true);
+      gl.depthMask(true);
       gl.disable(gl.BLEND);
     }
 

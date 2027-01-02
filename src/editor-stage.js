@@ -1,3 +1,5 @@
+import { ScanStream } from './scan-stream.js';
+import { streamBudget } from './render-quality.js';
 import { localBounds } from './frustum.js';
 import { Scene } from './engine.js';
 import { landscape, boathouse } from './tarn-shore.js';
@@ -82,7 +84,8 @@ export async function createStage(canvas, gpu, onError, onChange) {
   const assets = new Map();
   let mounted = [],
     identity = '';
-  let closed = false;
+  let closed = false,
+    scans;
   async function load(file, collection = assets, item) {
     if (closed) throw Error('Graphics session closed');
     const asset = await loadAsset(
@@ -126,11 +129,17 @@ export async function createStage(canvas, gpu, onError, onChange) {
       if (model?.motion) {
         const clock = (index) =>
           (time * o.speed) % (model.motion.clips[index]?.duration || 1);
-        poseModel(model, clock(o.clip), o.clip, {
-          clip: o.second,
-          time: clock(o.second),
-          weight: o.weight,
-        });
+        poseModel(
+          model,
+          clock(o.clip),
+          o.clip,
+          {
+            clip: o.second,
+            time: clock(o.second),
+            weight: o.weight,
+          },
+          renderer.skinner,
+        );
       }
       mounted[i].forEach((entity, j) => {
         entity.modelMatrix = model
@@ -153,6 +162,31 @@ export async function createStage(canvas, gpu, onError, onChange) {
       unmount();
       assets.set(file, asset);
     },
+    stream(tiles) {
+      const budget = streamBudget(
+        navigator.deviceMemory,
+        renderer.renderStats.software,
+      );
+      const next = new ScanStream(
+        scene,
+        renderer,
+        tiles,
+        (changed = true) => {
+          if (!closed && changed) {
+            renderer.post?.invalidateHistory?.();
+            onChange();
+          }
+        },
+        undefined,
+        undefined,
+        budget.geometryBytes,
+      );
+      scans?.dispose();
+      scans = next;
+    },
+    get scans() {
+      return scans;
+    },
     stats: () => world.stream.stats(),
     submit(project, pose, playing, resize) {
       if (resize) renderer.resize();
@@ -171,6 +205,12 @@ export async function createStage(canvas, gpu, onError, onChange) {
         false,
         camera.position,
       );
+      scans?.update(camera.position, {
+        target: camera.target,
+        fov: camera.fov,
+        width: canvas.width,
+        height: canvas.height,
+      });
       const pending = world.sync(pose.position[0], pose.position[2]);
       update(project.objects, pose.time);
       scene.probeBlockers = project.gi
@@ -187,6 +227,7 @@ export async function createStage(canvas, gpu, onError, onChange) {
     dispose() {
       if (closed) return;
       closed = true;
+      scans?.dispose();
       clear();
       world.dispose();
       scene.dispose();

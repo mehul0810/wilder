@@ -1,3 +1,4 @@
+import { rangeIndex } from './scan-index.js';
 import { placeTiles, placeModel } from './scan-placement.js';
 import { meshLod } from './mesh-lod.js';
 import { scanView, selectScanLevels } from './scan-projection.js';
@@ -144,6 +145,9 @@ export class ScanStream {
     if (!Number.isSafeInteger(geometryLimit) || geometryLimit <= 0)
       throw RangeError('Invalid geometry budget');
     this.geometryLimit = geometryLimit;
+    this.nearby = rangeIndex(tiles);
+    this.downloads = new Map();
+    this.network = { requests: 0, aborts: 0, bytes: 0, peakInFlight: 0 };
     this.geometryBytes = 0;
     this.refined = 0;
     this.pages = new Map();
@@ -170,8 +174,11 @@ export class ScanStream {
       return this.selecting ?? this.pending;
     this.eye = [...eye];
     this.view = view;
+    this.candidates = this.nearby(this.eye);
     if (!view || !this.selector) {
-      this.mask = view ? selectScanLevels(this.tiles, view) : null;
+      this.mask = view
+        ? selectScanLevels(this.tiles, view, this.candidates)
+        : null;
       this.mode = view ? 'CPU' : 'range';
       return this.schedule();
     }
@@ -195,7 +202,9 @@ export class ScanStream {
     // Coalesce camera changes during a readback. Never apply an obsolete
     // request or starve a continuously moving camera waiting for a match.
     const current = mask && view === this.view;
-    const next = current ? mask : selectScanLevels(this.tiles, this.view);
+    const next = current
+      ? mask
+      : selectScanLevels(this.tiles, this.view, this.candidates);
     const changed = !this.mask || next.some((v, i) => v !== this.mask[i]);
     this.mask = next;
     this.mode = current ? 'GPU' : 'CPU';
@@ -236,13 +245,13 @@ export class ScanStream {
     // A resident page stays visible while a replacement is being prepared.
     const [x, y, z] = this.eye;
     const candidates = [];
-    for (const [index, tile] of this.tiles.entries()) {
+    for (const { index, tile } of this.candidates) {
       const c = tile.center;
       const d = Math.hypot(c[0] - x, c[1] - y, c[2] - z);
       if (d <= tile.range && !this.failed.has(tile) && !this.deferred.has(tile))
         candidates.push({ tile, d, index });
     }
-    candidates.sort((a, b) => a.d - b.d);
+    candidates.sort((a, b) => a.d - b.d || a.index - b.index);
     let left = this.limit;
     this.wanted.clear();
     for (const { tile } of candidates) {
@@ -279,6 +288,83 @@ export class ScanStream {
     }
     for (const tile of this.pages.keys())
       if (!this.wanted.has(tile)) this.release(tile);
+    for (const [level, request] of this.downloads) {
+      if (!this.needed(request.tile, level)) this.cancel(level);
+    }
+  }
+  needed(tile, level) {
+    return (
+      !this.closed &&
+      (this.wanted.get(tile) === level ||
+        (tile.radius &&
+          level === tile &&
+          this.wanted.has(tile) &&
+          !this.pages.has(tile)))
+    );
+  }
+  cancel(level) {
+    const request = this.downloads.get(level);
+    if (!request.done) {
+      this.network.aborts++;
+      request.controller.abort();
+    }
+    this.downloads.delete(level);
+  }
+  // Overlap one coarse transfer with decode/upload, but commit sequentially
+  // to reserve geometry and swap levels atomically. Observe speculative
+  // errors immediately even when the camera leaves before consumption.
+  request(tile, level) {
+    if (this.downloads.has(level)) return this.downloads.get(level);
+    for (const key of this.downloads.keys()) {
+      if (
+        this.downloads.size < 2 &&
+        key.source.size + level.source.size <= this.limit
+      )
+        break;
+      this.cancel(key);
+    }
+    const controller = new AbortController();
+    const request = { tile, controller };
+    this.downloads.set(level, request);
+    this.network.requests++;
+    this.network.peakInFlight = Math.max(
+      this.network.peakInFlight,
+      this.downloads.size,
+    );
+    request.result = Promise.resolve()
+      .then(() => level.source.load(controller.signal))
+      .then(
+        (file) => {
+          this.network.bytes += file.size;
+          return { file };
+        },
+        (error) => ({ error }),
+      )
+      .finally(() => {
+        request.done = true;
+      });
+    return request;
+  }
+  async download(tile, level) {
+    const request = this.request(tile, level);
+    if (this.downloads.size < 2)
+      for (const other of this.wanted.keys()) {
+        if (
+          other === tile ||
+          this.pages.has(other) ||
+          !other.source.load ||
+          !this.needed(other, other)
+        )
+          continue;
+        if (other.source.size + level.source.size <= this.limit)
+          this.request(other, other);
+        break;
+      }
+    const { file, error } = await request.result;
+    this.downloads.delete(level);
+    if (request.controller.signal.aborted) return null;
+    if (error) throw error;
+    return file;
   }
   next() {
     // Finish downgrades before upgrades so committed pages stay in budget.
@@ -300,18 +386,17 @@ export class ScanStream {
       const request = this.next();
       if (!request) return;
       const [tile, level] = request;
-      const valid = () =>
-        this.wanted.get(tile) === level ||
-        (tile.radius &&
-          level === tile &&
-          this.wanted.has(tile) &&
-          !this.pages.has(tile));
+      const valid = () => this.needed(tile, level);
       let free;
       const ids = [];
       try {
-        const file = /\.gz$/i.test(level.source.name)
-          ? await expandTile(level.source)
+        const source = level.source.load
+          ? await this.download(tile, level)
           : level.source;
+        if (!source || !valid()) continue;
+        const file = /\.gz$/i.test(source.name)
+          ? await expandTile(source)
+          : source;
         if (!valid()) continue;
         const model = await this.decode(file);
         if (!valid()) continue;
@@ -384,6 +469,7 @@ export class ScanStream {
   }
   dispose() {
     this.closed = true;
+    for (const key of this.downloads.keys()) this.cancel(key);
     this.selector?.destroy();
     this.selector = null;
     this.wanted.clear();

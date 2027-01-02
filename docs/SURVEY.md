@@ -153,3 +153,12 @@ WILDER_HEIGHT=2160 WILDER_REPORT=survey-4k-up.json node tools/smoke-survey.cjs -
 ```
 
 Inspect `internal` and `output` before describing a result as native 4K. SwiftShader runs exercise correctness only.
+
+
+## Stream a packed scan in the player
+
+Use the current [scan packer](#pack-a-scan-and-place-it-in-the-world) to write a new `scans/` directory beside `player.html` or an extracted player’s `index.html`. The export ZIP does not embed this directory. Add placement to `scans/scan.json` if the survey’s coordinates differ from the scene. Open `player.html?scan=1` in the checkout or `index.html?backend=webgpu&scan=1` in an extracted build. Leave off the flag to skip all scan requests.
+
+Serve each `.glb.gz` as binary bytes without HTTP `Content-Encoding: gzip`. Each base and detail record requires a `bytes` field equal to its actual stored file length. The player accepts flat GLB and GLB.gz names made of letters, digits, underscores and hyphens. Requests stay on the same origin and reject redirects. The index is limited to 1 MiB and 4,096 tiles. A tile may have six detail levels. The reader enforces declared lengths during transfer and a 60-second timeout.
+
+A spatial index prunes distant groups before range and CPU projection tests. The scheduler can overlap two transfers within the 32 MiB download budget. Moving away cancels stale requests. Decode and upload remain serial so replacements can keep the previous page visible until the new one succeeds. A failed level stays excluded for that session. Reload to retry. The separate resident source, mesh, texture and expansion budgets do not bound total process or GPU memory. See the [device benchmark](EDITOR.md#benchmark-an-exported-build-on-hardware) for telemetry.

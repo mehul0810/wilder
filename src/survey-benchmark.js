@@ -59,7 +59,9 @@ export async function measureSurvey({
     return { samples: values.length, medianMs, p95Ms };
   }
   const legs = new Map();
-  let leg, initialBatches;
+  let leg,
+    initialBatches,
+    skinned = false;
   let peakIdleBytes = 0;
   let previous,
     queued,
@@ -121,6 +123,7 @@ export async function measureSurvey({
         leg.groupChanges += resident.groupChanges ?? 0;
         peakIdleBytes = Math.max(peakIdleBytes, stats.idlePropBytes ?? 0);
         draws += stats.drawCalls;
+        skinned ||= !!stats.skinning?.dispatches;
         peakClusters = Math.max(peakClusters, resident.clusters ?? 0);
         peakPages = Math.max(peakPages, resident.pages ?? 0);
         peakPrefetched = Math.max(peakPrefetched, resident.prefetched ?? 0);
@@ -191,7 +194,9 @@ export async function measureSurvey({
       gpuCoverage: gpuSamples.length / frames,
       timerScope:
         renderer.name === 'webgpu'
-          ? 'first-shadow-through-presentation'
+          ? skinned
+            ? 'skinning-through-presentation'
+            : 'first-shadow-through-presentation'
           : 'render-query',
     };
   } finally {

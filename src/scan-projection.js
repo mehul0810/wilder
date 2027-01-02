@@ -10,9 +10,11 @@ export function scanView(eye, { target, width, height, fov }) {
   return data;
 }
 
-export function selectScanLevels(tiles, m) {
+export function selectScanLevels(tiles, m, candidates) {
   const result = new Uint32Array(tiles.length);
-  for (let i = 0; i < tiles.length; i++) {
+  const count = candidates?.length ?? tiles.length;
+  for (let j = 0; j < count; j++) {
+    const i = candidates ? candidates[j].index : j;
     const {
       radius: r,
       center: [x, y, z],

@@ -1,3 +1,5 @@
+import { AdaptiveResolution } from './render-quality.js';
+import { networkTiles } from './scan-network.js';
 import { graphicsSession } from './graphics-session.js';
 import {
   worldProject,
@@ -12,6 +14,8 @@ import { adapterClass } from './survey-benchmark.js';
 const $ = (id) => document.getElementById(id),
   canvas = document.querySelector('canvas');
 const { world, build = 'demo' } = document.documentElement.dataset;
+const params = new URLSearchParams(location.search);
+const frames = params.get('frames') === '3600' ? 3600 : 120;
 let stage,
   project,
   time = 0,
@@ -81,8 +85,13 @@ async function frame(now) {
     if (stage === current) {
       if (!document.body.dataset.ready) {
         document.body.dataset.ready = 'true';
+        document.body.dataset.gpuVertices =
+          current.renderer.renderStats.skinning?.vertices ?? 0;
         status('');
       }
+      if (current.scans)
+        document.body.dataset.scanPages = current.scans.pages.size;
+      if (current.scans?.error) status('Scan: ' + current.scans.error);
       dirty ||= pending;
     }
   } catch (e) {
@@ -135,9 +144,10 @@ $('measure').onclick = async () => {
     const result = await profileWorld(current, project, {
       signal: run.signal,
       build,
+      frames,
       browser: navigator.userAgent,
       progress: (i) => {
-        if (i >= 0) status('Measuring ' + i + ' / 120 frames');
+        if (i >= 0) status('Measuring ' + i + ' / ' + frames + ' frames');
       },
     });
     report = URL.createObjectURL(
@@ -185,7 +195,7 @@ document.addEventListener('visibilitychange', () => {
   } else redraw();
 });
 const close = graphicsSession(canvas, {
-  gpu: new URLSearchParams(location.search).get('backend') === 'webgpu',
+  gpu: params.get('backend') === 'webgpu',
   redraw,
   error,
   pause() {
@@ -216,8 +226,22 @@ const close = graphicsSession(canvas, {
         for (const [name, asset] of pending) next.attach(name, asset);
         project = doc;
       }
+      if (params.get('scan') === '1') {
+        const tiles = await networkTiles(signal);
+        if (signal.aborted) return;
+        next.stream(tiles);
+      }
       stage = next;
       const label = adapterClass(stage.renderer.renderStats);
+      const height = Number(params.get('height'));
+      if (
+        label === 'hardware-reported' &&
+        [1080, 1440, 2160].includes(height)
+      ) {
+        stage.renderer.quality = new AdaptiveResolution('ultra');
+        stage.renderer.quality.fixedHeight = height;
+        canvas.style.objectFit = 'contain';
+      }
       $('backend').textContent = stage.renderer.name + ' · ' + label;
       resize = true;
       controls();

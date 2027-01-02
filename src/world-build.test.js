@@ -102,6 +102,10 @@ test('standalone archive includes both renderers, workers and only linked assets
     'src/model-worker.js',
     'src/webgl2-renderer.js',
     'src/webgpu-renderer.js',
+    'src/gpu-skin.js',
+    'src/transparency.js',
+    'src/scan-index.js',
+    'src/scan-network.js',
     'src/player.css',
   ])
     assert(files.has(path), path);

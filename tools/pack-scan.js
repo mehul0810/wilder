@@ -232,6 +232,8 @@ export function packScan(model, metres = 16, assets = new Map()) {
             },
           ];
         } else tile.file = save(base, fine);
+        for (const level of [tile, ...(tile.details ?? [])])
+          level.bytes = files.get(level.file).length;
         tiles.push(tile);
         if (tiles.length > 4096) throw Error('Too many tiles');
       }
