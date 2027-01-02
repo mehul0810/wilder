@@ -227,3 +227,92 @@ output {
     display: none;
   }
 }
+.tools {
+  margin: 0;
+}
+#settings,
+dialog button,
+#stop {
+  padding: 9px 15px;
+}
+dialog,
+#measuring {
+  background: #0b262bf5;
+  color: ivory;
+  border: 1px solid #ffffff40;
+  border-radius: 18px;
+  padding: 22px;
+  font-size: 14px;
+}
+dialog {
+  width: min(440px, 95vw);
+  max-height: 92dvh;
+}
+dialog::backdrop {
+  background: #05171d70;
+}
+dialog h2 {
+  font: 28px Georgia;
+  margin: 6px 0;
+}
+dialog p,
+#scanStatus {
+  overflow-wrap: anywhere;
+  color: #cae1df;
+}
+dialog fieldset {
+  border: none;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+dialog label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 12px 0;
+  gap: 6px;
+}
+dialog select,
+dialog input {
+  max-width: 100%;
+  accent-color: var(--gold);
+}
+dialog select {
+  padding: 7px;
+  border-radius: 8px;
+  background: #203f44;
+  color: ivory;
+}
+dialog input[type='checkbox'] {
+  width: 20px;
+  height: 20px;
+}
+#files {
+  margin-bottom: 10px;
+}
+#run {
+  background: var(--gold);
+  color: #10262a;
+}
+#measuring {
+  position: fixed;
+  bottom: 12px;
+  right: 12px;
+  padding: 8px 12px;
+}
+body.play #settings {
+  display: none;
+}
+@media (max-width: 420px) {
+  #weather {
+    font-size: 12px;
+  }
+  .tools {
+    gap: 5px;
+  }
+  header a {
+    letter-spacing: 0.1em;
+    gap: 4px;
+  }
+}

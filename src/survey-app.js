@@ -1,3 +1,6 @@
+import { pierLight } from './alpine-light.js';
+import { surveyControls } from './survey-controls.js';
+import { measureSurvey } from './survey-benchmark.js';
 import { Scene } from './engine.js';
 import { FixedStepLoop } from './runtime.js';
 import { WebGL2Renderer } from './webgl2-renderer.js';
@@ -11,9 +14,15 @@ const fixedWeather = ['clear', 'mist', 'rain', 'overcast'].find(
   (k) => k === options.get('weather'),
 );
 const scene = new Scene(),
-  camera = {},
-  weather = new WeatherSystem(fixedWeather);
-const atmosphere = { waterLevel: 0, exposure: 1.03, azimuth: 282 };
+  camera = {};
+let weather = new WeatherSystem(fixedWeather);
+let controls, run;
+const atmosphere = {
+  physicalSky: true,
+  waterLevel: 0,
+  exposure: 1.03,
+  azimuth: 282,
+};
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 const keys = new Set(),
   fingers = new Map();
@@ -36,7 +45,7 @@ let lastX = Infinity,
   pending = false;
 function view() {
   const { x, z, yaw, elapsed: t, index } = state;
-  const aboard = mode === 'play' || mode === 'pause';
+  const aboard = mode === 'play' || mode === 'pause' || mode === 'bench';
   const bob = reduced.matches ? 0 : 0.035 * Math.sin(t * 2);
   Object.assign(
     camera,
@@ -54,7 +63,8 @@ function view() {
     time: t,
   });
   $('#weather').textContent = WEATHER_PRESETS[weather.presetName].label;
-  if (!aboard) return;
+  controls?.update();
+  if (!aboard || mode === 'bench') return;
   const { angle, distance } = routeBearing(state);
   $('#arrow').style.transform = 'rotate(' + angle + 'rad)';
   $('#target').textContent = stations[index].name;
@@ -92,6 +102,7 @@ function redraw() {
   render(0, { p95: 0 });
 }
 function panel(next) {
+  if (next === 'done' || next === 'intro') renderer.post.invalidateHistory();
   mode = next;
   keys.clear();
   fingers.clear();
@@ -132,6 +143,7 @@ function panel(next) {
   if (!paused) redraw();
 }
 function reset(auto) {
+  renderer.post.invalidateHistory();
   state = launch();
   guided = auto;
   weather.setPreset(fixedWeather ?? 'clear', { instant: true });
@@ -150,6 +162,11 @@ function bind() {
     if (document.hidden) pause();
   };
   window.onkeydown = (e) => {
+    if ($('#graphics').open) return;
+    if (run) {
+      if (e.code === 'Escape') $('#stop').click();
+      return;
+    }
     if (e.code === 'Escape' && !e.repeat) {
       if (mode === 'pause') panel('play');
       else pause();
@@ -193,16 +210,95 @@ function update(dt) {
   weather.setPreset(fixedWeather ?? stations[state.index].weather);
   weather.update(dt);
 }
-function draw(alpha) {
+function streamView() {
   if (pending || Math.hypot(state.x - lastX, state.z - lastZ) > 3) {
     lastX = state.x;
     lastZ = state.z;
     pending = world.sync(lastX, lastZ);
   }
   view();
+}
+function draw(alpha) {
+  streamView();
   render(alpha, loop.metrics());
 }
+function refresh() {
+  if (!['play', 'bench', 'error', 'loading'].includes(mode)) redraw();
+}
+async function benchmark(frames, scans) {
+  const original = { state, mode, weather };
+  const controller = new AbortController();
+  run = controller;
+  const cancel = () =>
+    controller.abort(new Error('Benchmark cancelled. No report saved.'));
+  $('#stop').onclick = cancel;
+  window.addEventListener('resize', cancel);
+  document.addEventListener('visibilitychange', cancel);
+  try {
+    mode = 'bench';
+    state = launch();
+    weather = new WeatherSystem(fixedWeather);
+    $('main').hidden = true;
+    $('#settings').hidden = true;
+    document.body.classList.add('play');
+    await renderer.presented;
+    renderer.post.invalidateHistory();
+    lastX = Infinity;
+    return await measureSurvey({
+      renderer,
+      frames,
+      signal: controller.signal,
+      context: {
+        browser: navigator.userAgent,
+        dpr: devicePixelRatio,
+        viewport: [innerWidth, innerHeight],
+        reducedMotion: reduced.matches,
+        weather: fixedWeather ?? 'route',
+        scanTiles: scans?.tiles.length ?? 0,
+      },
+      progress: (i) =>
+        ($('#measuring span').textContent =
+          i < 0 ? 'Warming up…' : i + ' / ' + frames),
+      draw(i) {
+        if (i >= 0) {
+          advance(state, { guided: true }, 1 / 60);
+          weather.setPreset(
+            fixedWeather ?? stations[state.index]?.weather ?? 'clear',
+          );
+          weather.update(1 / 60);
+        }
+        streamView();
+        renderer.render(scene, 0, { p95: 0, frameP95: 0 });
+        return {
+          ...world.stream.stats(),
+          scanBytes: scans?.geometryBytes ?? 0,
+        };
+      },
+    });
+  } finally {
+    window.removeEventListener('resize', cancel);
+    document.removeEventListener('visibilitychange', cancel);
+    $('#stop').onclick = null;
+    run = null;
+    if (mode !== 'error') {
+      state = original.state;
+      weather = original.weather;
+      await renderer.presented;
+      renderer.post.invalidateHistory();
+      mode = original.mode;
+      lastX = Infinity;
+      $('main').hidden = false;
+      $('#settings').hidden = false;
+      document.body.classList.remove('play');
+      streamView();
+      render(0, { p95: 0 });
+    }
+  }
+}
 function failure(error) {
+  $('#settings').disabled = true;
+  $('#graphics').close();
+  run?.abort(error);
   loop?.stop();
   mode = 'error';
   $('main').hidden = false;
@@ -250,6 +346,15 @@ async function start() {
     if (info.reason !== 'destroyed')
       failure(new Error('WebGPU device lost. Reload to restart.'));
   });
+  scene.probe = pierLight();
+  controls = surveyControls({
+    scene,
+    camera,
+    renderer,
+    options,
+    refresh,
+    benchmark,
+  });
   animate = boathouse(scene);
   world = landscape(scene, renderer);
 
@@ -274,13 +379,16 @@ async function start() {
   );
   document.body.dataset.reflections = String(stats.reflectionDraws ?? 0);
   bind();
-  $('#launch').disabled = $('#tour').disabled = false;
+  $('#settings').disabled = $('#launch').disabled = $('#tour').disabled = false;
   new ResizeObserver(() => {
-    if (mode !== 'play' && mode !== 'error') redraw();
+    refresh();
   }).observe($('canvas'));
   window.addEventListener('pagehide', (e) => {
     if (!e.persisted) {
       loop.stop();
+      mode = 'error';
+      run?.abort();
+      controls.dispose();
       world.dispose();
       renderer.dispose();
     }

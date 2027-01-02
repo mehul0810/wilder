@@ -2,23 +2,29 @@
 const { chromium } = require('playwright-core');
 const assert = require('node:assert/strict');
 async function main() {
+  const deviceRun = process.argv.includes('--device');
   const browser = await chromium.launch({
     executablePath: process.env.CHROMIUM || '/usr/bin/chromium',
-    args: [
-      '--enable-unsafe-webgpu',
-      '--enable-features=Vulkan',
-      '--use-vulkan=swiftshader',
-      '--disable-vulkan-surface',
-      '--use-angle=swiftshader',
-      '--enable-unsafe-swiftshader',
-    ],
+    args: deviceRun
+      ? ['--enable-gpu']
+      : [
+          '--enable-unsafe-webgpu',
+          '--enable-features=Vulkan',
+          '--use-vulkan=swiftshader',
+          '--disable-vulkan-surface',
+          '--use-angle=swiftshader',
+          '--enable-unsafe-swiftshader',
+        ],
   });
   const backend = process.argv.includes('--webgpu') ? 'webgpu' : 'webgl2';
+  const advanced = process.argv.includes('--advanced');
   const storm = process.argv.includes('--storm');
   const errors = [];
   try {
     const page = await browser.newPage({
-      viewport: { width: 400, height: 320 },
+      viewport: deviceRun
+        ? { width: 1920, height: 1080 }
+        : { width: 400, height: 320 },
     });
     page.setDefaultTimeout(90000);
     page.on('pageerror', (e) => {
@@ -34,13 +40,28 @@ async function main() {
       new URL(
         'survey.html?backend=' +
           backend +
+          (advanced ? '&resolve=up&clouds=1&gi=1' : '') +
           (storm ? '&weather=rain&planar=1' : ''),
         process.env.WILDER_URL || 'http://127.0.0.1:3271/',
       ).href,
     );
     await page.waitForSelector('#launch:enabled');
     console.log(await page.textContent('main'));
-    assert.match(await page.textContent('#launch'), /Launch/);
+    assert.match(
+      await page.textContent('#launch'),
+      /Launch/,
+      await page.textContent('#info'),
+    );
+    if (deviceRun) {
+      await page.click('#settings');
+      const label = await page.textContent('#device');
+      assert.match(
+        label,
+        /hardware-reported/,
+        'Hardware adapter required. Detected ' + label,
+      );
+      await page.click('#close');
+    }
     assert.equal(await page.getAttribute('body', 'data-backend'), backend);
     if (storm) {
       assert.equal(await page.textContent('#weather'), 'Rainstorm');
@@ -80,6 +101,113 @@ async function main() {
     await style.evaluate((e) => e.remove());
     if (process.env.CAPTURE)
       await page.screenshot({ path: process.env.CAPTURE });
+    if (advanced && !deviceRun) {
+      await page.click('#settings');
+      const device = await page.textContent('#device');
+      console.log(device);
+      assert.match(device, /173 × 139 → 260 × 208/);
+      assert.match(device, /24 probes/);
+
+      const mesh = Buffer.from(
+        new Float32Array([-18, 1, 54, -17, 1, 54, -18, 2, 54]).buffer,
+      );
+      const json = JSON.stringify({
+        asset: { version: '2.0' },
+        buffers: [{ byteLength: mesh.length }],
+        bufferViews: [{ buffer: 0, byteLength: mesh.length }],
+        accessors: [
+          { bufferView: 0, componentType: 5126, count: 3, type: 'VEC3' },
+        ],
+        meshes: [{ primitives: [{ attributes: { POSITION: 0 } }] }],
+        nodes: [{ mesh: 0 }],
+        scenes: [{ nodes: [0] }],
+        scene: 0,
+      });
+      const padded = Buffer.from(json.padEnd(Math.ceil(json.length / 4) * 4));
+      const words = (...values) => Buffer.from(new Uint32Array(values).buffer);
+      const glb = Buffer.concat([
+        words(
+          0x46546c67,
+          2,
+          28 + padded.length + mesh.length,
+          padded.length,
+          0x4e4f534a,
+        ),
+        padded,
+        words(mesh.length, 0x004e4942),
+        mesh,
+      ]);
+
+      const manifest = {
+        tiles: [
+          {
+            file: 'test.glb.gz',
+            center: [-17, 1, 54],
+            radius: 1,
+            range: 32,
+            details: [{ file: 'near.glb', range: 20, minPixels: 6 }],
+          },
+        ],
+      };
+      await page.setInputFiles('#files', [
+        { name: 'near.glb', mimeType: 'model/gltf-binary', buffer: glb },
+        {
+          name: 'test.json',
+          mimeType: 'application/json',
+          buffer: Buffer.from(JSON.stringify(manifest)),
+        },
+        {
+          name: 'test.glb.gz',
+          mimeType: 'application/gzip',
+          buffer: require('node:zlib').gzipSync(glb),
+        },
+      ]);
+      await page.waitForFunction(() =>
+        document
+          .querySelector('#scanStatus')
+          .textContent.startsWith('1 tile · 1 refined'),
+      );
+      await page.click('#removeScan');
+      assert.equal(await page.textContent('#scanStatus'), '');
+      await page.click('#run');
+      await page.waitForSelector('#stop:visible');
+      await page.click('#stop');
+      await page.waitForSelector('#graphics[open]');
+      assert.match(await page.textContent('#results'), /cancelled/);
+      assert.ok(await page.isHidden('#save'));
+      assert.deepEqual(errors, []);
+      console.log('Scan and cancellation passed');
+      return;
+    }
+    if (deviceRun || process.argv.includes('--benchmark')) {
+      await page.click('#settings');
+      if (deviceRun) {
+        await page.selectOption('#frames', '3600');
+      }
+      await page.click('#run');
+      await page.waitForSelector('#graphics[open]', { timeout: 600000 });
+      console.log(await page.textContent('#results'));
+      const pending = page.waitForEvent('download');
+      await page.click('#save');
+      const download = await pending;
+      const data = JSON.parse(
+        require('node:fs').readFileSync(await download.path(), 'utf8'),
+      );
+      assert.equal(data.pacing.frames, deviceRun ? 3600 : 120);
+      if (deviceRun) {
+        assert.equal(data.classification, 'hardware-reported');
+        assert.deepEqual(data.output, [1920, 1080]);
+        console.log(JSON.stringify(data));
+        assert.ok(data.gpuTiming?.samples > 0, 'No GPU timestamps available');
+      } else {
+        assert.equal(data.classification, 'software');
+        assert.equal(data.gpuTiming, null);
+      }
+      assert.equal(data.backend, backend);
+      assert.deepEqual(errors, []);
+      console.log('Benchmark export passed', data.output);
+      return;
+    }
     if (storm) {
       assert.deepEqual(errors, []);
       return;

@@ -16,6 +16,8 @@ Open [Play Glass Tarn](survey.html) with WebGL2 or try the [WebGPU survey](surve
 
 The route streams procedural terrain and instanced foliage under the world streamer's 6 MiB tile budget. This excludes the renderer, static landmarks and GPU targets. Each tile uses detailed spruce branches nearby and simpler crowns in the distance. The renderer checks the bounds of each group, including its maximum wind displacement, before testing individual plants.
 
+Use **Graphics** on the title or pause screen to load a tiled photogrammetry scan, toggle volumetric clouds and indirect light, enable temporal upscaling or run a guided device benchmark. See the [graphics and measurement guide](docs/SURVEY.md) for the scan manifest, comparison links and JSON reports.
+
 ### Compare rendering paths
 
 Use [WebGL2 in rain](survey.html?weather=rain&planar=1) and [WebGPU in rain](survey.html?backend=webgpu&weather=rain&planar=1) to compare the same camera and weather. Omit `weather` for the normal transitions, or lock it to `clear`, `mist`, `rain` or `overcast`. Set `planar=0` to disable the extra reflection pass. The browser console reports the adapter and initial draw counts.

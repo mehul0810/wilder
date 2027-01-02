@@ -379,6 +379,7 @@ void main() {
     float path=waterDepth/sqrt(1.-(1.-pow(clamp(dot(wN,V),0.,1.),2.))/(1.333*1.333));
     vec3 absorb = exp(-vec3(0.32, 0.13, 0.085) * path);
     vec3 waterBody = mix(deepCol, shallowCol, absorb);
+    waterBody += probeLighting(worldPosition)*shallowCol/PI;
 
     // Animated shoreline foam hugging shallow edges
     float foamZone = (1.0 - smoothstep(0.05, 1.85, waterDepth));
@@ -1383,7 +1384,7 @@ export class WebGL2Renderer {
     }
 
     const c = this.camera.pose ?? this.camera;
-    const sun = computeSunState(this.atmosphere.hour ?? 15.2, this.atmosphere.azimuth ?? 232);
+    const sun = computeSunState(this.atmosphere.hour ?? 15.2, this.atmosphere.azimuth ?? 232, this.atmosphere.physicalSky);
     const time = this.atmosphere.time ?? (this.elapsed += 1 / 60);
 
     const fwdX = c.target[0] - c.position[0];

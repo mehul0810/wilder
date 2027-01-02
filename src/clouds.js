@@ -22,7 +22,11 @@ vec3 marchClouds(vec3 background,vec3 ray) {
     float density = cloudDensity(p);
     if(density <= .001) continue;
     float absorbed = 1.-exp(-density*.035*stepSize);
-    float sun = exp(-1.4*cloudDensity(p+uLightDir*40.));
+    // Three midpoint samples of the optical path to the cloud top.
+    float ds=min(80.,(340.-p.y)/max(.12,uLightDir.y)/3.);
+    float tau=0.;
+    for(int j=0;j<3;j++) tau+=cloudDensity(p+uLightDir*((float(j)+.5)*ds));
+    float sun=exp(-.035*ds*tau);
     light += transmission*absorbed*(uSkyHorizon*.42+uLightColor*phase*sun*.22);
     transmission *= 1.-absorbed;
     if(transmission < .01) break;

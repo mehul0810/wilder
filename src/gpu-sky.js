@@ -43,7 +43,12 @@ fn volumeSky(bg:vec3f,d:vec3f,mu:f32)->vec3f{
    let rho=density(p,-frame.weather.w);
    if(rho<=.001){continue;}
    let absorbed=1.-exp(-rho*.035*stepSize);
-   let sun=exp(-1.4*density(p+40.*frame.lightDir.xyz,-frame.weather.w));
+   let ds=min(80.,(340.-p.y)/max(.12,frame.lightDir.y)/3.);
+   var tau=0.;
+   for(var j=0;j<3;j++){
+     tau+=density(p+frame.lightDir.xyz*((f32(j)+.5)*ds),-frame.weather.w);
+   }
+   let sun=exp(-.035*ds*tau);
    sum+=trans*absorbed*(frame.skyHorizon.rgb*.42+frame.lightColor.rgb*phase*sun*.22);
    trans*=1.-absorbed;
    if(trans<.01){break;}

@@ -229,6 +229,7 @@ fn fs(in : VSOut) -> @location(0) vec4<f32> {
       let crest=.5+.5*sin(depth*6.5-t*2.4+cloudNoise(wp*.14+t*.16)*5.);
       let foam=(1.-smoothstep(.05,1.85,depth))*smoothstep(.38,.82,foamNoise*.7+crest*.55)*step(.001,depth);
       col=mix(mix(vec3f(.014,.052,.095),vec3f(.08,.29,.29),through),vec3f(.76,.84,.88),foam);
+      col+=irradiance*vec3f(.08,.29,.29)/3.14159;
     }
     let sky = mix(frame.skyHorizon.rgb,frame.skyZenith.rgb,max(reflect(-v,n).y,0.));
     let glint=pow(clamp(dot(reflect(-v,n),L),0.,1.),180.);
@@ -617,6 +618,7 @@ export class WebGPURenderer {
     const sun = computeSunState(
       this.atmosphere.hour ?? 16.5,
       this.atmosphere.azimuth ?? 232,
+      this.atmosphere.physicalSky,
     );
     const near = 0.25,
       far = this.far;

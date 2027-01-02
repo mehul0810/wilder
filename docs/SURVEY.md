@@ -1,0 +1,44 @@
+# Glass Tarn graphics and device runs
+
+Serve the repository over HTTPS or localhost. Open [WebGL2](../survey.html) or [WebGPU](../survey.html?backend=webgpu). Use **Graphics** before launching or while paused. The first line identifies the renderer, adapter, internal and output sizes and active probe count. On device loss the survey offers a restart or a switch to WebGL2.
+
+## Compare rendering features
+
+- **Reconstruction** selects native rendering, temporal anti-aliasing or 1.5× temporal upscaling. At 1920 × 1080 output the upscaler shades 1280 × 720 and reconstructs at output resolution. The output can itself be scaled by adaptive resolution. History resets on camera cuts, changed settings and scan page replacement. WebGL2 needs floating-point render targets and linear filtering. If unavailable, the view stays native and a requested temporal benchmark stops.
+- **Volumetric clouds** samples 12 points through a 120 m layer. For each occupied point, three samples estimate optical depth toward the sun. Both renderers use the same single-scattering approximation for sunlight and sky endpoints. This uses a sea-level air mass model and three wavelength bands. It omits multiple atmospheric scattering and local altitude corrections. Software adapters start with the cheaper cloud layer.
+- **Indirect lighting** uses 24 probes around Cedar Pier with four diffuse bounces. The cabin blocks light paths between the windows, timber and water. Slowly changing sun and sky inputs are quantized so the solver can reuse its previous result. The solve covers the pier and excludes arbitrary imported geometry. WebGL2 also uses its reflective shadow pass when available.
+
+For repeat comparisons start with [WebGL2](../survey.html?resolve=up&clouds=1&gi=1&weather=clear&planar=1) and [WebGPU](../survey.html?backend=webgpu&resolve=up&clouds=1&gi=1&weather=clear&planar=1). Toggle one setting at a time. URL options include `resolve=native|taa|up`, `clouds=0|1`, `gi=0|1`, `planar=0|1` and `weather=clear|mist|rain|overcast`.
+
+## Stream a photogrammetry scan
+
+Choose one JSON manifest and all referenced GLB or GLB.GZ files together under **Local scan**. The browser reads these files locally. Prepare static, self-contained tiles in Y-up metres, baking transforms into the same coordinate system. Cedar Pier is near (-17, 0, 54). The manifest center controls selection and does not translate a mesh.
+
+```json
+{
+  "tiles": [{
+    "file": "shore.glb.gz",
+    "center": [-17, 1, 54],
+    "radius": 3,
+    "range": 80,
+    "details": [{"file": "shore-near.glb", "range": 30, "minPixels": 64}]
+  }]
+}
+```
+
+The camera requests coarse coverage before projected detail. The panel shows resident and refined tiles and decoded mesh memory. **Unload scan** releases the pages. Scans add visual detail and do not change shoreline collision. The encoded tile budget is 32 MiB, the decoded mesh budget is 96 MiB and each gzip tile can expand to 64 MiB. Textures and driver copies need additional memory. See [scan preparation](REALITY.md#load-a-tiled-scan) for generated levels and file limits.
+
+## Record a device benchmark
+
+1. Choose a renderer and settings. Keep browser zoom, viewport, display refresh, device power mode and scan set consistent between runs. For a baseline unload scans. Record the device model, OS and thermal conditions alongside each report.
+2. Select **Launch** for 120 frames or **Full route** for 3,600. The benchmark freezes adaptive scaling, warms up for 12 frames, then advances the guided simulation by 1/60 second per frame. After docking the camera holds until the sample ends. Changing visibility or window size cancels the run.
+3. Choose **Save JSON**. Compare the internal and output dimensions before comparing timing. The report includes browser, adapter, settings, refresh intervals, frame-time percentiles, stalls, draw counts and peak tile and scan geometry bytes. Sampling includes streaming work. Scans may be at different stages of loading across runs.
+4. Frame pacing includes display scheduling and CPU work. GPU timer samples are asynchronous, can skip busy frames and are reported separately. A browser-reported hardware name is a heuristic. Software and unidentified adapters always return `gpuTiming: null`. A hardware run can also lack timestamps when the browser restricts timer queries. Never infer GPU execution time from FPS.
+
+### Automated checks
+
+Use the [optional Playwright setup](../README.md#verify-the-survey). Append `--webgpu` to change backend.
+
+- `node tools/smoke-survey.cjs --advanced` checks the visible output, reconstruction dimensions, probe count, gzip base tile, projected detail, unload and cancellation. The synthetic GLB verifies the loading path only.
+- `node tools/smoke-survey.cjs --benchmark` runs a software launch and validates the downloaded JSON.
+- `node tools/smoke-survey.cjs --device` uses Chromium without forced SwiftShader flags. It requires a recognized hardware adapter, a 1920 × 1080 output, a full 3,600-frame route and positive GPU timestamp samples. Add `--advanced` for clouds and temporal upscaling. The device check prints the JSON report. A failed hardware or timer check cannot qualify a device.

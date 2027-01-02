@@ -20,11 +20,33 @@ export const TIME_PRESETS = Object.freeze({
   night: 23.0,
 });
 
+// Relative optical path through a sea-level atmosphere (Kasten–Young).
+// Integrate single scattering over equal optical-depth segments. Vertical
+// Rayleigh depths approximate 680, 550 and 440 nm. Aerosol depth is grey.
+export function daylight(sine) {
+  const elevation=Math.asin(clamp(sine,0,1))*180/Math.PI;
+  const mass=1/(clamp(sine,0,1)+.50572*(elevation+6.07995)**-1.6364);
+  const rayleigh=[.046,.11,.265], aerosol=.055;
+  const direct=rayleigh.map(r=>Math.exp(-(r+aerosol)*mass));
+  function scattered(viewMass){
+    return rayleigh.map(r=>{
+      const tau=r+aerosol;
+      let sum=0;
+      for(let i=0;i<8;i++){
+        const f=(i+.5)/8;
+        sum+=Math.exp(-tau*(viewMass*f+mass*(1-f)));
+      }
+      return sum/8*viewMass*(r+.25*aerosol)*2.15;
+    });
+  }
+  return {direct, zenith:scattered(1), horizon:scattered(8)};
+}
+
 /**
  * Compute normalized sun direction, light color, zenith/horizon sky colors, and fog tint
  * for a 24-hour clock time (hours in [0, 24)).
  */
-export function computeSunState(hour = 17.1, azimuthDeg = 232) {
+export function computeSunState(hour = 17.1, azimuthDeg = 232, physical = false) {
   const h = ((hour % 24) + 24) % 24;
   // Sunrise ~6:00, solar noon ~12:00, sunset ~18:00.
   const dayAngle = ((h - 6) / 12) * Math.PI;
@@ -81,6 +103,16 @@ export function computeSunState(hour = 17.1, azimuthDeg = 232) {
 
   // Automatic gentle exposure adaptation (brighter at night, crisp at golden/noon)
   const exposure = mix(2.05, 0.88, smoothstep(-0.08, 0.28, sinE));
+
+  if (physical && sinE>0) {
+    const air=daylight(sinE);
+    const blend=smoothstep(0,.1,sinE);
+    for(let k=0;k<3;k++){
+      lightColor[k]=mix(lightColor[k],sunIntensity*air.direct[k],blend);
+      zenith[k]=mix(zenith[k],air.zenith[k],blend);
+      horizon[k]=mix(horizon[k],air.horizon[k],blend);
+    }
+  }
 
   return {
     hour: h,
