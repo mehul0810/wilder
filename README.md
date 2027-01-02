@@ -6,6 +6,18 @@ Wilder explores a modular, AI-native, hardware-adaptive game engine for browser 
 
 Serve this folder with any static HTTP server and open `index.html`. The reference scene uses Canvas 2D so it remains runnable without a rendering dependency. WebGPU/WebGL2 capability detection is exposed separately; it does not claim either backend is implemented.
 
+## Glass Tarn survey
+
+Open [Play Glass Tarn](survey.html) on a WebGL2 device. Launch at Cedar Pier, follow the arrow to four buoys in order and return to the dock. Stop within 5 m for 1.5 seconds to record each reading. The last leg directs you around the pier before docking.
+
+- Paddle forward or reverse with W/S and turn with A/D. Arrow keys and touch controls also work. Hold Space or Brake to stop.
+- Escape pauses and resumes. Pause also offers a restart at the pier.
+- **Guided tour** steers the same kayak through the same collision and sampling rules. Any steering, paddle or brake input takes over. Times use simulation seconds, so stalls can extend wall-clock duration.
+
+The route streams procedural terrain and instanced foliage under the world streamer's 6 MiB tile budget. This excludes the renderer, static landmarks and GPU targets. Weather changes with the route. Software rendering reduces vegetation, shadow resolution and draw distance and skips planar reflections.
+
+Run `node --test src/survey.test.js` for the complete guided trip and tile lifecycle checks. For the optional Chromium controls check, serve the repository at port 3271, make an external installation of `playwright-core` available through `NODE_PATH`, then run `node tools/smoke-survey.cjs`. Override `CHROMIUM` and `WILDER_URL` as needed. The smoke test uses SwiftShader and does not measure device performance.
+
 ## Reality Lab
 
 See the [four-phase implementation review](docs/ROADMAP.md) for the status of all 20 priorities. Try **Gallery** for glass, **East gallery** for indirect light across rooms, **Walking camera** for temporal reconstruction, **Crossing** for animated motion vectors and **District drive** for streaming. See the [device and recovery tests](docs/REALITY.md) for sustained runs. The [WebGPU comparison](reality.html?backend=webgpu) requires a compatible secure context. In **District drive**, try **Depth culling** and **Texture feedback** independently. Both WebGPU options start off so you can measure their cost on your device.

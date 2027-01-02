@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Glass Tarn · Wilder</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="src/survey.css" />
+  </head>
+  <body>
+    <canvas aria-label="Glass Tarn alpine lake"></canvas>
+    <header>
+      <a href="index.html"
+        ><svg
+          width="44"
+          height="28"
+          viewBox="0 0 44 28"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2.6"
+        >
+          <path d="M2 23 15 5 27 23H2M19 19 29 5 42 23H31" /></svg
+        >WILDER</a
+      ><span id="weather"></span>
+    </header>
+    <main>
+      <small id="tag">FIELD SURVEY &nbsp; / &nbsp; 01</small>
+      <h1>Glass Tarn</h1>
+      <p id="info">Preparing the valley…</p>
+      <div class="row">
+        <button id="launch" disabled>Launch kayak</button
+        ><button id="tour" disabled>Guided tour</button>
+      </div>
+      <p id="help">WASD or arrows to paddle · Space to brake · Esc to pause</p>
+    </main>
+    <section hidden>
+      <div class="gauge">
+        <b id="arrow">↑</b>
+        <div>
+          <small id="progress"></small><strong id="target"></strong
+          ><span id="hint"></span
+          ><progress
+            max="1.5"
+            value="0"
+            aria-label="Station reading"
+          ></progress>
+        </div>
+      </div>
+      <button id="pause">Pause</button>
+      <footer>
+        <div class="pads">
+          <button data-key="ArrowLeft" aria-label="Left">←</button
+          ><button data-key="ArrowRight" aria-label="Right">→</button>
+        </div>
+        <output></output>
+        <div class="pads">
+          <button data-key="ArrowUp" aria-label="Forward">↑</button
+          ><button data-key="ArrowDown" aria-label="Reverse">↓</button
+          ><button data-key="Space">Brake</button>
+        </div>
+      </footer>
+    </section>
+    <script type="module" src="src/survey-app.js"></script>
+  </body>
+</html>
