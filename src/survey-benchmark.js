@@ -40,6 +40,7 @@ export async function measureSurvey({
   progress,
   context,
   next = tick,
+  now = () => performance.now(),
 }) {
   if (![120, 3600].includes(frames))
     throw RangeError('Unsupported survey duration');
@@ -48,10 +49,14 @@ export async function measureSurvey({
   const adaptive = renderer.adaptiveResolution,
     callback = renderer.onGpuSample;
   const intervals = [],
-    samples = [];
-  const sample = (ms) => {
-    if (Number.isFinite(ms) && ms > 0) samples.push(ms);
-  };
+    submission = [],
+    gpuByFrame = new Float64Array(frames);
+  const classification = adapterClass(stats);
+  function summarize(values) {
+    if (!values.length) return null;
+    const { medianMs, p95Ms } = frameStats(values);
+    return { samples: values.length, medianMs, p95Ms };
+  }
   const legs = new Map();
   let leg, initialBatches;
   let peakIdleBytes = 0;
@@ -78,11 +83,20 @@ export async function measureSurvey({
       }
       previous = time;
       if (i === frames) break;
-      renderer.onGpuSample = i >= 0 ? sample : null;
+      // Timestamp readback can arrive several stations later. Capture the
+      // submitting frame index even for synchronous test or driver callbacks.
+      renderer.onGpuSample =
+        i >= 0 && classification === 'hardware-reported'
+          ? (ms) => {
+              if (Number.isFinite(ms) && ms > 0) gpuByFrame[i] = ms;
+            }
+          : null;
       if (i === 0 && renderer.name === 'webgpu') {
         initialBatches = [stats.propAllocations ?? 0, stats.propReuses ?? 0];
       }
+      const start = now();
       const resident = draw(i);
+      const elapsed = now() - start;
       if (renderer.temporalEnabled && !stats.temporal)
         throw Error('Temporal reconstruction unavailable');
       internal ??= [...stats.internalSize];
@@ -91,8 +105,15 @@ export async function measureSurvey({
       if (i >= 0) {
         const name = resident.leg ?? 'Route';
         if (!legs.has(name))
-          legs.set(name, { intervals: [], pageUploads: 0, groupChanges: 0 });
+          legs.set(name, {
+            intervals: [],
+            indices: [],
+            pageUploads: 0,
+            groupChanges: 0,
+          });
         leg = legs.get(name);
+        leg.indices.push(i);
+        submission.push(elapsed);
         leg.pageUploads += resident.pageUploads ?? 0;
         leg.groupChanges += resident.groupChanges ?? 0;
         peakIdleBytes = Math.max(peakIdleBytes, stats.idlePropBytes ?? 0);
@@ -118,9 +139,9 @@ export async function measureSurvey({
     if (queued && !(await queued)) throw Error('GPU submission failed');
     renderer.pollGpuQueries?.();
     signal.throwIfAborted();
-    const classification = adapterClass(stats);
+    const gpuSamples = Array.from(gpuByFrame).filter(Boolean);
     return {
-      scene: 'glass-tarn-v6',
+      scene: 'glass-tarn-v7',
       created: new Date().toISOString(),
       ...context,
       backend: renderer.name,
@@ -135,9 +156,13 @@ export async function measureSurvey({
       pacing: pacingStats(intervals),
       legs: Array.from(
         legs,
-        ([name, { intervals, pageUploads, groupChanges }]) => ({
+        ([name, { intervals, indices, pageUploads, groupChanges }]) => ({
           name,
           ...frameStats(intervals),
+          submissionTiming: summarize(indices.map((i) => submission[i])),
+          gpuTiming: summarize(
+            indices.map((i) => gpuByFrame[i]).filter(Boolean),
+          ),
           pageUploads,
           groupChanges,
         }),
@@ -156,14 +181,8 @@ export async function measureSurvey({
       peakPages,
       peakTileBytes: peakBytes,
       peakScanGeometryBytes: peakScans,
-      gpuTiming:
-        classification === 'hardware-reported' && samples.length
-          ? {
-              samples: samples.length,
-              medianMs: frameStats(samples).medianMs,
-              p95Ms: frameStats(samples).p95Ms,
-            }
-          : null,
+      submissionTiming: summarize(submission),
+      gpuTiming: summarize(gpuSamples),
     };
   } finally {
     renderer.adaptiveResolution = adaptive;

@@ -5,7 +5,11 @@ import { sphereMesh, planeMesh } from './mesh.js';
 import { nodeMatrix } from './math3d.js';
 import { stations } from './survey.js';
 import { WorldStreamer, buildHeightmapRGBA } from './world.js';
-import { createPropArchetypes, createSpruceMesh } from './props.js';
+import {
+  createPropArchetypes,
+  createSpruceMesh,
+  createReedMesh,
+} from './props.js';
 import { tarn } from './tarn.js';
 
 export function landscape(scene, renderer, range = 'auto') {
@@ -194,6 +198,49 @@ export function boathouse(scene) {
     box(lamp, light, -11.34, 1.41, z, 0.15, 0.34, 0.15);
     box(metal, dark, -11.34, 1.04, z, 0.1, 0.7, 0.1);
   }
+  // Moored planting beds stay inside the pier's exclusion rectangle.
+  const clumps = [];
+  for (const z of [50.5, 54, 57.5]) {
+    box(cedar, dark, -12.21, 0.06, z, 1.32, 0.21, 2.94);
+    for (const side of [-1, 1]) {
+      box(cedar, wood, -12.21 + side * 0.61, 0.2, z, 0.1, 0.12, 2.94);
+      box(cedar, wood, -12.21, 0.2, z + side * 1.42, 1.12, 0.12, 0.1);
+    }
+    for (let i = 0; i < 10; i++) {
+      const vigor = 0.64 + 0.17 * Math.sin(i * 4 + z);
+      clumps.push(
+        -12.21 + (i % 2 ? -0.27 : 0.27),
+        0.2,
+        z + (Math.floor(i / 2) - 2) * 0.54,
+        vigor,
+        i * 2.4,
+        0.84 + vigor * 0.3,
+        0.85 + 0.2 * vigor,
+        0.76,
+      );
+    }
+  }
+  const mesh = createReedMesh(),
+    instances = new Float32Array(clumps);
+  const windAmp = 0.34;
+  scene.add({
+    mesh,
+    instances,
+    staticInstances: true,
+    staticBounds: true,
+    material: {
+      name: 'Pier reeds',
+      foliage: true,
+      roughnessFactor: 0.78,
+      windAmp,
+      baseColorFactor: [1, 1, 1, 1],
+    },
+    bounds: instanceBounds(
+      mesh,
+      instances,
+      windAmp * WEATHER_PRESETS.rain.windSpeed,
+    ),
+  });
   flush();
   const globe = sphereMesh(10, 18),
     beacons = [];

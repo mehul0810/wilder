@@ -1,7 +1,9 @@
+import {cloudTransmission} from './clouds.js';
+import {frameBytes,packetCount} from './lake-interaction.js';
 import {canopyWind} from './canopy-wind.js';
 import {streamBudget} from './render-quality.js';
 import {rainShader,rainPass} from './gpu-rain.js';
-import {bedrock} from './alpine.js';
+import {bedrock,scree} from './alpine.js';
 import {waterOptics,lakeDepth} from './water-optics.js';
 import {GpuScanSelector} from './scan-projection.js';
 import {scattering} from './surface-scattering.js';
@@ -43,6 +45,7 @@ struct FrameUniforms {
   eye : vec4<f32>,
   weather : vec4f,
   wake : vec4f,
+  ripples: array<vec4f,${packetCount}>,
 };
 struct ModelUniforms {
   model : mat4x4<f32>,
@@ -63,7 +66,7 @@ struct ModelUniforms {
 @group(2) @binding(5) var occlusionMap: texture_2d<f32>;
 ${virtualGPU}
 ${shoreGPU}
-${waterOptics}
+${waterOptics('frame.ripples')}
 ${lakeDepth}
 ${gridGPU}
 ${roomGPU}
@@ -167,6 +170,7 @@ fn fs(in : VSOut) -> @location(0) vec4<f32> {
     albedo=mix(albedo*(1.-.27*wet),vec3f(.85,.89,.95),frost);
     mr.x=mix(mix(.89,.21,max(shoreline,wet)),.86,frost);
     ao*=.72+.28*grain;
+    ${scree(true)}
   }
   if(obj.surface.z==7.){
     let mineral=shoreSample(in.worldPos.xz+in.worldPos.yy*.45);
@@ -206,7 +210,8 @@ fn fs(in : VSOut) -> @location(0) vec4<f32> {
   let diffuse=(1.-F)*albedo*(1.-mr.y);
   let reflected=reflect(-V,N);
   let env=roomRadiance(in.worldPos,reflected,mr.x,mix(frame.skyHorizon.rgb,frame.skyZenith.rgb,max(reflected.y,0.)));
-  let lit=sunlight(in.worldPos,ndl);
+  ${cloudTransmission(true)}
+  let lit=sunlight(in.worldPos,ndl)*sunThrough;
   var col=diffuse*amb*ao+f0*mix(env,amb,mr.x)*(.72+.28*ao)+lit*(diffuse/3.14159+D*G*F)*frame.lightColor.rgb*ndl+emission;
   ${scattering(true)}
   col+=albedo*obj.fabric.x*pow(1.-min(nv,1.),5.)*frame.lightColor.rgb*lit;
@@ -423,7 +428,7 @@ export class WebGPURenderer {
       this.pipeline.getBindGroupLayout(2),
     );
     this.frameBuffer = this.device.createBuffer({
-      size: 16 * 4 + 7 * 16,
+      size: frameBytes,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
     this.rain=await rainPass(this.device,module,this.frameBuffer);
@@ -638,7 +643,8 @@ export class WebGPURenderer {
     this.renderStats.probes=probe ? probe.count : 0
     dev.queue.writeBuffer(this.roomBuffer,0,scene.room??emptyRoom)
     dev.queue.writeBuffer(this.probeBuffer,0,probe?probe.sample(sun.activeLightDir,sun.lightColor.map(c=>c*(this.atmosphere.sunDim??1)),true,scene.probeBlockers,scene.lamps,sun.zenith):darkGrid)
-    const frameData = new Float32Array(44);
+    const frameData = new Float32Array(frameBytes/4);
+    if(scene.ripples)frameData.set(scene.ripples,44);
     if(scene.wake)frameData.set(scene.wake,40);
     frameData.set(vp, 0);
     this.renderStats.softShadows = this.softShadows || detail?.mode === 'ultra';

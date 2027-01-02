@@ -1,3 +1,4 @@
+import { emitRipple, packetCount } from './lake-interaction.js';
 import { surveyCamera, trackingStep } from './survey-camera.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -222,4 +223,53 @@ test('wide terrain spans the outer ridge and releases stale vegetation on long t
   } finally {
     world.dispose();
   }
+});
+
+test('paddle waves retain their world position through a turn and age out at rest', () => {
+  const s = launch();
+  s.speed = 4;
+  emitRipple(s);
+  const first = s.trail.points.slice(0, 4);
+  s.yaw = Math.PI / 2;
+  s.elapsed = 0.1;
+  emitRipple(s);
+  assert.equal(s.trail.next, 1);
+  s.elapsed = 0.4;
+  s.x += 2;
+  emitRipple(s);
+  assert.deepEqual(s.trail.points.slice(0, 4), first);
+  assert.equal(s.trail.next, 2);
+  assert.equal(s.trail.points[4], s.x);
+  for (let i = 2; i < 30; i++) {
+    s.elapsed = i * 0.4;
+    emitRipple(s);
+  }
+  assert.equal(s.trail.points.length, 4 * packetCount);
+  assert.equal(s.trail.next, 0);
+  s.speed = 0;
+  s.elapsed += 3;
+  emitRipple(s);
+  assert.equal(s.trail.next, 0);
+  for (let i = 2; i < s.trail.points.length; i += 4)
+    assert.ok(s.elapsed - s.trail.points[i] > 2.4);
+  assert.equal(launch().trail, undefined);
+});
+
+test('pier reeds sit outside the launch path and within wake reach', () => {
+  const scene = new Scene();
+  boathouse(scene);
+  const reeds = [...scene.entities.values()].find(
+    (e) => e.material.name === 'Pier reeds',
+  );
+  assert.equal(reeds.instances.length, 30 * 8);
+  const state = launch();
+  run(state, 20, { guided: true });
+  assert.ok(state.speed > 3);
+  let nearest = Infinity;
+  for (let i = 0; i < reeds.instances.length; i += 8) {
+    const [x, , z] = reeds.instances.subarray(i, i + 3);
+    assert.ok(!navigable(x, z));
+    nearest = Math.min(nearest, Math.hypot(x - state.x, z - state.z));
+  }
+  assert.ok(nearest < 7.5);
 });

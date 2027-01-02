@@ -1,3 +1,4 @@
+import {packetCount} from './lake-interaction.js';
 import {waterOptics} from './water-optics.js';
 import { GpuTemporal } from './gpu-temporal.js';
 import {lensGPU} from './cinematic.js';
@@ -11,7 +12,7 @@ const shader = `
 @group(0) @binding(4) var depthMap: texture_depth_2d;
 @group(0) @binding(8) var markers:texture_2d<f32>;
 @group(0) @binding(6) var mirrorMap:texture_2d<f32>;
-struct Camera { vp:mat4x4f, light:vec4f, tint:vec4f, zenith:vec4f, horizon:vec4f, eye:vec4f, weather:vec4f, wake:vec4f }
+struct Camera { vp:mat4x4f, light:vec4f, tint:vec4f, zenith:vec4f, horizon:vec4f, eye:vec4f, weather:vec4f, wake:vec4f, ripples:array<vec4f,${packetCount}> }
 @group(0) @binding(5) var<uniform> camera:Camera;
 
 // Match the mesh pass's perspective near/far planes and wave normals.
@@ -19,7 +20,7 @@ fn distanceAt(pixel:vec2i)->f32{
   let depth=textureLoad(depthMap,pixel,0);
   return options.z/(1.-depth*(1.-options.z/options.w));
 }
-${waterOptics}
+${waterOptics('camera.ripples')}
 fn reflectSurface(uv:vec2f,base:vec3f,wet:bool)->vec3f{
   let size=vec2f(textureDimensions(markers));
   let ndc=uv*vec2f(2.,-2.)+vec2f(-1.,1.);

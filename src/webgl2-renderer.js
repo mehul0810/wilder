@@ -1,6 +1,7 @@
+import {packetCount,calmWater} from './lake-interaction.js';
 import {canopyWind} from './canopy-wind.js';
 import {waves} from './water-optics.js';
-import {bedrock} from './alpine.js';
+import {bedrock,scree} from './alpine.js';
 import {scattering} from './surface-scattering.js';
 import {volumeFog} from './volume-fog.js';
 import {lensFrame} from './cinematic.js';
@@ -16,7 +17,7 @@ import { InstanceVisibility } from './instance-visibility.js';
 import { localLight } from './local-light.js';
 import { reflectedView, waterRegion, croppedFrustum } from './planar-water.js';
 import {buildSnappedLightVP} from './shadow-camera.js';
-import { cloudVolume } from './clouds.js';
+import { cloudVolume, cloudDensityGL, cloudTransmission } from './clouds.js';
 import { intersectsBoxFrustum, intersectsFrustum } from './frustum.js';
 import { lighting } from './lighting.js';
 import { uploadPanorama } from './environment.js';
@@ -108,7 +109,8 @@ void main() {
   }
 }`;
 
-const windPosition = `vec3 propPosition(float time,float speed,float ca,float sa){
+const windPosition = `uniform vec4 wake;
+vec3 propPosition(float time,float speed,float ca,float sa,vec4 hull){
   vec3 local = vec3(position.x*ca-position.z*sa,position.y,position.x*sa+position.z*ca)*instPosScale.w;
   if(uWindAmp > .001){
     ${canopyWind(false)}
@@ -154,6 +156,7 @@ in vec3 previousPosition;
 uniform mat4 previousMVP;
 out vec4 previousClip;
 uniform vec3 previousWind;
+uniform vec4 previousWake;
 
 ${windPosition}
 void main() {
@@ -166,10 +169,10 @@ void main() {
     float rot = instRotTint.x;
     float ca = cos(rot);
     float sa = sin(rot);
-    worldP = vec4(propPosition(uTime,uWindSpeed,ca,sa),1.);
+    worldP = vec4(propPosition(uTime,uWindSpeed,ca,sa,wake),1.);
     previousClip = vec4(0.);
     if (previousWind.z > .5) {
-      previousClip = previousMVP * vec4(propPosition(previousWind.x,previousWind.y,ca,sa),1.);
+      previousClip = previousMVP * vec4(propPosition(previousWind.x,previousWind.y,ca,sa,previousWake),1.);
     }
     nLocal = vec3(normal.x * ca - normal.z * sa, normal.y, normal.x * sa + normal.z * ca);
     vColor *= instRotTint.yzw;
@@ -223,6 +226,7 @@ uniform float occlusionStrength;
 uniform int uSurfaceMode; // 0 = standard PBR, 1 = procedural terrain, 2 = animated water, 3 = stone, 4 = timber
 uniform float uWaterLevel;
 uniform vec4 wake;
+uniform vec4 ripples[${packetCount}];
 uniform bool uMirrored;
 uniform bool uPlanar;
 uniform float uWindSpeed;
@@ -347,6 +351,7 @@ float triplanarFbm(vec3 wp, vec3 N, float scale) {
   return fx * w.x + fy * w.y + fz * w.z;
 }
 
+${cloudDensityGL}
 void main() {
   if (uMirrored && worldPosition.y < uWaterLevel + 0.001) discard;
   if (uUseDither && vFade < bayer4(gl_FragCoord.xy)) discard;
@@ -359,6 +364,7 @@ void main() {
   vec3 V = normalize(eye - worldPosition);
   vec3 L = normalize(uLightDir);
   vec3 N = normalize(worldNormal);
+  ${cloudTransmission(false)}
   vec3 effLightColor = uLightColor * uSunDim;
   float dist = length(eye - worldPosition);
 
@@ -406,7 +412,7 @@ void main() {
     vec3 H = normalize(V + L);
     float spec = pow(max(dot(wN, H), 0.0), 280.0) * 6.5;
     float broad = pow(max(dot(wN, H), 0.0), 32.0) * 0.22;
-    float sh = visibility(wN, L);
+    float sh = visibility(wN, L)*sunThrough;
     vec3 color = mix(waterBody, refl, clamp(fresnel * 1.08, 0.08, 0.96))
       + effLightColor * (spec + broad) * sh;
     color = mix(color, foamCol, foam * 0.72);
@@ -489,6 +495,7 @@ void main() {
     rough = mix(rough, 0.34 + fine * 0.16, snowMask);
     rough = mix(rough, 0.22, wet * (1.0 - snowMask));
     metal = 0.0;
+    ${scree(false)}
   } else {
     if (uSurfaceMode == 4) {
       // World scale grain for upright boards. Fade fine features beyond
@@ -553,7 +560,7 @@ void main() {
   albedo=mix(albedo,vec3(.82,.87,.96),snowCover);
   rough=mix(rough,.68,snowCover);
   vec3 bounced = localIrradiance(worldPosition, N, L, ao);
-  float sh = visibility(N, L);
+  float sh = visibility(N, L)*sunThrough;
   if(indoor)ao*=contact(worldPosition,N);
   vec3 color = shadeEx(N, V, L, effLightColor, albedo, metal, rough, sh, ao) + emission;
   vec3 indirect = useBounce ? incidentBounce(N) * ao : bounced * .35;
@@ -602,7 +609,7 @@ void main() {
   diffuseColor = diffuse * (uHasColor ? color : vec3(1.));
   if (uInstanced) {
     float rot = instRotTint.x;
-    surface = propPosition(uTime,uWindSpeed,cos(rot),sin(rot));
+    surface = propPosition(uTime,uWindSpeed,cos(rot),sin(rot),wake);
     diffuseColor *= instRotTint.yzw;
   } else {
     surface = (model * vec4(position,1.)).xyz;
@@ -743,11 +750,11 @@ export class WebGL2Renderer {
       'occlusionMap', 'occlusionStrength', 'useBounce', 'softShadows', 'lightToWorld', 'shadowSpan', 'fluxMap',
       'opaqueColor','opaqueDepth','opticsVP','optics','fabric',
       'tableCapture','motionGroup','uMirrored', 'uPlanar', 'uReflection', 'uPixelSize',
-      'room[0]','probes[0]','pageAtlas','facadeId','uSnowDepth','uSurfaceMode', 'uWaterLevel', 'wake', 'uFoliageWrap', 'uWetness', 'uSunDim',
+      'room[0]','probes[0]','pageAtlas','facadeId','uSnowDepth','uSurfaceMode', 'uWaterLevel', 'wake','ripples[0]', 'previousWake', 'uFoliageWrap', 'uWetness', 'uSunDim',
       'uAlphaCutoff', 'uNormalScale', 'uSnowCap','uShaftFog', 'uApplyFog', 'uUseDither',
       'uSunDir', 'uLightDir', 'uLightColor', 'uSkyZenith', 'uSkyHorizon',
       'uGroundBounce', 'uDayFactor', 'uHorizonGlow', 'uNightFactor',
-      'uCloudCover', 'uFogDensity',
+      'uCloudCover', 'uFogDensity','uVolume',
     ]) {
       this.locations[name] = gl.getUniformLocation(this.program, name);
     }
@@ -772,7 +779,7 @@ export class WebGL2Renderer {
 
     this.depthLocations = {
       color: gl.getAttribLocation(this.depthProgram, 'color'),
-      ...Object.fromEntries(['capture','diffuse','uHasColor','uTime','uWindAmp','uWindSpeed']
+      ...Object.fromEntries(['wake','capture','diffuse','uHasColor','uTime','uWindAmp','uWindSpeed']
         .map(name => [name, gl.getUniformLocation(this.depthProgram, name)])),
       position: gl.getAttribLocation(this.depthProgram, 'position'),
       instPosScale: gl.getAttribLocation(this.depthProgram, 'instPosScale'),
@@ -1102,6 +1109,8 @@ export class WebGL2Renderer {
     gl.polygonOffset(1.8, 3.0);
     gl.useProgram(this.depthProgram);
     gl.uniform1i(this.depthLocations.capture, target.flux ? 1 : 0);
+    if(scene.wake)gl.uniform4fv(this.depthLocations.wake,scene.wake);
+    else gl.uniform4f(this.depthLocations.wake,0,0,0,0);
     gl.uniform1f(this.depthLocations.uTime, time);
     gl.uniform1f(this.depthLocations.uWindSpeed, this.atmosphere.windSpeed ?? 1);
     gl.uniformMatrix4fv(this.depthLocations.lightViewProjection, false, matrix);
@@ -1195,6 +1204,7 @@ export class WebGL2Renderer {
     gl.uniform1i(this.locations.softShadows, this.renderStats.softShadows ? 1 : 0);
     gl.uniform2f(this.locations.shadowSpan, 2 * nearExtent, 2 * nearDepth);
     if (flux) gl.uniformMatrix4fv(this.locations.lightToWorld, false, invertMat4(lightVP0));
+    gl.uniform1i(this.locations.uVolume,this.atmosphere.volumetric?1:0);
     gl.uniform1i(this.locations.uMirrored, mirrored);
     gl.uniform1i(this.locations.uPlanar, 0);
     gl.uniform1i(this.locations.tableCapture,tabletop);
@@ -1208,6 +1218,7 @@ export class WebGL2Renderer {
     gl.uniform3fv(this.locations.eye, eye);
     gl.uniform1i(this.locations.shadowsEnabled, this.shadows && this.shadowCascades ? 1 : 0);
     gl.uniform1f(this.locations.uWindSpeed, this.atmosphere.windSpeed ?? 1.0);
+    gl.uniform4fv(this.locations['ripples[0]'],scene.ripples??calmWater);
     if(scene.wake) gl.uniform4fv(this.locations.wake,scene.wake);
     else gl.uniform4f(this.locations.wake,0,0,0,0);
     gl.uniform1f(this.locations.uWaterLevel, mirrored && scene.tableMirror ? scene.tableMirror.min[1] : this.atmosphere.waterLevel ?? 0.0);
@@ -1242,6 +1253,7 @@ export class WebGL2Renderer {
     let instances = 0;
     const candidates = scene.visible?.(viewProjection) ?? [...scene.entities.values()];
     let culled = scene.entities.size - candidates.length;
+    const priorHull=nextModels && scene.wake?.slice();
     const waterEntities = [];
     const blendEntities = [];
 
@@ -1273,10 +1285,12 @@ export class WebGL2Renderer {
         const m = this.bindGeometry(e.mesh, this.locations, batch?.visible ?? e.instances);
         const old = nextModels && this.post.models.get(e);
         if (old && old.instances === e.instances && old.mesh === e.mesh) {
+          if(old.hull) gl.uniform4fv(this.locations.previousWake,old.hull);
+          else gl.uniform4f(this.locations.previousWake,0,0,0,0);
           gl.uniform3f(this.locations.previousWind,old.time,old.speed,1);
           gl.uniformMatrix4fv(this.locations.previousMVP,false,this.post.previousVP);
         } else gl.uniform3f(this.locations.previousWind,0,0,0);
-        nextModels?.set(e,{instances:e.instances,mesh:e.mesh,time,speed:this.atmosphere.windSpeed??1});
+        nextModels?.set(e,{hull:priorHull,instances:e.instances,mesh:e.mesh,time,speed:this.atmosphere.windSpeed??1});
         gl.uniform1i(this.locations.uInstanced, 1);
         gl.uniform1i(this.locations.uHasColor, m.color ? 1 : 0);
         gl.uniform1i(this.locations.uSurfaceMode, mode);

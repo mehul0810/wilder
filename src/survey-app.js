@@ -1,3 +1,4 @@
+import { emitRipple } from './lake-interaction.js';
 import { surveyCamera, trackingStep } from './survey-camera.js';
 import { kayakWake } from './water-optics.js';
 import { lakeLight } from './lake-light.js';
@@ -57,6 +58,7 @@ function view() {
       : { position: [-21, 2.45, 66], target: [-13, 4, 42], fov: 54 },
   );
   animate(state, t, aboard);
+  scene.ripples = aboard ? state.trail?.points : null;
   scene.wake = kayakWake(state, aboard, scene.wake);
   Object.assign(atmosphere, weather.current, {
     hour: 7.6 + Math.min(t / 45, 2),
@@ -205,6 +207,7 @@ function bind() {
 }
 function stepEnvironment(dt) {
   trackingStep(state, dt);
+  emitRipple(state);
   weather.setPreset(fixedWeather ?? stations[state.index]?.weather ?? 'clear');
   weather.update(dt, true);
 }

@@ -1,5 +1,5 @@
 // Single-scattering approximation in a 120 m slab. Lengths are world meters.
-export const cloudVolume = `
+export const cloudDensityGL = `
 float cloudDensity(vec3 p) {
   float h = (p.y-220.)/120.;
   float envelope = smoothstep(0.,.25,h)*(1.-smoothstep(.55,1.,h));
@@ -8,6 +8,8 @@ float cloudDensity(vec3 p) {
               + skyNoise(xz*6.3-h*2.)*.1;
   return envelope*smoothstep(.83-.56*uCloudCover,.98-.4*uCloudCover,field);
 }
+`;
+export const cloudVolume = `${cloudDensityGL}
 vec3 marchClouds(vec3 background,vec3 ray) {
   if (ray.y <= .025 || uCloudCover <= .01 || uEye.y >= 340.) return background;
   float start = max(0.,(220.-uEye.y)/ray.y);
@@ -33,3 +35,20 @@ vec3 marchClouds(vec3 background,vec3 ray) {
   }
   return mix(background,light+background*transmission,smoothstep(.025,.16,ray.y));
 }`;
+
+// Project the direct light through the same drifting density field as the sky.
+export function cloudTransmission(gpu) {
+  const f = gpu ? 'let' : 'float',
+    v = gpu ? 'vec3f' : 'vec3';
+  const pos = gpu ? 'in.worldPos' : 'worldPosition';
+  const sample = gpu
+    ? 'density(cloudPoint,-frame.weather.w)'
+    : 'cloudDensity(cloudPoint)';
+  return `
+ ${gpu ? 'var' : 'float'} sunThrough=1.;
+ if(${gpu ? 'frame.weather.w<-.01' : 'uVolume'} && L.y>.025 && ${pos}.y<220.){
+  ${gpu ? 'let' : v} cloudPoint=${pos}+L*((275.-${pos}.y)/L.y);
+  ${f} tau=${sample}*1.9/max(.28,L.y);
+  sunThrough=mix(1.,max(.23,exp(-tau)),smoothstep(.025,.14,L.y));
+ }`;
+}

@@ -233,6 +233,7 @@ export function surveyControls({
             report.classification,
             report.pacing.meanFps.toFixed(1) + ' FPS',
             report.pacing.p95Ms.toFixed(1) + ' ms p95',
+            report.submissionTiming.p95Ms.toFixed(2) + ' ms submission p95',
             report.gpuTiming
               ? report.gpuTiming.medianMs.toFixed(2) + ' ms median GPU'
               : 'No verified GPU timing',

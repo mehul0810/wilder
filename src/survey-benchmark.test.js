@@ -152,3 +152,37 @@ test('WebGPU instance pool report excludes allocations during warmup', async () 
     peakIdleBytes: 119,
   });
 });
+
+test('late timer samples stay with the submitting leg and exclude warmup', async () => {
+  const { args, renderer } = fixture();
+  renderer.renderStats.gpu = 'Intel Iris';
+  const pending = [];
+  let time = 0;
+  args.now = () => time;
+  args.draw = (i) => {
+    const leg = i < 40 ? 'West' : 'East';
+    time += i < 0 ? 500 : leg === 'West' ? 3 : 6;
+    const sample = renderer.onGpuSample;
+    if (sample) pending.push(() => sample(leg === 'West' ? 7 : 9));
+    if (i === 119) pending.reverse().forEach((fn) => fn());
+    return { leg, chunksLoaded: 2, residentBytes: 100, scanBytes: 0 };
+  };
+  const r = await measureSurvey(args);
+  assert.deepEqual(r.submissionTiming, { samples: 120, medianMs: 6, p95Ms: 6 });
+  assert.deepEqual(
+    r.legs.map((l) => [
+      l.name,
+      l.submissionTiming.p95Ms,
+      l.gpuTiming.samples,
+      l.gpuTiming.medianMs,
+    ]),
+    [
+      ['West', 3, 40, 7],
+      ['East', 6, 80, 9],
+    ],
+  );
+  renderer.renderStats.software = true;
+  const software = await measureSurvey(args);
+  assert.equal(software.gpuTiming, null);
+  assert.ok(software.legs.every((l) => l.gpuTiming === null));
+});

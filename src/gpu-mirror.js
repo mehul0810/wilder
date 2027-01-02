@@ -1,3 +1,4 @@
+import {frameBytes} from './lake-interaction.js';
 import { croppedFrustum, reflectedView, waterRegion } from './planar-water.js';
 import { intersectsFrustum } from './frustum.js';
 import { multiplyMat4, transform } from './math3d.js';
@@ -10,7 +11,7 @@ export class PoolCapture {
     this.pipeline = pipeline;
     this.sky = sky;
     this.frame = device.createBuffer({
-      size: 176,
+      size: frameBytes,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
     this.skyBind = device.createBindGroup({
