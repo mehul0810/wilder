@@ -131,14 +131,26 @@ function draw() {
   });
   sky.shaftFog = $('shaftFog').checked;
   if (scans) {
-    scans.update(camera.position);
+    scans.update(camera.position, {
+      target,
+      fov: camera.fov,
+      width: canvas.width,
+      height: canvas.height,
+    });
     $('scanStatus').textContent =
       scans.pages.size +
-      ' scan tiles · ' +
+      (scans.pages.size === 1 ? ' scan tile · ' : ' scan tiles · ') +
       (scans.bytes / 1048576).toFixed(1) +
       ' MiB encoded · ' +
       (scans.geometryBytes / 1048576).toFixed(1) +
       ' MiB mesh ' +
+      (scans.projected
+        ? '· ' +
+          (scans.mode ?? 'pending') +
+          ' LOD · ' +
+          scans.refined +
+          ' refined '
+        : '') +
       (scans.error ?? '');
   }
   const weather = $('weather').value;
@@ -572,10 +584,15 @@ async function start() {
     try {
       const tiles = await scanTiles(files);
       if (epoch !== generation) return;
-      const stream = new ScanStream(scene, renderer, tiles, () => {
-        renderer.post?.invalidateHistory?.();
-        refresh();
-      });
+      const stream = new ScanStream(
+        scene,
+        renderer,
+        tiles,
+        (changed = true) => {
+          if (changed) renderer.post?.invalidateHistory?.();
+          refresh();
+        },
+      );
       unloadScan();
       scans = stream;
       $('run').disabled = true;

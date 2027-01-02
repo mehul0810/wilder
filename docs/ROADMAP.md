@@ -18,7 +18,7 @@
 | Priority | Available now | Remaining work |
 | --- | --- | --- |
 | 7. Backend coverage | [WebGPU comparison](../reality.html?backend=webgpu) shares the virtual detail cache, spatial probes, animation, weather state and clearcoat. | Match WebGL2 refraction, solar flux capture and particles. Test more browsers. |
-| 8. Geometry streaming | Projected error and frustum tests select procedural facade clusters. WebGPU compacts instances of up to four shared meshes. WebGL2 batches by lot. CPU selection budgets 144 KiB. Local GLB tiles stream by proximity with up to six authored detail replacements and a coarse coverage budget. | Build offline hierarchies for imported meshes, add GPU selection and smooth transitions. |
+| 8. Geometry streaming | Projected error and frustum tests select procedural facade clusters. WebGPU compacts instances of up to four shared meshes. WebGL2 batches by lot. CPU selection budgets 144 KiB. Local GLB tiles stream by proximity with up to six authored detail replacements and a coarse coverage budget. Optional sphere bounds and pixel thresholds drive WebGPU detail selection with CPU fallback. | Build offline hierarchies for imported meshes and smooth transitions. |
 | 9. Texture streaming | A GPU page table maps three levels of facade detail into 64 reusable tiles. WebGPU generates procedural texels in compute and optionally prioritizes sampled pages. Missing pages fall back to coarser levels and then the base map. | Compressed file-backed tiles, filtering across levels and large asset tests. |
 | 10. Visibility | WebGPU compute compacts balcony posts and vegetation for indirect draws. Static building bounds enter the spatial index. WebGPU can reject occluded instances before drawing. | Measure the cost of the optional same-frame WebGPU depth hierarchy on dense scenes. |
 | 11. Resource budgets | Reports distinguish the base lot estimate, cluster payloads and detail atlas. Context recovery rebuilds each cache. | Measure CPU staging, driver padding, shadows, history and peak device memory. |
@@ -130,3 +130,7 @@ Linux Chromium 156 with SwiftShader ran the same 4 × 4 RGBA16F test against v14
 | Both at depth 1 with incompatible chroma | 0.680 | 0.250 |
 
 Run `node tools/smoke-gpu.cjs` with the [browser test setup](REALITY.md#repeatable-graphics-recovery-test). The depth filter uses four explicit history reads in place of one hardware-filtered sample. It reuses the current colour in the variance calculation and allocates no extra targets. Measure bandwidth and frame pacing on physical devices before drawing performance conclusions. The fixture isolates an edge case. Full-scene temporal accuracy still needs reference sequences.
+
+### Imported geometry selection
+
+Linux Chromium 156 with SwiftShader matched CPU detail masks for 67 synthetic tiles across two camera views. The first view requested detail for 35 tiles and the second for 12. The fixture includes six levels, a partial compute workgroup and a turn across the scene. [Local scan](REALITY.md#load-a-tiled-scan) exercises file loading and replacement separately. Hardware cost and visual transitions on large scanned assets remain unmeasured.

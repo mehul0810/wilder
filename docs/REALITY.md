@@ -66,16 +66,24 @@ The furnishings use nine static batches and 8,648 triangles. Rounded edges and t
 
 ### Load a tiled scan
 
-Under **Local scan**, select a JSON manifest and all its self-contained GLB tiles together. Use either `.glb` or `.glb.gz` filenames in the manifest, including detail levels. Gzip requires browser support for DecompressionStream. Each compressed page may expand to at most 64 MiB. The default 96 MiB mesh budget counts unique backing buffers for committed vertex and index data within each page. Budget checks happen after decode and before upload. An oversized detail can fall back to its coarse mesh. Moving away from other resident pages can free space for another attempt. Bake every tile into the same Y-up metre coordinate system as the scene. The center and range control residency only. For example, these two tiles load near the lounge and street cameras respectively.
+Under **Local scan**, select a JSON manifest and all its self-contained GLB tiles together. Use either `.glb` or `.glb.gz` filenames in the manifest, including detail levels. Gzip requires browser support for DecompressionStream. Each compressed page may expand to at most 64 MiB. The default 96 MiB mesh budget counts unique backing buffers for committed vertex and index data within each page. Budget checks happen after decode and before upload. An oversized detail can fall back to its coarse mesh. Moving away from other resident pages can free space for another attempt. Bake every tile into the same Y-up metre coordinate system as the scene. The center and range control residency. An optional bounding sphere controls projected detail. For example, these two tiles load near the lounge and street cameras respectively.
 
 ```json
 {"tiles":[
-  {"file":"table.glb","center":[0,1,-4],"range":6,"details":[{"file":"table-near.glb","range":3}]},
+  {"file":"table.glb","center":[0,1,-4],"range":6,"radius":0.25,"details":[{"file":"table-near.glb","range":3,"minPixels":48}]},
   {"file":"curb.glb","center":[-12,2,13],"range":12}
 ]}
 ```
 
 Each optional `details` list accepts up to six replacement GLBs in decreasing range order. Give each level a unique filename and identical world placement. Coarse coverage takes priority, then nearer tiles get the remaining budget. A loaded detail level stays eligible for another 10% of its range to limit camera jitter. The previous mesh remains visible during preparation. Failed levels are skipped until reimport.
+
+To request screen-size selection, set `radius` in metres to enclose all versions of a tile around `center`. Give each detail a positive `minPixels` in strictly increasing order. Omit both fields for the original distance-only policy. A projected tile loads its base first. Its replacements must pass both the distance limit and the screen-size test. The base remains available outside the main view while the tile is in range and fits the budget.
+
+The selector checks the sphere against the camera sides and rejects spheres entirely behind the eye. It estimates diameter in output pixels using vertical field of view and depth to the nearest point. The current level can stay until the estimate drops below its threshold divided by 1.1. This reduces changes near a boundary. A narrow lens or taller output can request finer geometry from the same position.
+
+WebGPU uploads a 48-byte record per tile once, then sends an 80-byte camera block per changed view. One asynchronous readback returns four bytes per tile. WebGL2 uses the CPU equivalent. If a readback fails or the camera moves before completion, the CPU evaluates the latest view. The scan status shows the selection path and number of refined tiles. The CPU still enforces residency budgets, schedules file decoding and swaps prepared pages. This path does not generate mesh hierarchies or issue indirect draws for imported tiles.
+
+Run `node tools/smoke-reality.cjs --scan` with and without `--webgpu` using the browser setup below. The fixture switches from Table detail to Lounge to Street, checking upgrade, downgrade and eviction. Run `node tools/smoke-gpu.cjs` to check GPU and CPU selection across two views and 67 tiles.
 
 The loader selects nearest tiles within a 32 MiB encoded-file budget and decodes one at a time using the existing model importer. CPU arrays, texture expansion, pending loads and GPU allocations can exceed that figure. Limits are 4,096 unique tiles and a 1 MiB manifest. This path consumes pre-tiled scans. It does not reconstruct scans from photos or generate LODs. **Unload scan** releases the pages and re-enables standard measurements. Device loss also unloads local files.
 

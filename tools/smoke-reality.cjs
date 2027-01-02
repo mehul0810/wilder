@@ -192,8 +192,13 @@ async function main() {
       assert.deepEqual(errors, []);
       return;
     }
-    if (process.argv.includes('--lounge')) {
-      for (const view of ['Lounge', 'Table detail']) {
+    const scanOnly = process.argv.includes('--scan');
+    if (process.argv.includes('--lounge') || scanOnly) {
+      if (scanOnly) {
+        await page.selectOption('#view', 'Table detail');
+        await ready();
+      }
+      for (const view of scanOnly ? [] : ['Lounge', 'Table detail']) {
         await page.selectOption('#view', view);
         await ready();
         const [off, on, stoppedDown] = await page.evaluate(async () => {
@@ -269,9 +274,18 @@ async function main() {
         mesh,
       ]);
       const manifest = JSON.stringify({
-        tiles: [{ file: 'tiny.glb.gz', center: [0, 1, -4], range: 5 }],
+        tiles: [
+          {
+            file: 'tiny.glb.gz',
+            center: [0, 1, -4],
+            range: 5,
+            radius: 0.25,
+            details: [{ file: 'near.glb', range: 3, minPixels: 48 }],
+          },
+        ],
       });
       await page.setInputFiles('#scans', [
+        { name: 'near.glb', mimeType: 'model/gltf-binary', buffer: glb },
         {
           name: 'tiles.json',
           mimeType: 'application/json',
@@ -286,7 +300,22 @@ async function main() {
       await page.waitForFunction(() =>
         document.querySelector('#scanStatus').textContent.startsWith('1 scan'),
       );
+      await page.waitForFunction(
+        (mode) =>
+          document
+            .querySelector('#scanStatus')
+            .textContent.includes(mode + ' LOD · 1 refined'),
+        gpu ? 'GPU' : 'CPU',
+      );
+      console.log(await page.innerText('#scanStatus'));
       assert.ok(await page.isDisabled('#run'));
+      await page.selectOption('#view', 'Lounge');
+      await page.waitForFunction(() =>
+        /^1 scan tile .* 0 refined/.test(
+          document.querySelector('#scanStatus').textContent,
+        ),
+      );
+      console.log(await page.innerText('#scanStatus'));
       await page.selectOption('#view', 'Street');
       await ready();
       assert.match(await page.innerText('#scanStatus'), /^0 scan/);

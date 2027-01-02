@@ -242,9 +242,45 @@ async function main() {
         return value;
       }
       const survivors = [await surviving(0.35), await surviving(1)];
+      // Exercise a partial second workgroup, all six thresholds, side
+      // planes, hold-only detail, and rewriting the same buffer after a cut.
+      const { GpuScanSelector, scanView, selectScanLevels } =
+        await import('/src/scan-projection.js');
+      const scanTiles = Array.from({ length: 67 }, (_, i) => ({
+        center: [((i % 7) - 3) * 4, 0, i % 4 === 0 ? 10 : -10],
+        radius: i === 1 ? undefined : 1,
+        levels: [15, 30, 60, 105, 160, 200].map((minPixels) => ({ minPixels })),
+      }));
+      const selector = new GpuScanSelector(device, scanTiles);
+      const scanRequests = [];
+      for (const [height, z] of [
+        [900, -1],
+        [1800, 1],
+      ]) {
+        const view = scanView([0, 0, 0], {
+          target: [0, 0, z],
+          width: height,
+          height,
+          fov: 90,
+        });
+        const expected = selectScanLevels(scanTiles, view);
+        const actual = await selector.select(view);
+        if (!actual.every((mask, i) => mask === expected[i]))
+          throw Error('Scan mask mismatch');
+        scanRequests.push(actual.filter(Boolean).length);
+      }
+      selector.destroy();
       const error = (await device.popErrorScope())?.message;
       device.destroy();
-      return { count, maxError, shifted, hidden, survivors, error };
+      return {
+        count,
+        maxError,
+        shifted,
+        hidden,
+        survivors,
+        scanRequests,
+        error,
+      };
     });
     console.log(result);
     const temporal = await page.evaluate(require('./temporal-readback.cjs'));
@@ -262,6 +298,7 @@ async function main() {
       );
     }
     assert.equal(result.error, undefined);
+    assert.deepEqual(result.scanRequests, [35, 12]);
     assert.deepEqual(result.survivors, [3, 5]);
     assert.equal(result.count, 64);
     assert.ok(result.maxError <= 1);

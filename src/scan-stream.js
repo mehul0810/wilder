@@ -1,3 +1,4 @@
+import { scanView, selectScanLevels } from './scan-projection.js';
 import { importModel } from './model-import.js';
 
 // A separate expansion cap bounds gzip input before it reaches the glTF
@@ -56,7 +57,7 @@ export async function scanTiles(files) {
   if (!Array.isArray(tiles) || !tiles.length || tiles.length > 4096)
     throw Error('Invalid scan manifest');
   const names = new Set();
-  return tiles.map(({ file, center, range, details = [] }) => {
+  return tiles.map(({ file, center, range, radius, details = [] }) => {
     const source = byName.get(file);
     if (
       !source?.size ||
@@ -72,8 +73,25 @@ export async function scanTiles(files) {
     names.add(file);
     if (!Array.isArray(details) || details.length > 6)
       throw Error('Invalid scan detail list');
+    const positiveFloat = (n) =>
+      Number.isFinite(n) &&
+      Number.isFinite(Math.fround(n)) &&
+      Math.fround(n) > 0;
+    if (
+      radius !== undefined &&
+      (!positiveFloat(radius) ||
+        !center.every((v) => Number.isFinite(Math.fround(v))))
+    )
+      throw Error('Invalid scan radius or center');
+    let minimum = 0;
     let previous = range;
-    const levels = details.map(({ file, range }) => {
+    const levels = details.map(({ file, range, minPixels }) => {
+      if (radius !== undefined) {
+        if (!positiveFloat(minPixels) || Math.fround(minPixels) <= minimum)
+          throw Error('Expected increasing scan pixel thresholds');
+        minimum = Math.fround(minPixels);
+      } else if (minPixels !== undefined)
+        throw Error('Scan pixel thresholds need a radius');
       const source = byName.get(file);
       if (
         !source?.size ||
@@ -86,9 +104,9 @@ export async function scanTiles(files) {
         throw Error('Invalid scan detail ' + file);
       previous = range;
       names.add(file);
-      return { source, range };
+      return { source, range, minPixels };
     });
-    return { source, center, range, levels };
+    return { source, center, range, levels, radius };
   });
 }
 
@@ -109,20 +127,71 @@ export class ScanStream {
       throw RangeError('Invalid geometry budget');
     this.geometryLimit = geometryLimit;
     this.geometryBytes = 0;
+    this.refined = 0;
     this.pages = new Map();
     this.failed = new Set();
     this.deferred = new Map();
     this.wanted = new Map();
     this.bytes = 0;
+    this.projected = tiles.some((t) => t.radius && t.levels.length);
+    if (this.projected) {
+      try {
+        this.selector = renderer.createScanSelector?.(tiles);
+      } catch {
+        this.selector = null;
+      }
+    }
   }
-  update(eye) {
+  update(eye, camera) {
     if (this.closed) return;
-    if (this.eye && this.eye.every((v, i) => v === eye[i])) return this.pending;
+    const view = this.projected && camera ? scanView(eye, camera) : null;
+    if (
+      this.eye?.every((v, i) => v === eye[i]) &&
+      (view === this.view || view?.every((v, i) => v === this.view?.[i]))
+    )
+      return this.selecting ?? this.pending;
     this.eye = [...eye];
+    this.view = view;
+    if (!view || !this.selector) {
+      this.mask = view ? selectScanLevels(this.tiles, view) : null;
+      this.mode = view ? 'CPU' : 'range';
+      return this.schedule();
+    }
+    // Enforce range changes immediately. Keep the last detail mask while
+    // the GPU works so moving cameras don't repeatedly revert to coarse.
+    this.schedule();
+    if (!this.selecting) this.selecting = this.project(view);
+    return this.selecting;
+  }
+  async project(view) {
+    let mask;
+    try {
+      mask = await this.selector.select(view);
+    } catch {
+      if (this.closed) return;
+      this.selector.destroy();
+      this.selector = null;
+    }
+    this.selecting = null;
+    if (this.closed || !this.view) return;
+    // Coalesce camera changes during a readback. Never apply an obsolete
+    // request or starve a continuously moving camera waiting for a match.
+    const current = mask && view === this.view;
+    const next = current ? mask : selectScanLevels(this.tiles, this.view);
+    const changed = !this.mask || next.some((v, i) => v !== this.mask[i]);
+    this.mask = next;
+    this.mode = current ? 'GPU' : 'CPU';
+    const pending = changed ? this.schedule() : this.pending;
+    this.notify(false);
+    return pending;
+  }
+  schedule() {
     this.plan();
     if (!this.pending && this.next())
       this.pending = this.drain().finally(() => {
         this.pending = null;
+        // A readback can change demand just after drain finished.
+        if (!this.closed && this.next()) return this.schedule();
       });
     return this.pending;
   }
@@ -146,11 +215,11 @@ export class ScanStream {
     // A resident page stays visible while a replacement is being prepared.
     const [x, y, z] = this.eye;
     const candidates = [];
-    for (const tile of this.tiles) {
+    for (const [index, tile] of this.tiles.entries()) {
       const c = tile.center;
       const d = Math.hypot(c[0] - x, c[1] - y, c[2] - z);
       if (d <= tile.range && !this.failed.has(tile) && !this.deferred.has(tile))
-        candidates.push({ tile, d });
+        candidates.push({ tile, d, index });
     }
     candidates.sort((a, b) => a.d - b.d);
     let left = this.limit;
@@ -160,11 +229,16 @@ export class ScanStream {
       left -= tile.source.size;
       this.wanted.set(tile, tile);
     }
-    for (const { tile, d } of candidates) {
+    for (const { tile, d, index } of candidates) {
       if (!this.wanted.has(tile)) continue;
       let best = tile;
-      for (const level of tile.levels ?? []) {
+      for (const [j, level] of (tile.levels ?? []).entries()) {
         const leave = this.pages.get(tile)?.level === level ? 1.1 : 1;
+        if (
+          tile.radius &&
+          !(this.mask?.[index] & (1 << (j + (leave > 1 ? 8 : 0))))
+        )
+          continue;
         if (
           d <= level.range * leave &&
           !this.failed.has(level) &&
@@ -173,7 +247,13 @@ export class ScanStream {
         )
           best = level;
       }
-      left += tile.source.size - best.source.size;
+      // A projected tile always stages its base first, even if compressed
+      // detail happens to be smaller than that base.
+      left +=
+        tile.source.size -
+        (tile.radius
+          ? Math.max(tile.source.size, best.source.size)
+          : best.source.size);
       this.wanted.set(tile, best);
     }
     for (const tile of this.pages.keys())
@@ -181,21 +261,30 @@ export class ScanStream {
   }
   next() {
     // Finish downgrades before upgrades so committed pages stay in budget.
-    let candidate;
+    let candidate, base;
     for (const [tile, level] of this.wanted) {
       const old = this.pages.get(tile)?.level;
       if (old === level) continue;
+      if (!old && tile.radius) {
+        base ??= [tile, tile];
+        continue;
+      }
       if (old && old.source.size >= level.source.size) return [tile, level];
       candidate ??= [tile, level];
     }
-    return candidate;
+    return base ?? candidate;
   }
   async drain() {
     while (!this.closed) {
       const request = this.next();
       if (!request) return;
       const [tile, level] = request;
-      const valid = () => this.wanted.get(tile) === level;
+      const valid = () =>
+        this.wanted.get(tile) === level ||
+        (tile.radius &&
+          level === tile &&
+          this.wanted.has(tile) &&
+          !this.pages.has(tile));
       let free;
       const ids = [];
       try {
@@ -221,6 +310,7 @@ export class ScanStream {
         for (const entity of model.entities) ids.push(this.scene.add(entity));
         if (this.pages.has(tile)) this.release(tile);
         this.pages.set(tile, { ids, free, level, geometry });
+        if (tile !== level) this.refined++;
         this.geometryBytes += geometry;
         this.bytes += level.source.size;
       } catch (error) {
@@ -239,11 +329,14 @@ export class ScanStream {
     for (const id of ids) this.scene.remove(id);
     free();
     this.pages.delete(tile);
+    if (tile !== level) this.refined--;
     this.geometryBytes -= geometry;
     this.bytes -= level.source.size;
   }
   dispose() {
     this.closed = true;
+    this.selector?.destroy();
+    this.selector = null;
     this.wanted.clear();
     for (const tile of this.pages.keys()) this.release(tile);
   }

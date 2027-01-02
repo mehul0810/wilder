@@ -1,3 +1,4 @@
+import {GpuScanSelector} from './scan-projection.js';
 import {scattering} from './surface-scattering.js';
 import {DepthHierarchy,depthTest} from './gpu-occlusion.js';
 import {PageFeedback,feedbackBytes} from './gpu-feedback.js';
@@ -432,6 +433,10 @@ export class WebGPURenderer {
         this.frameBuffer, temporal?d:null,
       );
     }
+  }
+
+  createScanSelector(tiles) {
+    return new GpuScanSelector(this.device, tiles);
   }
 
   async prepareModel(model) {
