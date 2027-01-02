@@ -1,3 +1,4 @@
+import { placeTiles, placeModel } from './scan-placement.js';
 import { meshLod } from './mesh-lod.js';
 import { scanView, selectScanLevels } from './scan-projection.js';
 import { importModel } from './model-import.js';
@@ -46,6 +47,10 @@ export function geometryBytes(entities) {
 
 // Each tile is authored in world coordinates and can be decoded independently.
 export async function scanTiles(files) {
+  const { local, manifest } = await scanProject(files);
+  return placeTiles(local, manifest.placement);
+}
+export async function scanProject(files) {
   const index = files.filter((f) => /\.json$/i.test(f.name));
   const byName = new Map(files.map((f) => [f.name, f]));
   if (
@@ -54,69 +59,73 @@ export async function scanTiles(files) {
     index[0].size > 1024 * 1024
   )
     throw Error('Select one scan manifest and uniquely named GLB tiles');
-  const { tiles } = JSON.parse(await index[0].text());
+  const manifest = JSON.parse(await index[0].text());
+  const { tiles } = manifest;
   if (!Array.isArray(tiles) || !tiles.length || tiles.length > 4096)
     throw Error('Invalid scan manifest');
   const names = new Set();
-  return tiles.map(({ file, center, range, radius, autoLod, details = [] }) => {
-    const source = byName.get(file);
-    if (
-      !source?.size ||
-      !/\.glb(?:\.gz)?$/i.test(file) ||
-      names.has(file) ||
-      !Array.isArray(center) ||
-      center.length !== 3 ||
-      !center.every(Number.isFinite) ||
-      !Number.isFinite(range) ||
-      range <= 0
-    )
-      throw Error('Invalid or missing scan tile ' + file);
-    names.add(file);
-    if (!Array.isArray(details) || details.length > 6)
-      throw Error('Invalid scan detail list');
-    const positiveFloat = (n) =>
-      Number.isFinite(n) &&
-      Number.isFinite(Math.fround(n)) &&
-      Math.fround(n) > 0;
-    if (
-      radius !== undefined &&
-      (!positiveFloat(radius) ||
-        !center.every((v) => Number.isFinite(Math.fround(v))))
-    )
-      throw Error('Invalid scan radius or center');
-    if (
-      autoLod !== undefined &&
-      (!Number.isInteger(autoLod) ||
-        autoLod < 2 ||
-        autoLod > 128 ||
-        details.length)
-    )
-      throw Error('Expected autoLod grid 2–128 without authored levels');
-    let minimum = 0;
-    let previous = range;
-    const levels = details.map(({ file, range, minPixels }) => {
-      if (radius !== undefined) {
-        if (!positiveFloat(minPixels) || Math.fround(minPixels) <= minimum)
-          throw Error('Expected increasing scan pixel thresholds');
-        minimum = Math.fround(minPixels);
-      } else if (minPixels !== undefined)
-        throw Error('Scan pixel thresholds need a radius');
+  const local = tiles.map(
+    ({ file, center, range, radius, autoLod, details = [] }) => {
       const source = byName.get(file);
       if (
         !source?.size ||
         !/\.glb(?:\.gz)?$/i.test(file) ||
         names.has(file) ||
+        !Array.isArray(center) ||
+        center.length !== 3 ||
+        !center.every(Number.isFinite) ||
         !Number.isFinite(range) ||
-        range <= 0 ||
-        range >= previous
+        range <= 0
       )
-        throw Error('Invalid scan detail ' + file);
-      previous = range;
+        throw Error('Invalid or missing scan tile ' + file);
       names.add(file);
-      return { source, range, minPixels };
-    });
-    return { source, center, range, levels, radius, autoLod };
-  });
+      if (!Array.isArray(details) || details.length > 6)
+        throw Error('Invalid scan detail list');
+      const positiveFloat = (n) =>
+        Number.isFinite(n) &&
+        Number.isFinite(Math.fround(n)) &&
+        Math.fround(n) > 0;
+      if (
+        radius !== undefined &&
+        (!positiveFloat(radius) ||
+          !center.every((v) => Number.isFinite(Math.fround(v))))
+      )
+        throw Error('Invalid scan radius or center');
+      if (
+        autoLod !== undefined &&
+        (!Number.isInteger(autoLod) ||
+          autoLod < 2 ||
+          autoLod > 128 ||
+          details.length)
+      )
+        throw Error('Expected autoLod grid 2–128 without authored levels');
+      let minimum = 0;
+      let previous = range;
+      const levels = details.map(({ file, range, minPixels }) => {
+        if (radius !== undefined) {
+          if (!positiveFloat(minPixels) || Math.fround(minPixels) <= minimum)
+            throw Error('Expected increasing scan pixel thresholds');
+          minimum = Math.fround(minPixels);
+        } else if (minPixels !== undefined)
+          throw Error('Scan pixel thresholds need a radius');
+        const source = byName.get(file);
+        if (
+          !source?.size ||
+          !/\.glb(?:\.gz)?$/i.test(file) ||
+          names.has(file) ||
+          !Number.isFinite(range) ||
+          range <= 0 ||
+          range >= previous
+        )
+          throw Error('Invalid scan detail ' + file);
+        previous = range;
+        names.add(file);
+        return { source, range, minPixels };
+      });
+      return { source, center, range, levels, radius, autoLod };
+    },
+  );
+  return { local, manifest };
 }
 
 export class ScanStream {
@@ -307,6 +316,7 @@ export class ScanStream {
         const model = await this.decode(file);
         if (!valid()) continue;
         if (!model.entities.length) throw Error('Empty scan tile');
+        placeModel(model, tile.matrix);
         let geometry = geometryBytes(model.entities);
         const lods = [];
         if (tile.autoLod && !model.motion && geometry <= this.geometryLimit) {

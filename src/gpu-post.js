@@ -1,6 +1,6 @@
 import { bloomSample } from './radiometry.js';
 import { viewRay } from './gpu-sky.js';
-import { contactTrace, reflectionTrace } from './screen-space.js';
+import { contactTrace, reflectionTrace, reflectionFilter } from './screen-space.js';
 import {skyLutVectors,atmosphereShader} from './atmosphere.js';
 import {packetCount} from './lake-interaction.js';
 import {waterOptics} from './water-optics.js';
@@ -25,6 +25,7 @@ ${waterOptics('camera.ripples')}
 ${atmosphereShader(true,'camera.skyLut','camera.light.xyz')}
 ${viewRay}
 ${reflectionTrace(true)}
+${reflectionFilter(true)}
 fn reflectSurface(uv:vec2f,base:vec3f,wet:bool)->vec3f{
   let size=vec2f(textureDimensions(markers));
   let ndc=uv*vec2f(2.,-2.)+vec2f(-1.,1.);
@@ -50,7 +51,7 @@ fn reflectSurface(uv:vec2f,base:vec3f,wet:bool)->vec3f{
   if(composite.effects.x>0.){
     let hit=traceReflection(origin,dir,composite.settings.zw);
     if(hit.z>0.){
-      let color=textureLoad(markers,vec2i(hit.xy*size),0).rgb;
+      let color=reflectionColor(hit.xy,composite.settings.zw,select(.14+.48*camera.tint.w,.8,wet));
       reflectedColor=mix(reflectedColor,color,hit.z);
     }
   }

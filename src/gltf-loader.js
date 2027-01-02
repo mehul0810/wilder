@@ -114,6 +114,27 @@ function accessorData(gltf, buffers, index) {
     `Accessor component type ${a.componentType} is not supported`,
   );
 }
+// glTF vertex colours are linear multipliers, including normalized integers.
+// The current shader attribute carries RGB only. Alpha remains material-wide.
+function vertexColors(json, buffers, index, count) {
+  if (index === undefined) return;
+  const a = json.accessors?.[index];
+  if (a?.count !== count || !['VEC3', 'VEC4'].includes(a.type) ||
+      !(a.componentType === 5126 ? !a.normalized :
+        [5121, 5123].includes(a.componentType) && a.normalized))
+    throw Error('Invalid COLOR_0');
+  const raw = accessorData(json, buffers, index);
+  const max = a.componentType === 5121 ? 255 : a.componentType === 5123 ? 65535 : 1;
+  const rgb = new Float32Array(3 * count);
+  for (let i = 0; i < count; i++)
+    for (let k = 0; k < 3; k++) {
+      const value = raw[i * TYPES[a.type] + k] / max;
+      if (!(value >= 0 && value <= 1)) throw Error('Invalid COLOR_0 value');
+      rgb[i * 3 + k] = value;
+    }
+  return rgb;
+}
+
 function computeNormals(positions, indices) {
   const normals = new Float32Array(positions.length);
   for (let i = 0; i < indices.length; i += 3) {
@@ -396,6 +417,7 @@ export class GltfLoader {
             mesh: {
               uvs,
               positions: pos,
+              colors: vertexColors(json, buffers, primitive.attributes.COLOR_0, pos.length / 3),
               normals: norm ?? computeNormals(pos, indices),
               indices,
             },

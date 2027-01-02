@@ -141,8 +141,13 @@ export function sampleHeight(x, z, config = DEFAULT_WORLD_CONFIG) {
     const fold = .28 * x + .91 * height - .17 * z + 9 * hills + 1.6 * micro;
     const seam = noise2D(strike * .086, fold * .235, seed + 241);
     const erosion = Math.max(0, 1 - 3.8 * Math.abs(seam + .23 * micro));
+    // Intersect two warped fracture families above the tree line. The
+    // broad cuts survive chunk decimation without displacing the shore.
+    const fault = noise2D(px * .072 + .42 * micro, pz * .051, seed + 257);
+    const gully = Math.max(0, 1 - 2.6 * Math.abs(fault + .32 * seam));
+    const incision = (1.2 + Math.min(4.4, (height - 22) * .075)) * gully * gully;
     return height - outcrop * outcrop * (3 - 2 * outcrop) *
-      (.56 * erosion * erosion + .48 * seam);
+      (.56 * erosion * erosion + .48 * seam + incision);
   }
 
   // Natural glacial lake basin near spawn (z ≈ 16, x ≈ 0) surrounded by rising terrain.

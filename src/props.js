@@ -438,3 +438,93 @@ export function createSpruceMesh(distant=false) {
   }
   return finalizeGeometry(out.positions,out.normals,out.uvs,out.colors,out.indices);
 }
+// Detailed near-field reeds share one instanced mesh. Curve each blade
+// outwards and down from the stem, taper its tip and rotate the normal.
+export function createMarshMesh() {
+  const out = { positions: [], normals: [], uvs: [], colors: [], indices: [] };
+  const vertex = (x, y, z, n, c) => pushVertex(out, [x, y, z], n, [0, y], c);
+  for (let i = 0; i < 7; i++) {
+    const a = i * 2.39996,
+      x = 0.23 * Math.cos(a),
+      z = 0.23 * Math.sin(a);
+    const height = 1.2 + 0.94 * hash2D(i, 13, 41);
+    const bend = 0.12 + 0.18 * hash2D(i, 55, 31);
+    const stem = (t) => [
+      x + Math.cos(a) * bend * t * t,
+      height * t,
+      z + Math.sin(a) * bend * t * t,
+    ];
+    const shade = 0.76 + 0.4 * hash2D(i, 7, 11);
+    const green = [0.13 * shade, 0.23 * shade, 0.054 * shade];
+    function ring(t, width, color) {
+      const [px, y, pz] = stem(t);
+      const first = out.positions.length / 3;
+      for (let k = 0; k < 3; k++) {
+        const theta = a + (2 * Math.PI * k) / 3,
+          dx = Math.cos(theta),
+          dz = Math.sin(theta);
+        vertex(px + dx * width, y, pz + dz * width, [dx, 0.32, dz], color);
+      }
+      return first;
+    }
+    const join = (lo, hi) => {
+      for (let k = 0; k < 3; k++) {
+        const j = (k + 1) % 3;
+        out.indices.push(lo + k, hi + k, lo + j, lo + j, hi + k, hi + j);
+      }
+    };
+    const root = ring(-0.08, 0.022, [0.057, 0.078, 0.018]);
+    const mid = ring(0.55, 0.016, green);
+    const end = ring(0.89, 0.012, green);
+    join(root, mid);
+    join(mid, end);
+    const seed = ring(0.93, 0.031, [0.24, 0.12, 0.04]);
+    const tip = ring(1, 0.008, [0.54, 0.38, 0.16]);
+    join(end, seed);
+    join(seed, tip);
+    for (let leaf = 0; leaf < 3; leaf++) {
+      const angle = a + leaf * 2.4,
+        dx = Math.cos(angle),
+        dz = Math.sin(angle);
+      const [px, y, pz] = stem(0.08 + leaf * 0.15);
+      const length = 0.44 + 0.31 * hash2D(i, leaf, 71);
+      let last;
+      for (let j = 0; j <= 4; j++) {
+        const t = j / 4,
+          r = length * t * t;
+        const width = 0.034 * (1 - t * t),
+          h = length * (1.75 * t - 1.22 * t * t);
+        const n = [dx * (2.44 * t - 1.75), 2 * t + 0.2, dz * (2.44 * t - 1.75)];
+        const c = green.map((v) => v * (0.55 + 0.86 * t));
+        const id = vertex(
+          px + dx * r - dz * width,
+          y + h,
+          pz + dz * r + dx * width,
+          n,
+          c,
+        );
+        if (j < 4)
+          vertex(
+            px + dx * r + dz * width,
+            y + h,
+            pz + dz * r - dx * width,
+            n,
+            c,
+          );
+        if (j) {
+          out.indices.push(last, id, last + 1, last + 1, id, last);
+          if (j < 4)
+            out.indices.push(last + 1, id, id + 1, id + 1, id, last + 1);
+        }
+        last = id;
+      }
+    }
+  }
+  return finalizeGeometry(
+    out.positions,
+    out.normals,
+    out.uvs,
+    out.colors,
+    out.indices,
+  );
+}

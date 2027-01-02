@@ -357,6 +357,11 @@ test('regression CLI recomputes p95 and rejects mismatched reports', async (t) =
   assert.equal(compare(), 2);
   save(baseline, 20, [3840, 2160], streamed);
   assert.equal(compare(), 0);
+  const articulated = { ...streamed, scene: 'cedar-v17' };
+  save(candidate, 20, [3840, 2160], articulated);
+  assert.equal(compare(), 2);
+  save(baseline, 20, [3840, 2160], articulated);
+  assert.equal(compare(), 0);
   const third = join(dir, 'third.json');
   const series = () =>
     spawnSync(process.execPath, [

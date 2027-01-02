@@ -18,6 +18,8 @@ Spruce groves vary with moisture, slope and elevation. Neighboring trees share a
 
 ## Shoreline rendering
 
+Above 22 m the terrain generator cuts channels along warped rock fractures. Both shaders vary snow accumulation with slope, shelter and projected pixel size. Near Cedar Pier a single instanced marsh mesh adds curved, tapering leaves and seed heads. The 30 clumps switch from 462 triangles each to 18 beyond 36 m and return to full detail inside 29 m. Both levels share placement and culling bounds.
+
 Near the waterline, both renderers use a gravel layer that varies albedo, surface normals, roughness and ambient occlusion. Hollows darken and become more reflective in wet weather. Detail fades with slope, altitude and projected pixel size to limit distant shimmer. This is a procedural material, independent of the scanned rocks.
 
 Cedar Pier uses three reusable material flags. Choose `timber` for axis-aligned vertical boards or horizontal decking, `standingSeam` for metal panels with half-metre seams along world Z, or `frostedPane` with an emissive colour for a lit translucent appearance. These are world-space finishes for static meshes. The pane is opaque and does not simulate transmission. Both backends use a split-sum approximation for environment reflectance and threshold bloom by luminance to preserve the hue of bright windows. Shadow maps, bloom filtering and sky fallbacks still differ.
@@ -46,7 +48,7 @@ The atmosphere assumes a sea-level observer, fixed aerosol density and constant 
 
 Compare [WebGL2](../survey.html?weather=clear&planar=1&ssr=1&contact=1&range=wide) and [WebGPU](../survey.html?backend=webgpu&weather=clear&planar=1&ssr=1&contact=1&range=wide) with the same weather and scene settings.
 
-- The **Screen-space reflections** option traces up to 16 depth samples per water pixel and refines a crossing five times. Hits fade at screen edges and near the distance limit. Misses retain the planar reflection or sky. Set `planar=0` to isolate the depth trace. Both renderers use the Fresnel equations for an air–water interface. WebGPU also traces wet horizontal surfaces.
+- The **Screen-space reflections** option traces up to 16 depth samples per water pixel and refines a crossing five times. Successful hits reconstruct colour from up to four texels. Contributions fade between 0.6% and 2.5% relative inverse-depth difference, keeping foreground colour out of background reflections. Wetness broadens the filter within this footprint. WebGPU excludes water and wet-surface markers from the taps. This adds depth and colour reads at hits without another render target. Hits fade at screen edges and near the distance limit. Misses retain the planar reflection or sky. Set `planar=0` to isolate the depth trace. Both renderers use the Fresnel equations for an air–water interface. WebGPU also traces wet horizontal surfaces.
 - WebGPU reuses the current colour and depth buffers and enables the trace by default on non-software adapters. WebGL2 shares a copy of the opaque scene with glass transmission and defaults the trace off. Budget about 12 bytes per internal pixel for the HDR copy with depth, roughly 95 MiB at native 3840 × 2160. If allocation fails, play continues with fallback reflections and a requested benchmark stops.
 - The **Contact shadows** option defaults off. It checks up to eight positions along 0.8 m toward the light, tests likely blockers against the opposite depth sample and fades out between 20 m and 36 m of view depth. This short-range approximation supplements shadow maps. It reuses the depth buffer. Both effects can miss thin or occluded objects and anything outside the camera view.
 
@@ -81,6 +83,25 @@ Choose one JSON manifest and all referenced GLB or GLB.GZ files together under *
 
 The camera requests coarse coverage before projected detail. The panel shows resident and refined tiles and decoded mesh memory. **Unload scan** releases the pages. Scans add visual detail and do not change shoreline collision. The encoded tile budget is 32 MiB, the decoded mesh budget is 96 MiB (48 MiB under the constrained memory policy above) and each gzip tile can expand to 64 MiB. Textures and driver copies need additional memory. See [scan preparation](REALITY.md#load-a-tiled-scan) for generated levels and file limits.
 
+### Pack a scan and place it in the world
+
+For a static self-contained GLB with baked vertex colours, use Node 24.2 or newer. The last argument is the tile width in metres. Choose a new output directory.
+
+```sh
+node tools/pack-scan.js cliff.glb cliff-tiles 16
+```
+
+The offline tool groups triangles by their world-space XZ centroid and splits large groups to keep indices within 16 bits. It computes enclosing spheres from all vertices, preserves node transforms and normals and writes gzipped GLBs plus `scan.json`. Open boundaries stay fixed during simplification. A separate detail level is generated when triangle count falls by more than 15%. The default refinement threshold is 96 projected pixels. The tool holds the source and output in memory. Split very large surveys upstream.
+
+The packer targets opaque, unanimated geometry with basic metallic and roughness factors. Bake textures into linear RGB before packing, or supply authored self-contained textured tiles using the manifest above. The loader accepts floating-point and normalized unsigned 8- or 16-bit `COLOR_0` attributes. It uses RGB from VEC3 or VEC4. Opacity remains material-wide.
+
+1. In **Graphics**, select the manifest and all of its compressed tiles together.
+2. Expand **Place scan in world**. **Centre in view** moves the bounds centre to the camera target using the current yaw and scale. This point may be above the terrain. Adjust Y to seat the scan.
+3. **Apply** sets absolute X, Y and Z offsets in metres, rotation about local Y in degrees and positive uniform scale. Transform order is scale, rotation, translation. Bounds follow the geometry, while loading ranges stay in world metres. **Reset** restores the imported layout.
+4. **Save layout** downloads a new manifest with the entered values. To reload, choose `layout.json` and the original tile files together. Omit the old manifest. Geometry stays local.
+
+An optional top-level field such as `"placement": {"translation": [-19, 0, 59], "yaw": 62, "scale": 3.1}` applies to all tiles. Scale accepts 0.001 to 1000, yaw accepts ±3600 degrees and offsets accept ±1,000,000 m. The editor replaces a scan layer, without altering navigation or adding collision shapes.
+
 ## Record a device benchmark
 
 1. Choose a renderer and settings. Keep browser zoom, viewport, display refresh, device power mode and scan set consistent between runs. For a baseline unload scans. Record the device model, OS and thermal conditions alongside each report.
@@ -90,7 +111,9 @@ The camera requests coarse coverage before projected detail. The panel shows res
 
 On recognized hardware, select **Baseline** to repeat the full route three times. Each pass restarts the camera, weather and temporal history and runs its own warmup. Streaming caches carry over between runs. Use a fixed output, close other workloads and keep the tab visible. The report retains all three passes and checks the worst of the three p95 frame times against the pacing targets. Each pass must cover all five destinations and the docked interval, with positive GPU timer data on at least 5% of frames overall and in each leg. Sample counts must agree across the report. The 5% floor is a reporting rule and does not eliminate sampling bias. A missing leg, insufficient coverage or unidentified adapter suppresses the pacing target. See `issues` for the reason per run. Runs with different settings are rejected. The targets describe frame pacing, not GPU execution time.
 
-Reports marked `glass-tarn-v9` separate frame pacing, synchronous submission time and GPU execution time for the entire route and for each leg. `submissionTiming` measures elapsed time inside the draw callback, including simulation, streaming, rendering commands and synchronous driver stalls. It excludes asynchronous presentation waits. GPU timer samples are assigned to the leg that submitted the frame. Missing samples are omitted and a leg without valid hardware timings has `gpuTiming: null`. Compare `gpuCoverage` (fraction of measured frames with a timer result) and `timerScope` before interpreting percentiles. WebGPU timestamps span the first shadow pass through the presentation pass. They exclude display scheduling and earlier work. WebGL2 uses an elapsed-time query around rendering.
+**Endurance** repeats the guided route on recognized hardware for at least five passes and 300 seconds of measured frame intervals. It stops at 15 passes and withholds a pacing target if that cap is reached too early. Warmup and time between passes are excluded. The report compares the mean p95 of the final two routes with the first two for both frame pacing and sampled GPU time. Positive drift means slower timing. Cache state, display scheduling and thermal conditions can all influence drift. Each destination also reports its worst per-pass p95 frame time. A valid result describes one workload on one device. Keep the device model, OS, driver, browser, refresh rate and power mode with each report.
+
+Reports marked `glass-tarn-v10` separate frame pacing, synchronous submission time and GPU execution time for the entire route and for each leg. `submissionTiming` measures elapsed time inside the draw callback, including simulation, streaming, rendering commands and synchronous driver stalls. It excludes asynchronous presentation waits. GPU timer samples are assigned to the leg that submitted the frame. Missing samples are omitted and a leg without valid hardware timings has `gpuTiming: null`. Compare `gpuCoverage` (fraction of measured frames with a timer result) and `timerScope` before interpreting percentiles. WebGPU timestamps span the first shadow pass through the presentation pass. They exclude display scheduling and earlier work. WebGL2 uses an elapsed-time query around rendering.
 
 Baseline runs must match the `screenReflections` and `contactShadows` settings. These reports include the terrain radius in tiles, peak prefetched tiles, the light shaft setting, peak active shoreline groups and material pages. WebGPU reports batch allocations, reuses and peak idle buffer bytes after warmup in `instancePool`. The field is null on WebGL2. Each entry in `legs` includes frame pacing, page uploads and group additions or replacements for one destination. Frames after the last station are grouped under Docked. Counts exclude warmup. Browser-reported logical cores and approximate memory appear when available. Scan geometry bytes count local tiles separately from the bundled rocks. Compare like-for-like runs at the same resolution and scene revision. For 60 Hz, check whether p95 frame time stays below 16.7 ms, and for 30 Hz use 33.3 ms. These are targets, not measured results.
 
@@ -119,8 +142,9 @@ Use the [optional Playwright setup](../README.md#verify-the-survey). Append `--w
 - `node tools/smoke-survey.cjs --benchmark` runs a software launch and validates the downloaded JSON.
 - `node tools/smoke-survey.cjs --device` uses Chromium without forced SwiftShader flags. It requires a recognized hardware adapter, a fixed output (default 1920 × 1080), a full 3,600-frame route and positive GPU timestamp samples. Add `--advanced` for clouds, contact shadows, screen-space reflections and temporal upscaling. The device check prints the JSON report. A failed hardware or timer check cannot qualify a device.
 - `node tools/smoke-survey.cjs --baseline` requires three full hardware runs at the selected output. It validates per-leg frame totals and streaming limits and prints the combined JSON. Add `--webgpu` to test WebGPU.
+- `node tools/smoke-survey.cjs --endurance --advanced --webgpu --wide` requires the five-minute hardware check to qualify. Each hardware command accepts `WILDER_REPORT` to save JSON.
 
-For either hardware check, set `WILDER_HEIGHT` to 1080, 1440 or 2160. Set `WILDER_REPORT` to a new file path to retain JSON, including a report that fails timing validation. Existing files are protected. With the local server running, this example requests 3840 × 2160 output and 2560 × 1440 internal shading.
+For hardware checks, set `WILDER_HEIGHT` to 1080, 1440 or 2160. Set `WILDER_REPORT` to a new file path to retain JSON, including a report that fails timing validation. Existing files are protected. With the local server running, this example requests 3840 × 2160 output and 2560 × 1440 internal shading.
 
 ```sh
 WILDER_HEIGHT=2160 WILDER_REPORT=survey-4k-up.json node tools/smoke-survey.cjs --baseline --advanced --webgpu --wide

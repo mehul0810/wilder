@@ -4,7 +4,7 @@ import {cloudTransmission} from './clouds.js';
 import {frameBytes,packetCount,skyOffset} from './lake-interaction.js';
 import {canopyWind} from './canopy-wind.js';
 import {rainShader,rainPass} from './gpu-rain.js';
-import {bedrock,scree} from './alpine.js';
+import {bedrock,scree,snowCover} from './alpine.js';
 import {waterOptics,lakeDepth} from './water-optics.js';
 import {GpuScanSelector} from './scan-projection.js';
 import {scattering} from './surface-scattering.js';
@@ -161,7 +161,8 @@ fn fs(in : VSOut) -> @location(0) vec4<f32> {
     let grain=dot(weights,vec3f(cloudNoise(p.yz*.18),cloudNoise(p.xz*.18),cloudNoise(p.xy*.18)));
     let cliff=smoothstep(.14,.32,slope+(grain-.5)*.09);
     let shoreline=1.-smoothstep(-.1,1.4,h);
-    let frost=max(snow,smoothstep(23.5,33.5,h+(region-.5)*7.5)*(1.-smoothstep(.32,.56,slope)));
+    ${snowCover(true)}
+    let frost=max(snow,accumulation);
     let grass=mix(vec3f(.09,.19,.045),vec3f(.19,.27,.075),region);
     let sand=mix(vec3f(.34,.29,.2),vec3f(.11,.09,.065),shoreline);
     var granite=mix(vec3f(.11,.12,.135),vec3f(.29,.27,.25),grain);

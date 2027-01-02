@@ -22,7 +22,7 @@ function readRun(path) {
   } = report;
   const { gpu, software, shadowSize, hdr } = renderer;
   const v14 =
-    scene === 'cedar-v14' || scene === 'cedar-v15' || scene === 'cedar-v16';
+    scene === 'cedar-v14' || scene === 'cedar-v15' || scene === 'cedar-v16' || scene === 'cedar-v17';
   const v12 = v14 || scene === 'cedar-v13' || scene === 'cedar-v12';
   const layers = v12 || scene === 'cedar-v11';
   const cinema = layers || scene === 'cedar-v10';
@@ -137,6 +137,7 @@ function readRun(path) {
       'cedar-v14',
       'cedar-v15',
       'cedar-v16',
+      'cedar-v17',
     ].includes(scene) ||
     (scene !== 'cedar-v1' && typeof report.planarWater !== 'boolean') ||
     ((current || scene === 'cedar-v4') &&

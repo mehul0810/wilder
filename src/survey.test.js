@@ -273,3 +273,30 @@ test('pier reeds sit outside the launch path and within wake reach', () => {
   }
   assert.ok(nearest < 7.5);
 });
+
+test('pier vegetation uses a bounded, shared mesh with curved leaves and valid normals', () => {
+  const scene = new Scene();
+  const animate = boathouse(scene);
+  const reeds = Array.from(scene.entities.values()).find(
+    (e) => e.material.name === 'Pier reeds',
+  );
+  const { mesh, instances, bounds } = reeds;
+  const s = launch();
+  animate(s, 0, true, [40, 1, 54]);
+  const distant = reeds.mesh;
+  assert.equal(distant.indices.length / 3, 18);
+  animate(s, 0, true, [20, 1, 54]);
+  assert.equal(reeds.mesh, distant);
+  animate(s, 0, true, [-17, 1, 54]);
+  assert.equal(reeds.mesh, mesh);
+  assert.equal(reeds.instances, instances);
+  assert.equal(reeds.bounds, bounds);
+  assert.ok(mesh.indices.length / 3 <= 512);
+  assert.ok(mesh.indices.every((i) => i < mesh.positions.length / 3));
+  assert.equal(mesh.positions.length, mesh.colors.length);
+  assert.ok(mesh.positions.every(Number.isFinite));
+  for (let i = 0; i < mesh.normals.length; i += 3)
+    assert.ok(
+      Math.abs(Math.hypot(...mesh.normals.subarray(i, i + 3)) - 1) < 1e-5,
+    );
+});

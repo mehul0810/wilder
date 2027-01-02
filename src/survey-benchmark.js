@@ -144,7 +144,7 @@ export async function measureSurvey({
     signal.throwIfAborted();
     const gpuSamples = Array.from(gpuByFrame).filter(Boolean);
     return {
-      scene: 'glass-tarn-v9',
+      scene: 'glass-tarn-v10',
       created: new Date().toISOString(),
       ...context,
       backend: renderer.name,
@@ -247,6 +247,48 @@ export function timingIssue(r) {
 // Retain every run. Only comparable, timer-backed full routes qualify.
 export function baseline(runs) {
   if (runs.length !== 3) throw Error('Three full routes required');
+  return series(runs);
+}
+
+const duration = (runs) =>
+  runs.reduce((total, r) => total + r.pacing.elapsedMs, 0);
+export function continueEndurance(runs) {
+  return runs.length < 5 || (runs.length < 15 && duration(runs) < 300000);
+}
+export function endurance(runs) {
+  if (runs.length < 5 || runs.length > 15)
+    throw Error('Expected 5–15 full routes');
+  const report = series(runs);
+  const elapsedMs = duration(runs);
+  const change = (read) => {
+    const start = read(runs[0]) + read(runs[1]);
+    return 100 * ((read(runs.at(-1)) + read(runs.at(-2))) / start - 1);
+  };
+  if (
+    !runs.every(
+      (r) => Number.isFinite(r.pacing.elapsedMs) && r.pacing.elapsedMs > 0,
+    ) ||
+    elapsedMs < 300000
+  ) {
+    report.eligible = false;
+    report.targetHz = null;
+    report.issues.push('Less than five minutes of measured frames');
+  }
+  return {
+    ...report,
+    measuredMs: elapsedMs,
+    frames: 3600 * runs.length,
+    pacingDriftPercent: report.eligible ? change((r) => r.pacing.p95Ms) : null,
+    gpuDriftPercent: report.eligible ? change((r) => r.gpuTiming.p95Ms) : null,
+    worstLegP95Ms: report.eligible
+      ? route.map((name, i) => ({
+          name,
+          p95Ms: Math.max(...runs.map((r) => r.legs[i].p95Ms)),
+        }))
+      : null,
+  };
+}
+function series(runs) {
   const key = (r) =>
     JSON.stringify([
       r.scene,
@@ -273,6 +315,7 @@ export function baseline(runs) {
       r.dpr,
       r.timerScope,
       r.scanTiles,
+      r.scanPlacement,
       r.scanBudgetBytes,
       r.reducedMotion,
       r.indirectLight,
@@ -286,13 +329,16 @@ export function baseline(runs) {
     runs,
     eligible,
     issues,
-    medianP95Ms: times[1],
-    worstP95Ms: times[2],
+    medianP95Ms:
+      (times[Math.floor(times.length / 2)] +
+        times[Math.floor((times.length - 1) / 2)]) /
+      2,
+    worstP95Ms: times.at(-1),
     targetHz: !eligible
       ? null
-      : times[2] <= 16.7
+      : times.at(-1) <= 16.7
         ? 60
-        : times[2] <= 33.3
+        : times.at(-1) <= 33.3
           ? 30
           : 0,
   };

@@ -1,4 +1,4 @@
-import { instanceBounds } from './instance-visibility.js';
+import { instanceBounds, measureInstances } from './instance-visibility.js';
 import { WEATHER_PRESETS } from './weather.js';
 import { siteGeometry } from './site-geometry.js';
 import { sphereMesh, planeMesh } from './mesh.js';
@@ -8,6 +8,7 @@ import { WorldStreamer, buildHeightmapRGBA } from './world.js';
 import {
   createPropArchetypes,
   createSpruceMesh,
+  createMarshMesh,
   createReedMesh,
 } from './props.js';
 import { tarn } from './tarn.js';
@@ -241,10 +242,13 @@ export function boathouse(scene) {
       );
     }
   }
-  const mesh = createReedMesh(),
+  const mesh = createMarshMesh(),
+    distant = createReedMesh(),
     instances = new Float32Array(clumps);
   const windAmp = 0.34;
-  scene.add({
+  const nearShape = measureInstances(mesh);
+  const farShape = measureInstances(distant);
+  const reedId = scene.add({
     mesh,
     instances,
     staticInstances: true,
@@ -260,8 +264,14 @@ export function boathouse(scene) {
       mesh,
       instances,
       windAmp * WEATHER_PRESETS.rain.windSpeed,
+      {
+        radius: Math.max(nearShape.radius, farShape.radius),
+        top: Math.max(nearShape.top, farShape.top),
+        bottom: Math.min(nearShape.bottom, farShape.bottom),
+      },
     ),
   });
+  const reeds = scene.entities.get(reedId);
   flush();
   const globe = sphereMesh(10, 18),
     beacons = [];
@@ -318,7 +328,13 @@ export function boathouse(scene) {
     e.castShadow = false;
     e.animated = true;
   }
-  return (s, t, playing) => {
+  return (s, t, playing, eye) => {
+    // Retain the instance array and conservative bounds across both LODs.
+    const dx = (eye?.[0] ?? s.x) + 12.21;
+    const dz = (eye?.[2] ?? s.z) - 54;
+    const distanceSq = dx * dx + dz * dz;
+    if (distanceSq > 36 ** 2) reeds.mesh = distant;
+    else if (distanceSq < 29 ** 2) reeds.mesh = mesh;
     const matrix = nodeMatrix({
       translation: [s.x, 0.03 * Math.sin(t * 2), s.z],
       rotation: [0, -Math.sin(s.yaw / 2), 0, Math.cos(s.yaw / 2)],

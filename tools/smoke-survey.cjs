@@ -2,7 +2,8 @@
 const { chromium } = require('playwright-core');
 const assert = require('node:assert/strict');
 async function main() {
-  const baseline = process.argv.includes('--baseline');
+  const sustained = process.argv.includes('--endurance');
+  const baseline = sustained || process.argv.includes('--baseline');
   const deviceRun = baseline || process.argv.includes('--device');
   const height = Number(process.env.WILDER_HEIGHT || 1080);
   if (deviceRun && ![1080, 1440, 2160].includes(height))
@@ -192,6 +193,35 @@ async function main() {
           .querySelector('#scanStatus')
           .textContent.startsWith('1 tile · 1 refined'),
       );
+      assert.equal(
+        await page.isDisabled('#frames option[value="endurance"]'),
+        true,
+      );
+      await page.click('#placement summary');
+      await page.fill('#scanScale', '0');
+      await page.click('#applyScan');
+      assert.match(await page.textContent('#placementStatus'), /Invalid/);
+      await page.fill('#scanScale', '1.25');
+      await page.fill('#scanYaw', '30');
+      await page.click('#aimScan');
+      await page.waitForSelector('#graphics[open]', { state: 'hidden' });
+      await page.click('#settings');
+      await page.waitForFunction(() =>
+        document.querySelector('#scanStatus').textContent.startsWith('1 tile'),
+      );
+      const downloadLayout = page.waitForEvent('download');
+      await page.click('#saveScan');
+      const layout = JSON.parse(
+        require('node:fs').readFileSync(
+          await (await downloadLayout).path(),
+          'utf8',
+        ),
+      );
+      assert.equal(layout.placement.yaw, 30);
+      assert.equal(layout.placement.scale, 1.25);
+      assert.deepEqual(layout.tiles, manifest.tiles);
+      await page.click('#resetScan');
+      assert.equal(await page.inputValue('#scanScale'), '1');
       await page.click('#removeScan');
       assert.equal(await page.textContent('#scanStatus'), '');
       await page.click('#run');
@@ -208,11 +238,14 @@ async function main() {
       await page.click('#settings');
       if (deviceRun) {
         await page.selectOption('#output', String(height));
-        await page.selectOption('#frames', baseline ? 'baseline' : '3600');
+        await page.selectOption(
+          '#frames',
+          sustained ? 'endurance' : baseline ? 'baseline' : '3600',
+        );
       }
       await page.click('#run');
       await page.waitForSelector('#graphics[open]', {
-        timeout: baseline ? 1800000 : 600000,
+        timeout: sustained ? 10800000 : baseline ? 1800000 : 600000,
       });
       console.log(await page.textContent('#results'));
       const pending = page.waitForEvent('download');
@@ -231,11 +264,15 @@ async function main() {
           );
       }
       if (baseline) {
-        assert.equal(report.runs.length, 3);
+        if (sustained) {
+          assert.ok(report.runs.length >= 5 && report.runs.length <= 15);
+          assert.ok(report.measuredMs >= 300000);
+          assert.ok(Number.isFinite(report.gpuDriftPercent));
+        } else assert.equal(report.runs.length, 3);
         assert.equal(report.eligible, true);
       }
       for (const data of baseline ? report.runs : [report]) {
-        assert.equal(data.scene, 'glass-tarn-v9');
+        assert.equal(data.scene, 'glass-tarn-v10');
         if (advanced) assert.equal(data.screenReflections, true);
         else assert.equal(typeof data.screenReflections, 'boolean');
         assert.equal(data.contactShadows, advanced);

@@ -6,7 +6,12 @@ import { lakeLight } from './lake-light.js';
 import { loadRocks, shoreline } from './shore-detail.js';
 import { surveyLens } from './survey-lens.js';
 import { surveyControls } from './survey-controls.js';
-import { measureSurvey, baseline } from './survey-benchmark.js';
+import {
+  measureSurvey,
+  baseline,
+  endurance,
+  continueEndurance,
+} from './survey-benchmark.js';
 import { Scene } from './engine.js';
 import { FixedStepLoop } from './runtime.js';
 import { WebGL2Renderer } from './webgl2-renderer.js';
@@ -58,7 +63,7 @@ function view() {
       ? surveyCamera(state, scene.cinematic, reduced.matches)
       : { position: [-21, 2.45, 66], target: [-13, 4, 42], fov: 54 },
   );
-  animate(state, t, aboard);
+  animate(state, t, aboard, camera.position);
   scene.ripples = aboard ? state.trail?.points : null;
   scene.wake = kayakWake(state, aboard, scene.wake);
   Object.assign(atmosphere, weather.current, {
@@ -259,7 +264,12 @@ async function benchmark(frames, scans, repeats = 1) {
   document.addEventListener('visibilitychange', cancel);
   try {
     const reports = [];
-    for (let pass = 1; pass <= repeats; pass++) {
+    const sustained = repeats === 'endurance';
+    for (
+      let pass = 1;
+      sustained ? continueEndurance(reports) : pass <= repeats;
+      pass++
+    ) {
       controller.signal.throwIfAborted();
       previousPose = null;
       mode = 'bench';
@@ -285,6 +295,7 @@ async function benchmark(frames, scans, repeats = 1) {
             viewport: [innerWidth, innerHeight],
             reducedMotion: reduced.matches,
             weather: fixedWeather ?? 'route',
+            scanPlacement: scans?.placement ?? null,
             scanTiles: scans?.tiles.length ?? 0,
             scanBudgetBytes: scans?.geometryLimit ?? null,
             shoreline: !!shore,
@@ -297,8 +308,11 @@ async function benchmark(frames, scans, repeats = 1) {
           },
           progress: (i) =>
             ($('#measuring span').textContent =
-              (repeats > 1 ? 'Run ' + pass + ' / ' + repeats + ' · ' : '') +
-              (i < 0 ? 'Warming up…' : i + ' / ' + frames)),
+              (sustained
+                ? 'Endurance · route ' + pass + ' · '
+                : repeats > 1
+                  ? 'Run ' + pass + ' / ' + repeats + ' · '
+                  : '') + (i < 0 ? 'Warming up…' : i + ' / ' + frames)),
           draw(i) {
             const leg = stations[state.index]?.name ?? 'Docked';
             const before = shore?.pages.uploads ?? 0,
@@ -322,6 +336,7 @@ async function benchmark(frames, scans, repeats = 1) {
         }),
       );
     }
+    if (sustained) return endurance(reports);
     return repeats === 1 ? reports[0] : baseline(reports);
   } finally {
     window.removeEventListener('resize', cancel);

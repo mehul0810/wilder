@@ -316,3 +316,22 @@ body.play #settings {
     gap: 4px;
   }
 }
+#placement {
+  margin: 8px 0;
+  padding: 12px;
+  background: #122f35;
+  border-radius: 10px;
+}
+#placement summary { color: var(--gold); cursor: pointer; }
+#placement .axes { display: flex; gap: 10px; }
+#placement label { min-width: 0; }
+#placement input {
+  width: 7rem;
+  min-width: 0;
+  padding: 7px;
+  color: ivory;
+  border: 1px solid #ffffff52;
+  border-radius: 6px;
+  background: #0b262b;
+}
+#placement button { margin: 3px 0; }

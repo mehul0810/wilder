@@ -437,7 +437,7 @@ async function measure() {
     if (aborted) throw Error('Measurement cancelled.');
     const stats = pacingStats(intervals);
     const report = {
-      scene: 'cedar-v16',
+      scene: 'cedar-v17',
       gpuTiming: gpuTimes.length
         ? {
             samples: gpuTimes.length,

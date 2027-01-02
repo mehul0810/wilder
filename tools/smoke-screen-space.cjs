@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const { chromium } = require('playwright-core');
 
 async function main() {
-  const { reflectionTrace, contactTrace } =
+  const { reflectionTrace, reflectionFilter, contactTrace } =
     await import('../src/screen-space.js');
   const browser = await chromium.launch({
     executablePath: process.env.CHROMIUM || '/usr/bin/chromium',
@@ -40,6 +40,7 @@ async function main() {
             depth[y * size + x] = Math.round(
               (65535 * (1 - 1 / z)) / (1 - 1 / 101),
             );
+            if (x >= 144) markers[(y * size + x) * 4] = 255;
             if (x < 192) markers[(y * size + x) * 4 + 3] = 255;
           }
         // The first ray meets the wall at t=2.5, inside the 1.44–3.24 m bracket.
@@ -54,10 +55,14 @@ async function main() {
           traceReflection(vec3f(1.,0.,-2.),vec3f(.6,0.,-.8),planes).z,
           contactVisibility(vec2f(.5,.5),vec4f(.8,0.,0.,.6),planes),
           contactVisibility(vec2f(.1,.5),light,planes))`,
+          `vec4f(reflectionColor(vec2f(144./256.,.5),planes,0.).r,
+          reflectionColor(vec2f(144./256.,.875),planes,0.).r,
+          reflectionColor(vec2f(143.8/256.,.875),planes,0.).r,
+          reflectionColor(vec2f(143.5/256.,.5),planes,1.).r)`,
         ];
         function webgl() {
           const canvas = document.createElement('canvas');
-          canvas.width = 3;
+          canvas.width = 4;
           canvas.height = 1;
           const gl = canvas.getContext('webgl2', {
             premultipliedAlpha: false,
@@ -80,20 +85,20 @@ async function main() {
           gl_Position=vec4(gl_VertexID==1?3.:-1.,gl_VertexID==2?3.:-1.,0.,1.);
         }`,
           );
-          const [a, b, c] = cases(false);
+          const [a, b, c, d] = cases(false);
           attach(
             gl.FRAGMENT_SHADER,
             `precision highp float;
           #define vec2f vec2
           #define vec3f vec3
           #define vec4f vec4
-          uniform highp sampler2D opaqueDepth,lensDepth;
+          uniform highp sampler2D opaqueDepth,lensDepth,opaqueColor;
           const mat4 opticsVP=mat4(1.,0.,0.,0.,0.,1.,0.,0.,0.,0.,-1.02,-1.,0.,0.,-2.02,0.);
           const vec2 planes=vec2(1.,101.);
           const vec4 light=vec4(1.,0.,0.,0.);
           out vec4 color;
           ${glsl}
-          void main(){color=gl_FragCoord.x<1.?${a}:gl_FragCoord.x<2.?${b}:${c};}`,
+          void main(){color=gl_FragCoord.x<1.?${a}:gl_FragCoord.x<2.?${b}:gl_FragCoord.x<3.?${c}:${d};}`,
           );
           gl.linkProgram(program);
           if (!gl.getProgramParameter(program, gl.LINK_STATUS))
@@ -113,9 +118,24 @@ async function main() {
             gl.UNSIGNED_SHORT,
             depth,
           );
+          gl.activeTexture(gl.TEXTURE1);
+          gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+          gl.texImage2D(
+            gl.TEXTURE_2D,
+            0,
+            gl.RGBA8,
+            size,
+            size,
+            0,
+            gl.RGBA,
+            gl.UNSIGNED_BYTE,
+            markers,
+          );
+          gl.uniform1i(gl.getUniformLocation(program, 'opaqueColor'), 1);
           gl.drawArrays(gl.TRIANGLES, 0, 3);
-          const bytes = new Uint8Array(12);
-          gl.readPixels(0, 0, 3, 1, gl.RGBA, gl.UNSIGNED_BYTE, bytes);
+          const bytes = new Uint8Array(16);
+          gl.readPixels(0, 0, 4, 1, gl.RGBA, gl.UNSIGNED_BYTE, bytes);
           if (gl.getError()) throw Error('WebGL trace readback failed');
           return Array.from(bytes, (x) => x / 255);
         }
@@ -133,7 +153,7 @@ async function main() {
           const light=vec4f(1.,0.,0.,0.);
           @group(0) @binding(0) var depthMap:texture_depth_2d;
           @group(0) @binding(1) var markers:texture_2d<f32>;
-          @group(0) @binding(2) var<storage,read_write> results:array<vec4f,3>;
+          @group(0) @binding(2) var<storage,read_write> results:array<vec4f,4>;
           ${wgsl}
           @compute @workgroup_size(1) fn main(){
             ${cases(true)
@@ -160,11 +180,11 @@ async function main() {
             return texture.createView();
           }
           const output = device.createBuffer({
-            size: 48,
+            size: 64,
             usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
           });
           const read = device.createBuffer({
-            size: 48,
+            size: 64,
             usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
           });
           const entries = [
@@ -184,7 +204,7 @@ async function main() {
           );
           pass.dispatchWorkgroups(1);
           pass.end();
-          enc.copyBufferToBuffer(output, 0, read, 0, 48);
+          enc.copyBufferToBuffer(output, 0, read, 0, 64);
           device.queue.submit([enc.finish()]);
           const error = await device.popErrorScope();
           if (error) throw Error(error.message);
@@ -196,7 +216,10 @@ async function main() {
         }
         return { webgl: webgl(), webgpu: await webgpu() };
       },
-      [false, true].map((gpu) => reflectionTrace(gpu) + contactTrace(gpu)),
+      [false, true].map(
+        (gpu) =>
+          reflectionTrace(gpu) + reflectionFilter(gpu) + contactTrace(gpu),
+      ),
     );
     for (const [
       api,
@@ -213,9 +236,15 @@ async function main() {
         marked,
         backFace,
         empty,
+        blend,
+        near,
+        distant,
+        exact,
       ],
     ] of Object.entries(results)) {
       const gpu = api === 'webgpu';
+      assert.ok(Math.abs(blend - 0.5) < 0.005);
+      assert.deepEqual([near, distant, exact], [1, 0, 0]);
       assert.ok(
         Math.abs(u - 0.65) < 0.005 &&
           Math.abs(v - (gpu ? 0.3875 : 0.6125)) < 0.005 &&

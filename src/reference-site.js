@@ -1,3 +1,5 @@
+import { walkPose, strideAt } from './locomotion.js';
+export { walkPose } from './locomotion.js';
 import { furnish } from './lounge.js';
 import { bannerState, bannerMesh, poseBanner } from './banner.js';
 import { pavilionGrid } from './probe-grid.js';
@@ -217,27 +219,7 @@ function garden(scene) {
   }
 }
 
-// A planted foot travels backwards relative to the hip during stance.
-// Solve the two equal leg segments in the sagittal plane.
-export function walkPose(t, side) {
-  const cycle = t + side * 0.25,
-    phase = cycle - Math.floor(cycle);
-  const swing = phase >= 0.5;
-  const u = swing ? (phase - 0.5) * 2 : phase * 2;
-  const ankleZ = swing ? -0.32 + 0.64 * u * u * (3 - 2 * u) : 0.32 - 0.64 * u;
-  const ankleY = 0.08 + (swing ? 0.13 * Math.sin(Math.PI * u) : 0);
-  const hipY = 0.89 - 0.038 * Math.cos(phase * 4 * Math.PI);
-  const dy = hipY - ankleY,
-    len = Math.hypot(dy, ankleZ);
-  const bend = Math.sqrt(0.45 ** 2 - len ** 2 / 4);
-  return {
-    hipY,
-    ankleY,
-    ankleZ,
-    kneeY: (hipY + ankleY) / 2 + (bend * ankleZ) / len,
-    kneeZ: ankleZ / 2 + (bend * dy) / len,
-  };
-}
+// Bind the forward-plane gait to the skinned jacket and separate limbs.
 function walker(scene) {
   const mesh = sphereMesh(10, 14);
   const jacket = [0.69, 0.28, 0.035],
@@ -246,7 +228,7 @@ function walker(scene) {
   function part(color, geometry = mesh) {
     const id = scene.add({
       mesh: geometry,
-      animated:true,
+      animated: true,
       material: {
         baseColorFactor: [...color, 1],
         skin: color === skin ? 0.58 : 0,
@@ -292,7 +274,8 @@ function walker(scene) {
     const thigh = part(jeans),
       shin = part(jeans),
       foot = part(black),
-      arm = part(jacket),
+      upper = part(jacket),
+      lower = part(jacket),
       hand = part(skin);
     const shoe = scene.lightBlockers.add(
       [0, 0, 0],
@@ -300,8 +283,12 @@ function walker(scene) {
       0.19,
       0.88,
     );
-    return (t, z) => {
-      const { hipY, ankleY, ankleZ, kneeY, kneeZ } = walkPose(t, s);
+    return (t, z, breath, speed) => {
+      const { hipY, ankleY, ankleZ, kneeY, kneeZ, pitch, arm } = walkPose(
+        t + 0.25,
+        s,
+        speed,
+      );
       const x = s * 0.095;
       thigh(
         x,
@@ -324,24 +311,36 @@ function walker(scene) {
       shoe[0] = x - 5;
       shoe[1] = 0.16 + ankleY - 0.025;
       shoe[2] = z + ankleZ + 0.055;
-      foot(x, ankleY - 0.025, shoe[2], 0.075, 0.055, 0.14);
-      arm(
-        s * 0.215,
-        hipY + 0.26,
-        z - ankleZ * 0.43,
+      foot(x, ankleY - 0.025, shoe[2], 0.075, 0.055, 0.14, pitch);
+      const y = hipY + 0.53 + breath;
+      const { jointY: ey, jointZ: ez, endY: wy, endZ: wz } = arm;
+      upper(
+        s * 0.213,
+        y + ey / 2,
+        z + ez / 2,
         0.071,
-        0.32,
+        0.181,
         0.076,
-        ankleZ * 1.5,
+        -Math.atan2(ez, -ey),
       );
-      hand(s * 0.215, hipY - 0.035, z - ankleZ * 0.86, 0.05, 0.08, 0.05);
+      lower(
+        s * 0.213,
+        y + (wy + ey) / 2,
+        z + (wz + ez) / 2,
+        0.06,
+        0.174,
+        0.063,
+        -Math.atan2(wz - ez, ey - wy),
+      );
+      hand(s * 0.213, y + wy, z + wz, 0.05, 0.075, 0.05);
       return hipY;
     };
   });
-  return (t) => {
+  return (t, time = t, speed = 1) => {
     const z = ((t * 1.28 + 49) % 96) - 48;
-    const y = sides[0](t, z);
-    sides[1](t, z);
+    const breath = 0.009 * (1 - speed) * Math.sin(1.6 * time);
+    const y = sides[0](t, z, breath, speed) + breath;
+    sides[1](t, z, breath, speed);
     deform(
       torso,
       mesh,
@@ -351,7 +350,7 @@ function walker(scene) {
         [{}, { parent: 0 }],
         lean(-0.12),
         lean(0.12),
-        0.5 + 0.5 * Math.sin(t * 6.283),
+        0.5 + 0.5 * speed * Math.sin(t * Math.PI * 2),
       ),
     );
     eyes.forEach((eye, i) =>
@@ -452,7 +451,9 @@ export function buildSite(scene) {
       8 * i,
     );
   return (t, life) => {
-    pose(life ? life.resident.distance / 1.28 : t);
+    if (life)
+      pose(life.resident.distance / 1.28, t, strideAt(life.tick / 60).speed);
+    else pose(t);
     if (life) poseBanner(banner, life.banner);
     const car = life?.traffic;
     // Quantized direct-light occluder. Keep the static transfer matrix

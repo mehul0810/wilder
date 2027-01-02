@@ -137,3 +137,35 @@ ${gpu ? 'fn contactVisibility(uv:vec2f,lightClip:vec4f,planes:vec2f)->f32' : 'fl
   return 1.-.26*occlusion*(1.-smoothstep(20.,36.,depth));
 }`;
 }
+
+// Reconstruct subpixel reflection hits without blending across silhouettes.
+// Texture filtering alone mixes geometry at unrelated depths. Always retain
+// the nearest texel, and broaden its three neighbours for rough surfaces.
+export function reflectionFilter(gpu) {
+  const { value, variable, index, pair, triple, quad, pixel, extent, sample } =
+    dialect(gpu, 'opaqueDepth');
+  const local = (t) => (gpu ? 'let' : t);
+  return `
+${gpu ? 'fn reflectionColor(uv:vec2f,planes:vec2f,spread:f32)->vec3f' : 'vec3 reflectionColor(vec2 uv,vec2 planes,float spread)'}{
+  ${local(pair)} size=${extent};
+  ${local(pixel)} center=${pixel}(uv*size);
+  ${local(pair)} frac=uv*size-${pair}(center)-.5;
+  ${local(pair)} part=mix(abs(frac),${pair}(.5),clamp(spread,0.,1.));
+  ${value} range=1.-planes.x/planes.y;
+  ${value} base=1.-${sample('center')}*range;
+  ${gpu ? 'var' : quad} sum=${quad}(0.);
+  for(${index} i=0;i<4;i++){
+    ${local(pair)} stepUV=${pair}(${pixel}(i%2,i/2));
+    ${local(pixel)} q=center+${pixel}(sign(frac)*stepUV);
+    if(q.x<0 || q.y<0 || q.x>=${gpu ? 'i32' : 'int'}(size.x) || q.y>=${gpu ? 'i32' : 'int'}(size.y)){continue;}
+    ${value} z=1.-${sample('q')}*range;
+    ${value} support=1.-smoothstep(.006,.025,abs(z-base)/max(base,.000001));
+    if(support<=0.){continue;}
+    ${local(quad)} tap=${gpu ? 'textureLoad(markers,q,0)' : 'texelFetch(opaqueColor,q,0)'};
+    ${gpu ? 'if(tap.a<.7){continue;}' : ''}
+    ${local(pair)} w=mix(1.-part,part,stepUV);
+    sum+=${quad}(tap.rgb,1.)*(support*w.x*w.y);
+  }
+  return sum.rgb/max(sum.a,.00001);
+}`;
+}

@@ -1,3 +1,4 @@
+import { placeTiles, centerPlacement } from './scan-placement.js';
 import { AdaptiveResolution, streamBudget } from './render-quality.js';
 import { adapterClass } from './survey-benchmark.js';
 
@@ -53,6 +54,7 @@ export function surveyControls({
     location.search = query.toString();
   };
   let scans,
+    project,
     epoch = 0,
     report;
   const reset = () => renderer.post?.invalidateHistory();
@@ -105,11 +107,82 @@ export function surveyControls({
   function unload() {
     epoch++;
     scans?.dispose();
-    scans = null;
+    scans = project = null;
+    $('#save').hidden = true;
+    results.textContent = '';
+    $('#placement').hidden = true;
     files.value = '';
     status.textContent = '';
     $('#removeScan').hidden = true;
     reset();
+  }
+  const axes = ['#scanX', '#scanY', '#scanZ'].map($);
+  const message = $('#placementStatus');
+  function setPlacement(next, placement = {}) {
+    const { ScanStream } = next;
+    const tiles = placeTiles(next.local, placement);
+    const replacement = new ScanStream(
+      scene,
+      renderer,
+      tiles,
+      (changed = true) => {
+        scanStatus();
+        if (changed) {
+          reset();
+          refresh();
+        }
+      },
+      undefined,
+      undefined,
+      budget.geometryBytes,
+    );
+    scans?.dispose();
+    scans = replacement;
+    $('#removeScan').hidden = false;
+    project = next;
+    scans.placement = placement;
+    axes.forEach((el, i) => (el.value = placement.translation?.[i] ?? 0));
+    $('#scanYaw').value = placement.yaw ?? 0;
+    $('#scanScale').value = placement.scale ?? 1;
+    $('#save').hidden = true;
+    results.textContent = '';
+    message.textContent = '';
+    reset();
+    update();
+    refresh();
+  }
+  for (const id of ['aimScan', 'applyScan', 'resetScan', 'saveScan']) {
+    $('#' + id).onclick = () => {
+      if (!project) return;
+      try {
+        const yaw = $('#scanYaw').valueAsNumber,
+          scale = $('#scanScale').valueAsNumber;
+        const placement =
+          id === 'resetScan'
+            ? project.manifest.placement
+            : id === 'aimScan'
+              ? centerPlacement(project.local, camera.target, yaw, scale)
+              : { translation: axes.map((el) => el.valueAsNumber), yaw, scale };
+        if (id === 'saveScan') {
+          placeTiles(project.local, placement);
+          const json = JSON.stringify({ ...project.manifest, placement });
+          const blob = new Blob([json], { type: 'application/json' });
+          if (blob.size > 1048576)
+            throw Error('Layout exceeds manifest size limit');
+          const link = document.createElement('a');
+          link.href = URL.createObjectURL(blob);
+          link.download = 'layout.json';
+          link.click();
+          setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+          message.textContent = 'Load layout.json with the same GLB files.';
+        } else {
+          setPlacement(project, placement);
+          if (id !== 'resetScan') dialog.close();
+        }
+      } catch (e) {
+        message.textContent = e.message;
+      }
+    };
   }
   files.onchange = async () => {
     const selection = [...files.files];
@@ -118,30 +191,11 @@ export function surveyControls({
     $('#run').disabled = true;
     files.disabled = true;
     try {
-      const { scanTiles, ScanStream } = await import('./scan-stream.js');
-      const tiles = await scanTiles(selection);
+      const { scanProject, ScanStream } = await import('./scan-stream.js');
+      const next = await scanProject(selection);
       if (id !== epoch) return;
-      const replacement = new ScanStream(
-        scene,
-        renderer,
-        tiles,
-        (changed = true) => {
-          scanStatus();
-          if (changed) {
-            reset();
-            refresh();
-          }
-        },
-        undefined,
-        undefined,
-        budget.geometryBytes,
-      );
-      scans?.dispose();
-      scans = replacement;
-      $('#removeScan').hidden = false;
-      reset();
-      update();
-      refresh();
+      setPlacement({ ...next, ScanStream }, next.manifest.placement);
+      $('#placement').hidden = false;
     } catch (e) {
       if (id === epoch) status.textContent = e.message;
     } finally {
@@ -215,6 +269,10 @@ export function surveyControls({
   $('#close').onclick = () => dialog.close();
   const baselineOption = $('#frames option[value="baseline"]');
   baselineOption.disabled = adapterClass(stats) !== 'hardware-reported';
+  const enduranceOption = $('#frames option[value="endurance"]');
+  enduranceOption.disabled = baselineOption.disabled;
+  if (enduranceOption.disabled)
+    enduranceOption.textContent = 'Endurance · hardware required';
   if (baselineOption.disabled)
     baselineOption.textContent = 'Baseline · hardware required';
   $('#run').onclick = async () => {
@@ -225,16 +283,24 @@ export function surveyControls({
     try {
       const value = $('#frames').value;
       report =
-        value === 'baseline'
-          ? await benchmark(3600, scans, 3)
-          : await benchmark(Number(value), scans);
+        value === 'endurance'
+          ? await benchmark(3600, scans, 'endurance')
+          : value === 'baseline'
+            ? await benchmark(3600, scans, 3)
+            : await benchmark(Number(value), scans);
       results.textContent = report.runs
         ? [
             report.eligible
-              ? 'Hardware-reported · 3 runs'
+              ? 'Hardware-reported · ' + report.runs.length + ' runs'
               : report.issues.find(Boolean),
             report.medianP95Ms.toFixed(1) + ' ms median p95',
             report.worstP95Ms.toFixed(1) + ' ms worst p95',
+            report.measuredMs
+              ? Math.round(report.measuredMs / 1000) + ' s measured'
+              : '',
+            report.gpuDriftPercent != null
+              ? report.gpuDriftPercent.toFixed(1) + '% GPU p95 change'
+              : '',
             report.eligible
               ? report.targetHz
                 ? report.targetHz + ' Hz pacing target met'

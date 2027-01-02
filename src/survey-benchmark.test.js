@@ -91,7 +91,7 @@ test('screen effects are identified in reports and failed captures invalidate th
   renderer.screenReflections = true;
   renderer.contactShadows = true;
   const r = await measureSurvey(args);
-  assert.equal(r.scene, 'glass-tarn-v9');
+  assert.equal(r.scene, 'glass-tarn-v10');
   assert.equal(r.screenReflections, true);
   assert.equal(r.contactShadows, true);
   renderer.renderStats.reflectionCaptureFailed = true;
@@ -252,4 +252,45 @@ test('a full guided route assigns sparse timer results to all five stations and 
   const docked = report.legs.at(-1);
   docked.gpuTiming.samples = Math.ceil(docked.frames * 0.05) - 1;
   assert.match(timingIssue(report), /Docked/);
+});
+
+test('endurance reports preserve every pass and withhold drift for short or unverified series', async () => {
+  const { endurance, continueEndurance } =
+    await import('./survey-benchmark.js');
+  const make = (p95Ms) => ({
+    classification: 'hardware-reported',
+    adapter: 'Apple M2',
+    backend: 'webgpu',
+    pacing: { frames: 3600, p95Ms, elapsedMs: 60000 },
+    gpuTiming: { samples: 360, medianMs: 6, p95Ms: p95Ms / 2 },
+    legs: [...stations.map((s) => s.name), 'Docked'].map((name) => ({
+      name,
+      frames: 600,
+      p95Ms,
+      gpuTiming: { samples: 60, medianMs: 6, p95Ms: p95Ms / 2 },
+    })),
+  });
+  const runs = [16, 16, 17, 20, 20].map(make);
+  assert.ok(continueEndurance(runs.slice(0, 4)));
+  assert.ok(!continueEndurance(runs));
+  const r = endurance(runs);
+  assert.equal(r.frames, 18000);
+  assert.equal(r.targetHz, 30);
+  assert.equal(r.gpuDriftPercent, 25);
+  assert.equal(r.pacingDriftPercent, 25);
+  assert.equal(r.worstLegP95Ms[0].p95Ms, 20);
+  const short = runs.map((v) => ({
+    ...v,
+    pacing: { ...v.pacing, elapsedMs: 15000 },
+  }));
+  assert.ok(continueEndurance(short));
+  const cap = [...short, ...short, ...short];
+  assert.ok(!continueEndurance(cap));
+  assert.equal(endurance(cap).targetHz, null);
+  runs[2].classification = 'software';
+  assert.equal(endurance(runs).gpuDriftPercent, null);
+  assert.throws(
+    () => endurance([...runs, { ...make(18), scanPlacement: { scale: 2 } }]),
+    /Inconsistent/,
+  );
 });

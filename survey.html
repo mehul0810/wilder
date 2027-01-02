@@ -69,12 +69,29 @@
         <label for="files">Local scan · manifest and GLB tiles</label>
         <input type="file" id="files" multiple accept=".json,.glb,.gz" />
         <div id="scanStatus" role="status"></div>
+        <details id="placement" hidden>
+          <summary>Place scan in world</summary>
+          <p>Move the whole scan in metres. Rotation is around its local Y axis.</p>
+          <div class="axes">
+            <label>X <input id="scanX" type="number" step="any" required /></label>
+            <label>Y <input id="scanY" type="number" step="any" required /></label>
+            <label>Z <input id="scanZ" type="number" step="any" required /></label>
+          </div>
+          <label>Yaw in degrees <input id="scanYaw" type="number" step="any" required /></label>
+          <label>Scale <input id="scanScale" type="number" min="0.001" max="1000" step="any" required /></label>
+          <button id="aimScan">Centre in view</button>
+          <button id="applyScan">Apply</button>
+          <button id="resetScan">Reset</button>
+          <button id="saveScan">Save layout</button>
+          <p id="placementStatus" role="status"></p>
+        </details>
         <button id="removeScan" hidden>Unload scan</button>
         <label
           >Guided benchmark
           <select id="frames">
             <option value="120">Launch · 120 frames</option>
             <option value="3600">Full route · 3,600 frames</option>
+            <option value="endurance">Endurance · 5 min minimum</option>
             <option value="baseline">Baseline · 3 full routes</option>
           </select></label
         >

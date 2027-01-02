@@ -55,3 +55,25 @@ export function scree(gpu) {
    N=normalize(N-${v}(tilt.x,0.,tilt.y)*relief*(1.-damp)*1.6);
  }`;
 }
+
+// Wind scours exposed faces. Fine branching tongues survive on sheltered
+// slopes, with the high frequencies removed as the pixel footprint grows.
+export function snowCover(gpu) {
+  const f = gpu ? 'let' : 'float',
+    v = gpu ? 'vec2f' : 'vec2';
+  const p = gpu ? 'p' : 'worldPosition',
+    noise = gpu ? 'cloudNoise' : 'skyNoise';
+  return `
+  ${gpu ? 'var' : 'float'} accumulation=0.;
+  if(h>16.){
+    ${gpu ? 'let' : v} face=${v}(${p}.x*.76+${p}.z*.65,${p}.y+.28*${p}.z);
+    ${f} drift=${noise}(face*${v}(.068,.047));
+    ${f} footprint=${gpu ? 'worldPixel' : 'max(length(dx),length(dy))'};
+    ${f} tongues=(${noise}(face*${v}(.41,.095)+drift*1.7)-.5)*
+      (1.-smoothstep(.4,2.2,footprint));
+    ${f} shelter=drift-.5+.72*tongues-.18*N.x+.09*N.z;
+    ${f} edge=.5+min(2.,footprint);
+    ${f} line=smoothstep(22.-edge,31.+edge,h+8.*shelter);
+    accumulation=line*(1.-smoothstep(.31,.55,slope-.29*shelter));
+  }`;
+}

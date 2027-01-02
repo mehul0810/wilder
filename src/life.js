@@ -1,3 +1,4 @@
+import { strideAt } from './locomotion.js';
 import { bannerState, advanceBanner } from './banner.js';
 // Central time and stable identities keep simulation independent of draw rate.
 export const step = 1 / 60;
@@ -53,7 +54,7 @@ export function advanceLife(state, weather) {
   car.velocity += ((road - car.heave) * 135 - 15 * car.velocity) * step;
   car.heave += car.velocity * step;
   // A resident pauses at the end of a route before starting another circuit.
-  resident.distance += t % 24 < 21 ? 1.28 * step : 0;
+  resident.distance = strideAt(t).cycles * 1.28;
   resident.visits = Math.floor((resident.distance + 49) / 96);
   const water = 0.21 + wave(7, 5, t);
   const fraction = Math.min(1, Math.max(0, (water - float.y + 0.12) / 0.24));

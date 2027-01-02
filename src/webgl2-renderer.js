@@ -1,9 +1,9 @@
-import { reflectionTrace } from './screen-space.js';
+import { reflectionTrace, reflectionFilter } from './screen-space.js';
 import {darkSkyLut} from './atmosphere.js';
 import {packetCount,calmWater} from './lake-interaction.js';
 import {canopyWind} from './canopy-wind.js';
 import {waves, waterFresnel} from './water-optics.js';
-import {bedrock,scree} from './alpine.js';
+import {bedrock,scree,snowCover} from './alpine.js';
 import {scattering} from './surface-scattering.js';
 import {volumeFog} from './volume-fog.js';
 import {lensFrame} from './cinematic.js';
@@ -261,6 +261,7 @@ ${localLight}
 ${opticsShader}
 uniform vec2 tracePlanes;
 ${reflectionTrace(false)}
+${reflectionFilter(false)}
 ${waterFresnel(false)}
 ${shadowLighting}
 
@@ -414,7 +415,7 @@ void main() {
 
     if (tracePlanes.x>0.) {
       vec3 hit=traceReflection(worldPosition,R,tracePlanes);
-      if(hit.z>0.)refl=mix(refl,textureLod(opaqueColor,hit.xy,0.).rgb,hit.z);
+      if(hit.z>0.)refl=mix(refl,reflectionColor(hit.xy,tracePlanes,.14+.48*uWetness),hit.z);
     }
 
     vec3 H = normalize(V + L);
@@ -485,9 +486,8 @@ void main() {
     // Fade the fine grain before a screen pixel covers half a noise cell.
     float grit = 1. - smoothstep(.025,.08,max(length(dx),length(dy)));
     if(grit>0.) col *= 1.+grit*.44*(skyNoise(worldPosition.xz*6.)-.5);
-    float snowHeight = smoothstep(23.5, 33.5, h + (macro - 0.5) * 7.5);
-    float snowSlope = 1.0 - smoothstep(0.32, 0.56, slope);
-    float snowMask = clamp(snowHeight * snowSlope + uWetness * 0.0, 0.0, 1.0);
+    ${snowCover(false)}
+    float snowMask = accumulation;
     col = mix(col, snowCol, snowMask);
 
     // Wet shoreline darkening + weather wetness sheen
