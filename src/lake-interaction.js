@@ -1,7 +1,9 @@
+import {skyLutVectors} from './atmosphere.js';
 // World-space wave packets outlive the motion that created them. Keep the
 // ring on the simulation state so a benchmark cannot overwrite a paused run.
 export const packetCount = 6;
-export const frameBytes = 176 + 16 * packetCount;
+export const skyOffset = 44 + 4 * packetCount;
+export const frameBytes = 4 * skyOffset + 16 * skyLutVectors;
 export const calmWater = new Float32Array(packetCount * 4);
 export function emitRipple(state) {
   const t = state.elapsed;

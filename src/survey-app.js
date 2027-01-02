@@ -429,6 +429,8 @@ async function start() {
     stats.reflectionDraws,
     'reflection draws',
   );
+  document.body.dataset.ssr = String(stats.screenReflections);
+  document.body.dataset.contact = String(stats.contactShadows);
   document.body.dataset.reflections = String(stats.reflectionDraws ?? 0);
   bind();
   $('#settings').disabled = $('#launch').disabled = $('#tour').disabled = false;

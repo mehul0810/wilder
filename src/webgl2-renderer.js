@@ -1,6 +1,8 @@
+import { reflectionTrace } from './screen-space.js';
+import {darkSkyLut} from './atmosphere.js';
 import {packetCount,calmWater} from './lake-interaction.js';
 import {canopyWind} from './canopy-wind.js';
-import {waves} from './water-optics.js';
+import {waves, waterFresnel} from './water-optics.js';
 import {bedrock,scree} from './alpine.js';
 import {scattering} from './surface-scattering.js';
 import {volumeFog} from './volume-fog.js';
@@ -31,7 +33,7 @@ import {
   perspective,
   transform,
 } from './math3d.js';
-import { AdaptiveResolution } from './render-quality.js';
+import { AdaptiveResolution, adaptiveFrameCost } from './render-quality.js';
 
 const skyVertex = `#version 300 es
 out vec2 vNdc;
@@ -257,6 +259,9 @@ layout(location=1) out vec4 motion;
 ${lighting}
 ${localLight}
 ${opticsShader}
+uniform vec2 tracePlanes;
+${reflectionTrace(false)}
+${waterFresnel(false)}
 ${shadowLighting}
 
 float sampleTerrainH(vec2 wp) {
@@ -396,8 +401,7 @@ void main() {
     vec3 foamCol = mix(vec3(0.76, 0.84, 0.88), effLightColor * 0.35 + vec3(0.62), 0.35) * (0.3 + 0.7 * uDayFactor);
 
     vec3 R = reflect(-V, wN);
-    R.y = max(R.y, 0.02);
-    float fresnel = 0.03 + 0.97 * pow(1.0 - max(dot(wN, V), 0.0), 5.0);
+    float fresnel = interfaceReflectance(dot(wN,V));
     vec3 refl = sampleAtmosphere(R, true);
     if (uPlanar) {
       vec2 uv = gl_FragCoord.xy * uPixelSize + clamp(wN.xz * vec2(0.12, 0.28), -0.025, 0.025);
@@ -406,14 +410,18 @@ void main() {
       vec2 radius=(.45+uWetness)/vec2(textureSize(uReflection,0));
       vec3 filtered=.5*(texture(uReflection,uv+radius).rgb+texture(uReflection,uv-radius).rgb);
       refl = mix(refl, filtered, confidence);
-      fresnel = 0.0204 + 0.9796 * pow(1.0 - clamp(dot(wN,V),0.0,1.0), 5.0);
+    }
+
+    if (tracePlanes.x>0.) {
+      vec3 hit=traceReflection(worldPosition,R,tracePlanes);
+      if(hit.z>0.)refl=mix(refl,textureLod(opaqueColor,hit.xy,0.).rgb,hit.z);
     }
 
     vec3 H = normalize(V + L);
     float spec = pow(max(dot(wN, H), 0.0), 280.0) * 6.5;
     float broad = pow(max(dot(wN, H), 0.0), 32.0) * 0.22;
     float sh = visibility(wN, L)*sunThrough;
-    vec3 color = mix(waterBody, refl, clamp(fresnel * 1.08, 0.08, 0.96))
+    vec3 color = mix(waterBody, refl, fresnel)
       + effLightColor * (spec + broad) * sh;
     color = mix(color, foamCol, foam * 0.72);
 
@@ -653,6 +661,8 @@ export class WebGL2Renderer {
     quality = 'balanced',
     adaptiveResolution = true,
     planarWater = false,
+    screenReflections = false,
+    contactShadows = false,
     indirectLight = false,
     softShadows = false,
     shadows = true,
@@ -668,6 +678,8 @@ export class WebGL2Renderer {
     this.qualityName = quality;
     this.planarWater = planarWater;
     this.indirectLight = indirectLight;
+    this.screenReflections = screenReflections;
+    this.contactShadows = contactShadows;
     this.softShadows = softShadows;
     this.adaptiveResolution = adaptiveResolution;
     this.detailController = detailController;
@@ -748,11 +760,11 @@ export class WebGL2Renderer {
       'uFadeInStart', 'uFadeInEnd', 'uFadeOutStart', 'uFadeOutEnd',
       'blockerCount', 'blockerCenter[0]', 'blockerExtent[0]', 'blockerColor[0]',
       'occlusionMap', 'occlusionStrength', 'useBounce', 'softShadows', 'lightToWorld', 'shadowSpan', 'fluxMap',
-      'opaqueColor','opaqueDepth','opticsVP','optics','fabric',
+      'opaqueColor','opaqueDepth','opticsVP','tracePlanes','optics','fabric',
       'tableCapture','motionGroup','uMirrored', 'uPlanar', 'uReflection', 'uPixelSize',
       'room[0]','probes[0]','pageAtlas','facadeId','uSnowDepth','uSurfaceMode', 'uWaterLevel', 'wake','ripples[0]', 'previousWake', 'uFoliageWrap', 'uWetness', 'uSunDim',
       'uAlphaCutoff', 'uNormalScale', 'uSnowCap','uShaftFog', 'uApplyFog', 'uUseDither',
-      'uSunDir', 'uLightDir', 'uLightColor', 'uSkyZenith', 'uSkyHorizon',
+      'skyLut[0]', 'uSunDir', 'uLightDir', 'uLightColor', 'uSkyZenith', 'uSkyHorizon',
       'uGroundBounce', 'uDayFactor', 'uHorizonGlow', 'uNightFactor',
       'uCloudCover', 'uFogDensity','uVolume',
     ]) {
@@ -761,7 +773,7 @@ export class WebGL2Renderer {
 
     this.skyLocations = {};
     for (const name of [
-      'uVolume', 'uInvViewProj', 'uEye', 'uSunDir', 'uLightDir', 'uLightColor',
+      'skyLut[0]', 'uVolume', 'uInvViewProj', 'uEye', 'uSunDir', 'uLightDir', 'uLightColor',
       'uSkyZenith', 'uSkyHorizon', 'uGroundBounce', 'uDayFactor',
       'uHorizonGlow', 'uNightFactor', 'uTime', 'uCloudCover', 'uFogDensity',
     ]) {
@@ -1062,6 +1074,7 @@ export class WebGL2Renderer {
 
   uploadAtmosphereUniforms(locs, sun, time) {
     const gl = this.gl;
+    gl.uniform4fv(locs['skyLut[0]'],sun.skyLut ?? darkSkyLut);
     gl.uniform3fv(locs.uSunDir, sun.sunDir);
     gl.uniform3fv(locs.uLightDir, sun.activeLightDir);
     gl.uniform3fv(locs.uLightColor, sun.lightColor);
@@ -1390,17 +1403,17 @@ export class WebGL2Renderer {
 
   render(scene, _alpha, metrics) {
     this.pollGpuQueries();
-    const frameMetric = this.renderStats.gpuMs !== null ? Math.max(metrics.p95, this.renderStats.gpuMs) : metrics.p95;
-    const detail = this.detailController?.settings();
-    if (this.detailController) {
-      if (this.detailController.update(frameMetric)) this.resize();
-      if (this.shadows && detail.shadowSize && detail.shadowSize !== this.shadowSize) {
-        this.createShadowTargets(detail.shadowSize);
-      }
-    } else if (this.adaptiveResolution && this.quality.update(frameMetric)) {
-      this.resize();
+    const control = this.detailController ?? this.quality;
+    if (this.adaptiveResolution) {
+      const cost = adaptiveFrameCost(metrics, this.renderStats.gpuMs, control.targetFrameMs);
+      if (control.update(cost)) this.resize();
     }
-
+    const detail = this.detailController?.settings();
+    const allowTrace = detail?.screenSpaceEnabled ?? true;
+    this.renderStats.contactShadows = this.contactShadows && allowTrace;
+    if (this.shadows && detail?.shadowSize && detail.shadowSize !== this.shadowSize) {
+      this.createShadowTargets(detail.shadowSize);
+    }
     const gl = this.gl;
     let query = null;
     if (this.timerExt && this.pendingQueries.length < 4) {
@@ -1482,9 +1495,14 @@ export class WebGL2Renderer {
     }
     const glass = blendEntities.some(e=>e.material.transmission>0);
     gl.activeTexture(gl.TEXTURE11);
-    const captured=glass && this.snapshot.capture(this.post.targets.scene,this.post.isHdr);
-    if(!glass && this.snapshot.fbo)this.snapshot.dispose();
-    this.renderStats.transmission=captured;
+    const traceWater=this.screenReflections && allowTrace && waterEntities.length>0;
+    const capture=glass || traceWater;
+    const captured=capture && this.snapshot.capture(this.post.targets.scene,this.post.isHdr);
+    if(!capture && this.snapshot.fbo)this.snapshot.dispose();
+    this.renderStats.transmission=glass && captured;
+    this.renderStats.screenReflections=traceWater && captured;
+    this.renderStats.reflectionCaptureFailed=traceWater && !captured;
+    gl.uniform2f(this.locations.tracePlanes,this.renderStats.screenReflections ? .25 : 0,this.far);
     this.renderStats.internalSize=[this.post.width,this.post.height];
     this.renderStats.temporal=!!this.post.history;
     if(captured){
@@ -1573,7 +1591,8 @@ export class WebGL2Renderer {
       drawCalls++;
     }
 
-    // Project sun direction far from eye for screen-space crepuscular sun shafts
+    // Keep the radial bloom approximation for legacy skies. Physical
+    // scattering and shadowed fog already integrate the solar lobe.
     const sunWorld = [
       c.position[0] + sun.sunDir[0] * 600,
       c.position[1] + sun.sunDir[1] * 600,
@@ -1584,14 +1603,16 @@ export class WebGL2Renderer {
     const lLen = Math.hypot(lookDir[0], lookDir[1], lookDir[2]) || 1;
     const sunAlign = Math.max(0, (lookDir[0] * sun.sunDir[0] + lookDir[1] * sun.sunDir[1] + lookDir[2] * sun.sunDir[2]) / lLen);
     const shaftStrength =
-      sunScr && sun.sunDir[1] > -0.02 && this.fogEnabled
-        ? Math.pow(sunAlign, 3.0) * (0.14 + sun.horizonGlow * 0.24) * (this.atmosphere.sunDim ?? 1.0)
+      sunScr && sun.sunDir[1] > -0.02 && this.fogEnabled && !this.atmosphere.shaftFog
+        ? (1 - (sun.skyLut?.[3] ?? 0)) * Math.pow(sunAlign, 3.0) * (0.14 + sun.horizonGlow * 0.24) * (this.atmosphere.sunDim ?? 1.0)
         : 0.0;
 
     const bloomActive = this.detailController ? detail.bloomEnabled && this.bloomEnabled : this.bloomEnabled;
     const exposure = exposureScale(sun, this.atmosphere);
     this.post.compose({
       vp: viewProjection, inverse: invViewProj,
+      contactLight: sun.activeLightDir, far: this.far,
+      contactStrength: this.renderStats.contactShadows ? sun.dayFactor * (this.atmosphere.sunDim ?? 1) : 0,
       lens:lensFrame(c,this.canvas.width,this.canvas.height,.25,this.far),
       exposure,
       bloomEnabled: bloomActive,

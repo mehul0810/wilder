@@ -43,7 +43,7 @@ async function main() {
         'survey.html?backend=' +
           backend +
           (advanced
-            ? '&resolve=up&clouds=1&shafts=1&gi=1&lens=1&pages=1&cull=1'
+            ? '&resolve=up&clouds=1&shafts=1&ssr=1&contact=1&gi=1&lens=1&pages=1&cull=1'
             : '') +
           (storm ? '&weather=rain&planar=1' : '') +
           (wide ? '&range=wide' : ''),
@@ -68,6 +68,10 @@ async function main() {
       await page.click('#close');
     }
     assert.equal(await page.getAttribute('body', 'data-backend'), backend);
+    if (advanced) {
+      assert.equal(await page.getAttribute('body', 'data-ssr'), 'true');
+      assert.equal(await page.getAttribute('body', 'data-contact'), 'true');
+    }
     if (storm) {
       assert.equal(await page.textContent('#weather'), 'Rainstorm');
       assert.ok(
@@ -106,7 +110,7 @@ async function main() {
     await style.evaluate((e) => e.remove());
     if (process.env.CAPTURE)
       await page.screenshot({ path: process.env.CAPTURE });
-    if (advanced && !deviceRun) {
+    if (advanced && !deviceRun && !process.argv.includes('--benchmark')) {
       await page.click('#settings');
       const device = await page.textContent('#device');
       console.log(device);
@@ -116,6 +120,8 @@ async function main() {
       assert.match(device, /[1-9]\d* material pages/);
       assert.equal(await page.isChecked('#lens'), true);
       assert.equal(await page.isChecked('#shafts'), true);
+      assert.equal(await page.isChecked('#ssr'), true);
+      assert.equal(await page.isChecked('#contact'), true);
       assert.equal(await page.isVisible('#pagesRow'), backend === 'webgpu');
       assert.equal(await page.isChecked('#depthCull'), backend === 'webgpu');
       assert.equal(await page.inputValue('#output'), '0');
@@ -213,7 +219,10 @@ async function main() {
         assert.equal(report.eligible, true);
       }
       for (const data of baseline ? report.runs : [report]) {
-        assert.equal(data.scene, 'glass-tarn-v7');
+        assert.equal(data.scene, 'glass-tarn-v8');
+        if (advanced) assert.equal(data.screenReflections, true);
+        else assert.equal(typeof data.screenReflections, 'boolean');
+        assert.equal(data.contactShadows, advanced);
         assert.equal(data.submissionTiming.samples, data.pacing.frames);
         assert.equal(
           data.legs.reduce(

@@ -1,3 +1,4 @@
+import { contactTrace } from './screen-space.js';
 import {lensGL} from './cinematic.js';
 import { temporalFragment, jitterProjection } from './temporal.js';
 /**
@@ -71,7 +72,14 @@ float lumaOf(vec3 c) {
 }
 
 ${lensGL}
+uniform vec4 contactLight;
+uniform vec3 contactSettings;
+${contactTrace(false)}
+// Reuse the centre visibility across FXAA taps. Trace once per output
+// pixel and attenuate linear scene radiance before bloom and tone mapping.
+float contactWeight = 1.;
 vec3 tone(vec2 uv,vec3 hdr) {
+  hdr *= contactWeight;
   if (uBloomEnabled) hdr += texture(uBloom, uv).rgb * uBloomStrength;
   vec3 mapped = aces(hdr * uExposure);
   vec2 centered = uv - 0.5;
@@ -87,6 +95,10 @@ void main() {
   vec3 hdr=texture(uScene,vUv).rgb;
   bool blurred=false;
   if(lens.z>0.)hdr=lensColor(vUv,hdr,blurred);
+  if(contactSettings.z>0.) {
+    float visibility=contactVisibility(vUv,contactLight,contactSettings.xy);
+    contactWeight=mix(1.,visibility,contactSettings.z);
+  }
   vec3 rgbM=tone(vUv,hdr);
 
   if (uFxaaEnabled && !blurred) {
@@ -177,6 +189,8 @@ export class PostProcessor {
       direction: gl.getUniformLocation(this.blurProg, 'uDirection'),
     };
     this.compLocs = {
+      contactLight:gl.getUniformLocation(this.compProg,'contactLight'),
+      contactSettings:gl.getUniformLocation(this.compProg,'contactSettings'),
       objectIds:gl.getUniformLocation(this.compProg,'objectIds'),
       travel:gl.getUniformLocation(this.compProg,'travel[0]'),
       lens:gl.getUniformLocation(this.compProg,'lens'),
@@ -380,7 +394,7 @@ export class PostProcessor {
   }
 
   compose({
-    vp, inverse, lens=null,
+    vp, inverse, lens=null, contactLight, contactStrength=0, far,
     exposure = 1.0,
     bloomEnabled = true,
     bloomThreshold = 1.05,
@@ -428,6 +442,13 @@ export class PostProcessor {
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, source);
     gl.uniform1i(this.compLocs.scene, 0);
+    if(contactStrength>0){
+      const [x,y,z]=contactLight;
+      gl.uniform4f(this.compLocs.contactLight,
+        vp[0]*x+vp[4]*y+vp[8]*z, vp[1]*x+vp[5]*y+vp[9]*z,
+        vp[2]*x+vp[6]*y+vp[10]*z, vp[3]*x+vp[7]*y+vp[11]*z);
+    }
+    gl.uniform3f(this.compLocs.contactSettings,.25,far??1200,contactStrength);
     gl.activeTexture(gl.TEXTURE2);
     gl.bindTexture(gl.TEXTURE_2D,scene.depth);
     gl.uniform1i(this.compLocs.depth,2);

@@ -79,6 +79,19 @@ test('benchmark excludes warmup, separates frame pacing and timer samples, and r
   assert.equal(adapterClass({ gpu: 'WebKit WebGL' }), 'unverified');
   assert.equal(adapterClass({ gpu: 'NVIDIA', software: true }), 'software');
 });
+test('screen effects are identified in reports and failed captures invalidate them', async () => {
+  const { args, renderer } = fixture();
+  renderer.screenReflections = true;
+  renderer.contactShadows = true;
+  const r = await measureSurvey(args);
+  assert.equal(r.scene, 'glass-tarn-v8');
+  assert.equal(r.screenReflections, true);
+  assert.equal(r.contactShadows, true);
+  renderer.renderStats.reflectionCaptureFailed = true;
+  await assert.rejects(measureSurvey(args), /reflection capture/);
+  assert.equal(renderer.adaptiveResolution, true);
+  assert.equal(renderer.onGpuSample, undefined);
+});
 test('a cancelled or resized run cannot produce a report', async () => {
   const { args, renderer, controller } = fixture();
   args.progress = () => renderer.canvas.width++;
@@ -124,6 +137,12 @@ test('baseline requires comparable full routes and gates pacing claims on hardwa
   assert.equal(baseline(runs).medianP95Ms, 16);
   assert.equal(baseline(runs).targetHz, 30);
   assert.throws(() => baseline(runs.slice(1)));
+  for (const flag of ['screenReflections', 'contactShadows']) {
+    assert.throws(
+      () => baseline([{ ...runs[0], [flag]: true }, ...runs.slice(1)]),
+      /Inconsistent/,
+    );
+  }
   runs[0].classification = 'software';
   assert.equal(baseline(runs).targetHz, null);
   runs[0].classification = 'hardware-reported';

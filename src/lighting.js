@@ -7,7 +7,13 @@ uniform bool hasPanorama;
 ${skyShaderChunk}
 
 vec3 radiance(vec3 d, float level) {
-  if (!hasPanorama) return sampleAtmosphere(d, false);
+  if (!hasPanorama) {
+    // The sharp aerosol lobe belongs in polished reflections only.
+    float blur = min(1.,level*.2) * skyLut[0].w;
+    if (blur >= 1.) return skyDiffuse(d);
+    vec3 sky = sampleAtmosphere(d, false);
+    return blur > 0. ? mix(sky, skyDiffuse(d), blur) : sky;
+  }
   vec2 uv = vec2(0.5 + atan(d.z, d.x + 1e-8) / (2.0 * PI), 0.5 - asin(clamp(d.y, -1.0, 1.0)) / PI);
   return textureLod(panorama, uv, level).rgb;
 }

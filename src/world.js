@@ -1,11 +1,12 @@
 /**
- * Chunked open-world terrain streaming with multi-LOD skirted meshes, AABB bounds,
+ * Chunked open-world terrain streaming with multi-LOD terrain meshes, AABB bounds,
  * optional Web Worker off-thread generation, deterministic prop instancing,
  * heightmap baking for real water depth/foam, per-frame budgets, and eviction lifecycle.
  */
 
 import { DEFAULT_WORLD_CONFIG, sampleHeight, sampleNormal } from './noise.js';
 import { scatterChunkProps } from './props.js';
+import { buildRelief, reliefBudget } from './terrain-relief.js';
 
 export const LOD_SEGMENTS = Object.freeze([32, 16, 12, 6]);
 
@@ -68,8 +69,8 @@ export function buildHeightmapRGBA(
 }
 
 /**
- * Build a skirted terrain chunk mesh in world space (positions, normals, uvs, indices, bounds).
- * Downward skirts around all four borders eliminate cracks between neighboring LOD tiers.
+ * Glass Tarn shares a fixed perimeter across tiers. Generic meshes use
+ * downward skirts around all four borders to conceal LOD mismatches.
  */
 export function buildChunkMesh(
   cx,
@@ -78,6 +79,10 @@ export function buildChunkMesh(
   segments,
   config = DEFAULT_WORLD_CONFIG,
 ) {
+  if (config.landform === 'tarn' && LOD_SEGMENTS.includes(segments)) {
+    const mesh = buildRelief(cx, cz, chunkSize, segments, config);
+    return { ...mesh, bounds: computeBounds(mesh.positions) };
+  }
   const x0 = cx * chunkSize;
   const z0 = cz * chunkSize;
   const step = chunkSize / segments;
@@ -173,10 +178,12 @@ export function buildChunkMesh(
   return { positions, normals, uvs, indices, bounds: computeBounds(positions) };
 }
 
-// Geometry layout is 8 float components per vertex and 3 uint32s per triangle.
+// Reserve the worst case including every optional displaced vertex.
+// Generic meshes use 8 floats per vertex and 3 uint32s per triangle.
 // At maximum density a tile has <= 8² tree pairs and 15² grass instances.
-export function tileBudget(lod, props) {
+export function tileBudget(lod, props, config = DEFAULT_WORLD_CONFIG) {
   const n = LOD_SEGMENTS[lod];
+  if (config.landform === 'tarn') return reliefBudget(n) + (props ? 12288 : 0);
   return (
     32 * ((n + 1) ** 2 + 4 * (n + 1)) +
     24 * (n * n + 4 * n) +
@@ -197,7 +204,7 @@ export class WorldStreamer {
     this.config = { ...DEFAULT_WORLD_CONFIG, ...config };
     if (
       !Number.isSafeInteger(maxResidentBytes) ||
-      maxResidentBytes < tileBudget(0, true)
+      maxResidentBytes < tileBudget(0, true, this.config)
     )
       throw new RangeError('Budget must fit a near terrain tile with props');
     this.maxResidentBytes = maxResidentBytes;
@@ -237,7 +244,10 @@ export class WorldStreamer {
   }
 
   setConfig(nextConfig) {
-    this.config = { ...this.config, ...nextConfig };
+    const updated = { ...this.config, ...nextConfig };
+    if (this.maxResidentBytes < tileBudget(0, true, updated))
+      throw new RangeError('Budget must fit a near terrain tile with props');
+    this.config = updated;
     this.clear();
   }
 
@@ -393,8 +403,8 @@ export class WorldStreamer {
       item.wantsProps =
         !item.prefetch && item.dist <= propDistance + this.chunkSize * 1.4;
       const bytes = Math.max(
-        tileBudget(item.lod, item.wantsProps),
-        existing ? tileBudget(existing.lod, !!existing.props) : 0,
+        tileBudget(item.lod, item.wantsProps, this.config),
+        existing ? tileBudget(existing.lod, !!existing.props, this.config) : 0,
       );
       if (reserved + bytes > this.maxResidentBytes) break;
       reserved += bytes;
@@ -411,7 +421,7 @@ export class WorldStreamer {
         (chunk.cx + 0.5) * this.chunkSize - camX,
         (chunk.cz + 0.5) * this.chunkSize - camZ,
       );
-      const bytes = tileBudget(chunk.lod, !!chunk.props);
+      const bytes = tileBudget(chunk.lod, !!chunk.props, this.config);
       if (dist <= evictDist && reserved + bytes <= this.maxResidentBytes) {
         reserved += bytes;
         continue;

@@ -1,20 +1,30 @@
-// Project across tilted bedding planes, so cliff detail survives near-vertical
-// slopes. Suppress individual seams once their spacing falls below two pixels.
+// Weathering follows tilted planes of weakness. Warp the grain with the
+// terrain's coarse and fine fields, then interrupt it with crossing joints.
+// The same world coordinates feed both shading paths and the erosion field.
 export function bedrock(gpu) {
   const scalar = gpu ? 'let' : 'float';
-  const vec = gpu ? 'vec3f' : 'vec3';
+  const vec = gpu ? 'vec3f' : 'vec3',
+    pair = gpu ? 'vec2f' : 'vec2';
   const noise = gpu ? 'cloudNoise' : 'skyNoise';
   const pos = gpu ? 'p' : 'worldPosition';
   const size = gpu ? 'worldPixel' : 'max(length(dx),length(dy))';
+  const coarse = gpu ? 'region' : 'macro',
+    fine = gpu ? 'grain' : 'detail';
   return `
-    ${scalar} fold = dot(${pos},${vec}(.28,.91,-.17)) + 2.4*${noise}(${pos}.xz*.09);
-    ${scalar} joints = abs(fract(fold*.38)-.5);
-    ${scalar} widthM = clamp(.38*${size},.012,.23);
-    ${scalar} seam = (1.-smoothstep(.0,widthM,joints))*(.012/widthM);
-    ${scalar} ledge = smoothstep(.14,.35,slope);
-    ${scalar} band = sin(fold*2.3876)*(1.-smoothstep(.4,1.3,${size}));
-    granite *= 1.+ledge*(.14*band-.55*seam);
-    N = normalize(N+${vec}(.025,.12,-.04)*ledge*band);
+    ${scalar} ledge = smoothstep(.12,.38,slope);
+    if (ledge > .001) {
+      ${scalar} strike = dot(${pos}.xz,${pair}(.82,.57));
+      ${scalar} fold = dot(${pos},${vec}(.28,.91,-.17)) +
+        9.*(${coarse}-.5) + 1.6*(${fine}-.5);
+      ${scalar} sheet = ${noise}(${pair}(strike*.086,fold*.235))-.5;
+      ${scalar} fracture = ${noise}(${pair}(
+        .27*strike-.14*fold, .21*${pos}.z+.09*${pos}.y+.7*sheet))-.5;
+      ${scalar} crack = (1.-smoothstep(.01,.095,abs(sheet+.32*fracture))) *
+        (1.-smoothstep(.07,.45,${size}));
+      granite *= 1.+ledge*(.32*sheet+.19*fracture-.24*crack);
+      ${scalar} bump = ledge*(1.-smoothstep(.35,1.6,${size}));
+      N = normalize(N + ${vec}(.13*fracture,.18*sheet,-.11*fracture)*bump);
+    }
   `;
 }
 

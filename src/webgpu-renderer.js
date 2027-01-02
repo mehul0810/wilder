@@ -1,7 +1,7 @@
+import {skyLutVectors} from './atmosphere.js';
 import {cloudTransmission} from './clouds.js';
-import {frameBytes,packetCount} from './lake-interaction.js';
+import {frameBytes,packetCount,skyOffset} from './lake-interaction.js';
 import {canopyWind} from './canopy-wind.js';
-import {streamBudget} from './render-quality.js';
 import {rainShader,rainPass} from './gpu-rain.js';
 import {bedrock,scree} from './alpine.js';
 import {waterOptics,lakeDepth} from './water-optics.js';
@@ -33,7 +33,7 @@ import { PropPool, cullShader, propShader } from './gpu-props.js';
 
 import { computeSunState } from './sky.js';
 import { lookAt, multiplyMat4, perspective, transform } from './math3d.js';
-import { AdaptiveResolution } from './render-quality.js';
+import { AdaptiveResolution, adaptiveFrameCost, streamBudget } from './render-quality.js';
 
 const WGSL_MESH = /* wgsl */ `
 struct FrameUniforms {
@@ -46,6 +46,7 @@ struct FrameUniforms {
   weather : vec4f,
   wake : vec4f,
   ripples: array<vec4f,${packetCount}>,
+  skyLut: array<vec4f,${skyLutVectors}>,
 };
 struct ModelUniforms {
   model : mat4x4<f32>,
@@ -140,7 +141,8 @@ fn fs(in : VSOut) -> @location(0) vec4<f32> {
   let L = normalize(frame.lightDir.xyz);
 
   let skyMix = N.y * 0.5 + 0.5;
-  let amb = mix(frame.skyHorizon.rgb, frame.skyZenith.rgb, skyMix) * 0.55;
+  let skyAmbient = mix(frame.skyHorizon.rgb, frame.skyZenith.rgb, skyMix);
+  let amb = mix(skyAmbient, skyDiffuse(N), frame.skyLut[0].w) * 0.55;
   let indoor=sheltered(in.worldPos);
   if(indoor){ao*=contact(in.worldPos,N);}
   let exposed=select(1.,0.,indoor)*smoothstep(.25,.92,N.y)*(1.-max(0.,obj.surface.x));
@@ -209,7 +211,7 @@ fn fs(in : VSOut) -> @location(0) vec4<f32> {
   let F=f0+(1.-f0)*pow(1.-clamp(dot(V,H),0.,1.),5.);
   let diffuse=(1.-F)*albedo*(1.-mr.y);
   let reflected=reflect(-V,N);
-  let env=roomRadiance(in.worldPos,reflected,mr.x,mix(frame.skyHorizon.rgb,frame.skyZenith.rgb,max(reflected.y,0.)));
+  let env=roomRadiance(in.worldPos,reflected,mr.x,skyRadiance(reflected,mix(frame.skyHorizon.rgb,frame.skyZenith.rgb,max(reflected.y,0.))));
   ${cloudTransmission(true)}
   let lit=sunlight(in.worldPos,ndl)*sunThrough;
   var col=diffuse*amb*ao+f0*mix(env,amb,mr.x)*(.72+.28*ao)+lit*(diffuse/3.14159+D*G*F)*frame.lightColor.rgb*ndl+emission;
@@ -226,7 +228,6 @@ fn fs(in : VSOut) -> @location(0) vec4<f32> {
     let water=waterSurface(in.worldPos.xz,frame.weather.x,frame.weather.y,length(delta),frame.wake);
     let n=water.xyz;
     let v=normalize(delta);
-    let fresnel=interfaceReflectance(dot(n,v));
     let depth=depthAt(in.worldPos,obj.surface.y);
     let path=max(.01,depth)/sqrt(1.-(1.-pow(clamp(dot(n,v),0.,1.),2.))/(1.333*1.333));
     let through=exp(-vec3f(.32,.13,.085)*path);
@@ -240,10 +241,16 @@ fn fs(in : VSOut) -> @location(0) vec4<f32> {
       col=mix(mix(vec3f(.014,.052,.095),vec3f(.08,.29,.29),through),vec3f(.76,.84,.88),max(foam,water.w*(.55+.45*foamNoise)));
       col+=irradiance*vec3f(.08,.29,.29)/3.14159;
     }
-    let sky = mix(frame.skyHorizon.rgb,frame.skyZenith.rgb,max(reflect(-v,n).y,0.));
-    let glint=pow(clamp(dot(reflect(-v,n),L),0.,1.),180.);
+    let waterRay=reflect(-v,n);
+    // When a mirror or screen trace is active, the composite mixes the
+    // reflected radiance with the water body once, after selecting a hit.
+    if(frame.skyHorizon.w!=1. && frame.skyHorizon.w!=3.){
+      let sky=skyRadiance(waterRay,mix(frame.skyHorizon.rgb,frame.skyZenith.rgb,max(waterRay.y,0.)));
+      col=mix(col,sky,interfaceReflectance(dot(n,v)));
+    }
+    let glint=pow(clamp(dot(waterRay,L),0.,1.),180.);
     let coverage=1.-smoothstep(.18,1.8,worldPixel);
-    col = mix(col,sky,select(fresnel,0.,frame.skyHorizon.w==1.))+lit*frame.lightColor.rgb*glint*coverage;
+    col += lit*frame.lightColor.rgb*glint*coverage;
   }
   if(frame.skyHorizon.w>=0. && frame.skyZenith.w>0.){
     ${volumeFog(true)}
@@ -262,6 +269,8 @@ export class WebGPURenderer {
     quality = 'balanced',
     softShadows = false,
     planarWater = false,
+    screenReflections = true,
+    contactShadows = false,
     softwarePresenter = null,
     far = 1200,
     adaptiveResolution = true,
@@ -273,6 +282,8 @@ export class WebGPURenderer {
     this.indirectFacades=true;
     this.far=far;
     this.planarWater=planarWater;
+    this.screenReflections = screenReflections;
+    this.contactShadows = contactShadows;
     this.softShadows = softShadows;
     this.adaptiveResolution = adaptiveResolution;
     this.camera = camera;
@@ -618,11 +629,14 @@ export class WebGPURenderer {
 
   render(scene, _alpha, metrics) {
     this.renderStats.gpuMs = this.timer?.ms ?? null;
-    const pressure =
-      this.renderStats.gpuMs ?? (metrics.frameP95 > 20 ? metrics.frameP95 : 0);
-    const cost = Math.max(metrics.p95, pressure);
-    if (this.adaptiveResolution && (this.detailController ?? this.quality).update(cost)) this.resize();
+    const control = this.detailController ?? this.quality;
+    if (this.adaptiveResolution) {
+      const cost = adaptiveFrameCost(metrics, this.renderStats.gpuMs, control.targetFrameMs);
+      if (control.update(cost)) this.resize();
+    }
     const detail = this.detailController?.settings();
+    const allowTrace = detail?.screenSpaceEnabled ?? true;
+    this.renderStats.contactShadows = this.contactShadows && allowTrace;
     const dev = this.device;
     const c = this.camera.pose ?? this.camera;
     const sun = computeSunState(
@@ -645,13 +659,17 @@ export class WebGPURenderer {
     dev.queue.writeBuffer(this.probeBuffer,0,probe?probe.sample(sun.activeLightDir,sun.lightColor.map(c=>c*(this.atmosphere.sunDim??1)),true,scene.probeBlockers,scene.lamps,sun.zenith):darkGrid)
     const frameData = new Float32Array(frameBytes/4);
     if(scene.ripples)frameData.set(scene.ripples,44);
+    if(sun.skyLut)frameData.set(sun.skyLut,skyOffset);
     if(scene.wake)frameData.set(scene.wake,40);
     frameData.set(vp, 0);
     this.renderStats.softShadows = this.softShadows || detail?.mode === 'ultra';
     frameData.set([...sun.activeLightDir, Number(this.renderStats.softShadows)], 16);
     frameData.set([...sun.lightColor.map(c=>c*(this.atmosphere.sunDim??1)), this.atmosphere.wetness ?? 0], 20);
     frameData.set([...sun.zenith, this.atmosphere.shaftFog ? 1 : 0], 24);
-    frameData.set([...sun.horizon, region ? (scene.tableMirror?2:1) : 0], 28);
+    this.renderStats.screenReflections = this.screenReflections && allowTrace;
+    // 0 = mesh sky, 1 = planar water, 2 = table mirror, 3 = traced water.
+    const reflectionMode = region ? (scene.tableMirror ? 2 : 1) : (this.renderStats.screenReflections ? 3 : 0);
+    frameData.set([...sun.horizon, reflectionMode], 28);
     frameData.set([...c.position, this.atmosphere.snowDepth ?? 0], 32);
     frameData.set(
       [
@@ -886,11 +904,7 @@ export class WebGPURenderer {
     }
     pass.end();
     const bloom = this.bloomEnabled && (detail?.bloomEnabled ?? true);
-    this.renderStats.reflections =
-      !detail ||
-      (detail.auto
-        ? detail.detailFactor >= 0.7
-        : detail.mode !== 'performance');
+    this.renderStats.reflections = this.renderStats.screenReflections || !!region;
     this.renderStats.motionDraws=this.post.temporal?.drawMotion(enc,vp,motionItems,this.frameBuffer,this.depthTex.width,this.depthTex.height)??0;
     const historyIndex=this.post.temporal?.resolve(enc,vp,near,far,this.depthTex.width<this.canvas.width);
     this.renderStats.historyFrames=this.post.temporal?.frame??0;
@@ -900,9 +914,11 @@ export class WebGPURenderer {
       exposureScale(sun, this.atmosphere),
       bloom,
       timing,
-      this.renderStats.reflections ? near : 0,
+      near,
       far,
       lensFrame(c,this.canvas.width,this.canvas.height,near,far),historyIndex,
+      this.renderStats.screenReflections,
+      this.renderStats.contactShadows ? sun.dayFactor * (this.atmosphere.sunDim ?? 1) : 0,
     );
     this.renderStats.shadowSize = this.shadows.size;
     this.renderStats.bloom = bloom;

@@ -52,13 +52,20 @@ fn waterSurface(p:vec2f,t:f32,wind:f32,d:f32,wake:vec4f)->vec4f{
  ${waves(true, source)}
  return vec4f(normalize(vec3f(-gradient.x,1.,-gradient.y)),froth);
 }
-fn interfaceReflectance(c:f32)->f32{
- let cosine=clamp(c,0.,1.);
- let transmitted=sqrt(1.-(1.-cosine*cosine)/(1.333*1.333));
- let s=(cosine-1.333*transmitted)/(cosine+1.333*transmitted);
- let p=(1.333*cosine-transmitted)/(1.333*cosine+transmitted);
+${waterFresnel(true)}`;
+
+// Unpolarized Fresnel reflectance from air into water, index 1.333.
+export function waterFresnel(gpu) {
+  const f = gpu ? 'let' : 'float';
+  return `
+${gpu ? 'fn interfaceReflectance(c:f32)->f32' : 'float interfaceReflectance(float c)'}{
+ ${f} cosine=clamp(c,0.,1.);
+ ${f} transmitted=sqrt(1.-(1.-cosine*cosine)/(1.333*1.333));
+ ${f} s=(cosine-1.333*transmitted)/(cosine+1.333*transmitted);
+ ${f} p=(1.333*cosine-transmitted)/(1.333*cosine+transmitted);
  return .5*(s*s+p*p);
 }`;
+}
 
 // Height samples are packed as high and low bytes. Decode after linear
 // filtering and map grid endpoints to texel centres on both backends.

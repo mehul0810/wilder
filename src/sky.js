@@ -1,3 +1,6 @@
+import { daylight, atmosphereShader, skyLutVectors, solarIrradiance } from './atmosphere.js';
+export { daylight };
+
 /**
  * Physically inspired atmospheric sky, sun/moon ephemeris, and GLSL sky/fog code.
  * Shared across the background sky dome, PBR ambient IBL fallback, water reflections, and aerial perspective.
@@ -19,28 +22,6 @@ export const TIME_PRESETS = Object.freeze({
   dusk: 18.45,
   night: 23.0,
 });
-
-// Relative optical path through a sea-level atmosphere (Kasten–Young).
-// Integrate single scattering over equal optical-depth segments. Vertical
-// Rayleigh depths approximate 680, 550 and 440 nm. Aerosol depth is grey.
-export function daylight(sine) {
-  const elevation=Math.asin(clamp(sine,0,1))*180/Math.PI;
-  const mass=1/(clamp(sine,0,1)+.50572*(elevation+6.07995)**-1.6364);
-  const rayleigh=[.046,.11,.265], aerosol=.055;
-  const direct=rayleigh.map(r=>Math.exp(-(r+aerosol)*mass));
-  function scattered(viewMass){
-    return rayleigh.map(r=>{
-      const tau=r+aerosol;
-      let sum=0;
-      for(let i=0;i<8;i++){
-        const f=(i+.5)/8;
-        sum+=Math.exp(-tau*(viewMass*f+mass*(1-f)));
-      }
-      return sum/8*viewMass*(r+.25*aerosol)*2.15;
-    });
-  }
-  return {direct, zenith:scattered(1), horizon:scattered(8)};
-}
 
 /**
  * Compute normalized sun direction, light color, zenith/horizon sky colors, and fog tint
@@ -66,7 +47,7 @@ export function computeSunState(hour = 17.1, azimuthDeg = 232, physical = false)
 
   // Sun color (warm golden-orange near horizon -> crisp warm white at zenith)
   const sunWarm = mix3([1.0, 0.42, 0.16], [1.0, 0.96, 0.89], smoothstep(0.02, 0.46, sinE));
-  const sunIntensity = mix(0.0, 3.65, smoothstep(-0.04, 0.22, sinE));
+  const sunIntensity = mix(0.0, solarIrradiance, smoothstep(-0.04, 0.22, sinE));
   const sunColor = [sunWarm[0] * sunIntensity, sunWarm[1] * sunIntensity, sunWarm[2] * sunIntensity];
 
   // Cool moonlight fallback when sun is below horizon
@@ -104,17 +85,21 @@ export function computeSunState(hour = 17.1, azimuthDeg = 232, physical = false)
   // Automatic gentle exposure adaptation (brighter at night, crisp at golden/noon)
   const exposure = mix(2.05, 0.88, smoothstep(-0.08, 0.28, sinE));
 
-  if (physical && sinE>0) {
-    const air=daylight(sinE);
-    const blend=smoothstep(0,.1,sinE);
-    for(let k=0;k<3;k++){
-      lightColor[k]=mix(lightColor[k],sunIntensity*air.direct[k],blend);
-      zenith[k]=mix(zenith[k],air.zenith[k],blend);
-      horizon[k]=mix(horizon[k],air.horizon[k],blend);
+  let skyLut;
+  if (physical && sinE > 0) {
+    const air = daylight(sinE);
+    const blend = smoothstep(0, 0.1, sinE);
+    skyLut = air.skyLut;
+    skyLut[3] = blend;
+    for (let k = 0; k < 3; k++) {
+      lightColor[k] = mix(lightColor[k], sunIntensity * air.direct[k], blend);
+      zenith[k] = mix(zenith[k], air.zenith[k], blend);
+      horizon[k] = mix(horizon[k], air.horizon[k], blend);
     }
   }
 
   return {
+    ...(skyLut ? { skyLut } : {}),
     hour: h,
     elevationRad,
     sunDir,
@@ -149,6 +134,8 @@ uniform float uTime;
 uniform float uCloudCover;
 uniform float uFogDensity;
 uniform bool uVolume;
+uniform vec4 skyLut[${skyLutVectors}];
+${atmosphereShader(false)}
 
 float skyHash(vec2 p) {
   p = fract(p * vec2(123.34, 456.21));
@@ -200,10 +187,11 @@ vec3 sampleAtmosphere(vec3 d, bool includeDiscAndClouds) {
   vec3 mieTint = mix(vec3(1.0, 0.5, 0.2), vec3(1.0, 0.94, 0.82), smoothstep(0.05, 0.5, uSunDir.y));
   sky += mieTint * hg * (0.34 + uHorizonGlow * 0.72) * smoothstep(-0.18, 0.1, uSunDir.y);
 
+  sky = skyRadiance(dir,sky);
   if (includeDiscAndClouds) {
     // Crisp sun disc with atmospheric limb glow
     float sunDisc = smoothstep(0.99935, 0.99982, dot(dir, uSunDir));
-    sky += mieTint * sunDisc * 22.0 * smoothstep(-0.04, 0.08, uSunDir.y);
+    sky += solarDisc(mu, mieTint * sunDisc * 22.0 * smoothstep(-0.04, 0.08, uSunDir.y));
 
     // Subtle moon disc + starfield during twilight/night
     if (uNightFactor > 0.02 && dir.y > 0.01) {

@@ -97,6 +97,8 @@ export async function measureSurvey({
       const start = now();
       const resident = draw(i);
       const elapsed = now() - start;
+      if (renderer.screenReflections && stats.reflectionCaptureFailed)
+        throw Error('Screen reflection capture unavailable');
       if (renderer.temporalEnabled && !stats.temporal)
         throw Error('Temporal reconstruction unavailable');
       internal ??= [...stats.internalSize];
@@ -141,7 +143,7 @@ export async function measureSurvey({
     signal.throwIfAborted();
     const gpuSamples = Array.from(gpuByFrame).filter(Boolean);
     return {
-      scene: 'glass-tarn-v7',
+      scene: 'glass-tarn-v8',
       created: new Date().toISOString(),
       ...context,
       backend: renderer.name,
@@ -152,6 +154,8 @@ export async function measureSurvey({
       temporal: stats.temporal,
       probes: stats.probes,
       planar: renderer.planarWater,
+      screenReflections: !!renderer.screenReflections,
+      contactShadows: !!renderer.contactShadows,
       volumetric: renderer.atmosphere.volumetric,
       pacing: pacingStats(intervals),
       legs: Array.from(
@@ -205,6 +209,8 @@ export function baseline(runs) {
       r.temporal,
       r.volumetric,
       r.shaftFog,
+      r.screenReflections,
+      r.contactShadows,
       r.terrainRadius,
       r.planar,
       r.cinematic,

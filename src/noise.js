@@ -130,9 +130,19 @@ export function sampleHeight(x, z, config = DEFAULT_WORLD_CONFIG) {
     const radial=Math.hypot(px,pz);
     const ring=Math.max(0,1-Math.abs(radial-385)/112);
     const skyline=ring*ring*(3-2*ring)*Math.max(0,92+100*continent+78*(ridge-.5)+26*detailRidge);
-    return skyline+shelf*12 + hills*11 + micro*2.2 + peaks +
-      relief*((ridge-.55)*46 + (detailRidge-.55)*33 + micro*18 +
-        13*Math.sin(px*.108 + warpZ*.23 + pz*.036));
+    const height = skyline + shelf * 12 + hills * 11 + micro * 2.2 + peaks +
+      relief * ((ridge - .55) * 46 + (detailRidge - .55) * 33 + micro * 18 +
+        13 * Math.sin(px * .108 + warpZ * .23 + pz * .036));
+    // Tilted layers follow the rock shader's bedding direction. Erosion
+    // produces shelves on exposed faces, clear of the lake and tree line.
+    if (height <= 22) return height;
+    const outcrop = Math.min(1, (height - 22) / 12);
+    const strike = .82 * x + .57 * z;
+    const fold = .28 * x + .91 * height - .17 * z + 9 * hills + 1.6 * micro;
+    const seam = noise2D(strike * .086, fold * .235, seed + 241);
+    const erosion = Math.max(0, 1 - 3.8 * Math.abs(seam + .23 * micro));
+    return height - outcrop * outcrop * (3 - 2 * outcrop) *
+      (.56 * erosion * erosion + .48 * seam);
   }
 
   // Natural glacial lake basin near spawn (z ≈ 16, x ≈ 0) surrounded by rising terrain.

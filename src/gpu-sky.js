@@ -1,16 +1,25 @@
-// Share frame uniforms with the mesh shader. Derive world rays from the
-// orthogonal rows of the symmetric perspective view-projection matrix.
+import {atmosphereShader} from './atmosphere.js';
+// Remove temporal projection jitter from the basis before unprojecting.
+// Clip w is positive view depth, so the returned ray has forward component 1.
+export const viewRay = `
+fn viewRay(vp:mat4x4f,ndc:vec2f)->vec3f{
+  let rows=transpose(vp);
+  let forward=rows[3].xyz;
+  let offset=vec2f(dot(rows[0].xyz,forward),dot(rows[1].xyz,forward));
+  let x=rows[0].xyz-forward*offset.x;
+  let y=rows[1].xyz-forward*offset.y;
+  return forward+x*(ndc.x-offset.x)/dot(x,x)+y*(ndc.y-offset.y)/dot(y,y);
+}`;
 export const gpuSky = `
+${viewRay}
+${atmosphereShader(true)}
 struct SkyVertex {
   @builtin(position) position: vec4f,
   @location(0) ray: vec3f,
 }
 @vertex fn skyVS(@builtin(vertex_index) i:u32) -> SkyVertex {
   let p = vec2f(select(-1.,3.,i==1u),select(-1.,3.,i==2u));
-  let rows = transpose(frame.vp);
-  let x = rows[0].xyz;
-  let y = rows[1].xyz;
-  let ray = rows[3].xyz + x*p.x/dot(x,x) + y*p.y/dot(y,y);
+  let ray = viewRay(frame.vp,p);
   return SkyVertex(vec4f(p,1.,1.),ray);
 }
 fn skyHash(p:vec2f) -> f32 {
@@ -59,7 +68,8 @@ fn volumeSky(bg:vec3f,d:vec3f,mu:f32)->vec3f{
   let d=normalize(in.ray);
   let mu=clamp(dot(d,frame.lightDir.xyz),0.,1.);
   var sky=mix(frame.skyHorizon.rgb,frame.skyZenith.rgb,1.-pow(1.-max(d.y,0.),3.6));
-  sky+=frame.lightColor.rgb*(smoothstep(.9998,.99997,mu)*5.+.15*pow(mu,18.));
+  sky=skyRadiance(d,sky+frame.lightColor.rgb*.15*pow(mu,18.));
+  sky+=solarDisc(mu,frame.lightColor.rgb*smoothstep(.9998,.99997,mu)*5.);
   if(d.y>.025 && frame.weather.w < -.01 && frame.eye.y<340.){
     sky=volumeSky(sky,d,dot(d,frame.lightDir.xyz));
   }

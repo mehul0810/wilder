@@ -18,6 +18,8 @@ export function surveyControls({
     gi = $('#gi'),
     volume = $('#volume'),
     shafts = $('#shafts'),
+    ssr = $('#ssr'),
+    contact = $('#contact'),
     canvas = renderer.canvas;
   const stats = renderer.renderStats;
   const budget = streamBudget(navigator.deviceMemory, stats.software);
@@ -43,6 +45,8 @@ export function surveyControls({
       ['gi', gi],
       ['clouds', volume],
       ['shafts', shafts],
+      ['ssr', ssr],
+      ['contact', contact],
       ['lens', lens],
     ])
       query.set(key, Number(input.checked));
@@ -68,6 +72,7 @@ export function surveyControls({
       scene.virtualAtlas
         ? scene.virtualAtlas.slots.size + ' material pages'
         : 'Scan unavailable',
+      stats.reflectionCaptureFailed ? 'Screen reflections unavailable' : '',
       renderer.temporalEnabled && !stats.temporal ? 'Temporal unavailable' : '',
     ]
       .filter(Boolean)
@@ -150,6 +155,7 @@ export function surveyControls({
     refresh();
   };
   function apply() {
+    adaptive.resetFeedback();
     renderer.quality =
       output.value === '0' ? adaptive : new AdaptiveResolution('ultra');
     renderer.adaptiveResolution = renderer.quality === adaptive;
@@ -161,6 +167,8 @@ export function surveyControls({
     renderer.indirectLight = gi.checked;
     renderer.atmosphere.volumetric = volume.checked;
     renderer.atmosphere.shaftFog = shafts.checked;
+    renderer.screenReflections = ssr.checked;
+    renderer.contactShadows = contact.checked;
     renderer.temporalEnabled = resolve.value !== 'native';
     renderer.temporalScale = resolve.value === 'up' ? 2 / 3 : 1;
     renderer.resize();
@@ -171,6 +179,10 @@ export function surveyControls({
   shafts.checked = options.has('shafts')
     ? options.get('shafts') === '1'
     : !stats.software && (navigator.deviceMemory ?? 8) > 4;
+  ssr.checked = options.has('ssr')
+    ? options.get('ssr') === '1'
+    : gpu && !stats.software;
+  contact.checked = options.get('contact') === '1';
   gi.checked = options.get('gi') !== '0';
   volume.checked = options.has('clouds')
     ? options.get('clouds') === '1'
@@ -185,6 +197,8 @@ export function surveyControls({
     gi,
     volume,
     shafts,
+    ssr,
+    contact,
     lens,
     pages,
     depth,

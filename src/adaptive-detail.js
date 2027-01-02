@@ -85,7 +85,10 @@ export class AdaptiveDetailController {
     this.mode = mode;
     this.auto = mode === 'adaptive';
     this.targetFrameMs = 1000 / Math.max(15, targetFps);
-    this.resolution = new AdaptiveResolution(DETAIL_PRESETS[mode].profile);
+    this.resolution = new AdaptiveResolution(
+      DETAIL_PRESETS[mode].profile,
+      this.targetFrameMs,
+    );
     this.preset = DETAIL_PRESETS[mode];
     this.detailFactor =
       mode === 'performance' ? 0.52 : mode === 'balanced' ? 0.8 : 1.0;
@@ -99,6 +102,7 @@ export class AdaptiveDetailController {
   configureDevice(hints) {
     this.device = deviceBudget(hints);
     if (this.auto) {
+      this.resetFeedback();
       this.detailFactor = this.device.detail;
       this.resolution.scale = this.device.scale;
       this.lastAction = 'device';
@@ -111,7 +115,10 @@ export class AdaptiveDetailController {
     this.mode = mode;
     this.auto = mode === 'adaptive';
     this.preset = DETAIL_PRESETS[mode];
-    this.resolution = new AdaptiveResolution(this.preset.profile);
+    this.resolution = new AdaptiveResolution(
+      this.preset.profile,
+      this.targetFrameMs,
+    );
     this.detailFactor =
       mode === 'performance' ? 0.52 : mode === 'balanced' ? 0.8 : 1.0;
     this.samples = [];
@@ -123,14 +130,23 @@ export class AdaptiveDetailController {
     this.lastAction = `mode:${mode}`;
   }
 
+  resetFeedback() {
+    this.resolution.resetFeedback();
+    this.samples.length = 0;
+    this.cooldown = 0;
+  }
+
   /**
    * Feed measured frame time (ms). Returns true when any resolution or detail tier changed.
    */
   update(frameMs) {
+    if (!this.auto) return false;
+    if (this.resolution.lockedHeight) {
+      this.resetFeedback();
+      return false;
+    }
     if (!Number.isFinite(frameMs) || frameMs <= 0) return false;
-    const resChanged = this.auto ? this.resolution.update(frameMs) : false;
-
-    if (!this.auto) return resChanged;
+    const resChanged = this.resolution.update(frameMs);
 
     this.samples.push(frameMs);
     if (this.samples.length > 30) this.samples.shift();
@@ -198,6 +214,7 @@ export class AdaptiveDetailController {
       propDistance: Math.round(p.propDistance * (0.55 + 0.45 * f)),
       shadowDistance: Math.round(p.shadowDistance * (0.55 + 0.45 * f)),
       shadowSize: this.auto && f < 0.45 ? 1024 : p.shadowSize,
+      screenSpaceEnabled: this.auto ? f >= 0.7 : this.mode !== 'performance',
       bloomEnabled: this.auto ? f >= 0.42 : p.bloomEnabled,
       lastAction: this.lastAction,
       adjustments: this.adjustments,
