@@ -59,6 +59,7 @@ export async function measureSurvey({
     queued,
     internal,
     draws = 0,
+    peakPrefetched = 0,
     peakTiles = 0,
     peakBytes = 0,
     peakClusters = 0,
@@ -98,6 +99,7 @@ export async function measureSurvey({
         draws += stats.drawCalls;
         peakClusters = Math.max(peakClusters, resident.clusters ?? 0);
         peakPages = Math.max(peakPages, resident.pages ?? 0);
+        peakPrefetched = Math.max(peakPrefetched, resident.prefetched ?? 0);
         peakTiles = Math.max(peakTiles, resident.chunksLoaded);
         peakBytes = Math.max(peakBytes, resident.residentBytes);
         peakScans = Math.max(peakScans, resident.scanBytes);
@@ -118,7 +120,7 @@ export async function measureSurvey({
     signal.throwIfAborted();
     const classification = adapterClass(stats);
     return {
-      scene: 'glass-tarn-v5',
+      scene: 'glass-tarn-v6',
       created: new Date().toISOString(),
       ...context,
       backend: renderer.name,
@@ -148,6 +150,7 @@ export async function measureSurvey({
           }
         : null,
       meanDrawCalls: draws / frames,
+      peakPrefetched,
       peakTiles,
       peakClusters,
       peakPages,
@@ -182,6 +185,8 @@ export function baseline(runs) {
       r.weather,
       r.temporal,
       r.volumetric,
+      r.shaftFog,
+      r.terrainRadius,
       r.planar,
       r.cinematic,
       r.shadowPages,

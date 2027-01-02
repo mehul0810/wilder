@@ -17,6 +17,7 @@ export function surveyControls({
   const resolve = $('#resolve'),
     gi = $('#gi'),
     volume = $('#volume'),
+    shafts = $('#shafts'),
     canvas = renderer.canvas;
   const stats = renderer.renderStats;
   const budget = streamBudget(navigator.deviceMemory, stats.software);
@@ -41,6 +42,7 @@ export function surveyControls({
     for (const [key, input] of [
       ['gi', gi],
       ['clouds', volume],
+      ['shafts', shafts],
       ['lens', lens],
     ])
       query.set(key, Number(input.checked));
@@ -61,6 +63,7 @@ export function surveyControls({
         ' × ' +
         canvas.height,
       (stats.probes ?? 0) + ' probes',
+      scene.terrainRadius ? scene.terrainRadius * 64 + ' m terrain radius' : '',
       budget.geometryBytes / 1048576 + ' MiB scan budget',
       scene.virtualAtlas
         ? scene.virtualAtlas.slots.size + ' material pages'
@@ -157,6 +160,7 @@ export function surveyControls({
     renderer.occlusion = depth.checked;
     renderer.indirectLight = gi.checked;
     renderer.atmosphere.volumetric = volume.checked;
+    renderer.atmosphere.shaftFog = shafts.checked;
     renderer.temporalEnabled = resolve.value !== 'native';
     renderer.temporalScale = resolve.value === 'up' ? 2 / 3 : 1;
     renderer.resize();
@@ -164,6 +168,9 @@ export function surveyControls({
     $('#save').hidden = true;
     results.textContent = '';
   }
+  shafts.checked = options.has('shafts')
+    ? options.get('shafts') === '1'
+    : !stats.software && (navigator.deviceMemory ?? 8) > 4;
   gi.checked = options.get('gi') !== '0';
   volume.checked = options.has('clouds')
     ? options.get('clouds') === '1'
@@ -172,7 +179,16 @@ export function surveyControls({
     ? options.get('resolve')
     : 'native';
   apply();
-  for (const control of [output, resolve, gi, volume, lens, pages, depth])
+  for (const control of [
+    output,
+    resolve,
+    gi,
+    volume,
+    shafts,
+    lens,
+    pages,
+    depth,
+  ])
     control.onchange = () => {
       apply();
       refresh();

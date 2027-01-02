@@ -14,7 +14,7 @@ Open [Play Glass Tarn](survey.html) with WebGL2 or try the [WebGPU survey](surve
 - Escape pauses and resumes. Pause also offers a restart at the pier.
 - **Guided tour** steers the same kayak through the same collision and sampling rules. Any steering, paddle or brake input takes over. Times use simulation seconds, so stalls can extend wall-clock duration.
 
-The route streams procedural terrain and instanced foliage under the world streamer's 6 MiB tile budget. This excludes the renderer, static landmarks and GPU targets. Each tile uses detailed spruce branches nearby and simpler crowns in the distance. The renderer checks the bounds of each group, including its maximum wind displacement, before testing individual plants.
+Try the [wide cinematic route](survey.html?range=wide&lens=1&shafts=1) for tracking camera movement and shadowed fog. The route streams procedural terrain and instanced foliage under the world streamer's 6 MiB tile budget. This excludes the renderer, static landmarks and GPU targets. Each tile uses detailed spruce branches nearby and simpler crowns in the distance. The renderer checks the bounds of each group, including its maximum wind displacement, before testing individual plants.
 
 Glass Tarn now includes [scanned shoreline rocks](assets/rock-LICENSE.md), valley lighting and an optional cinematic lens. Use **Graphics** on the title or pause screen to select WebGL2 or WebGPU, set output up to 3840 × 2160, load a tiled photogrammetry scan, toggle volumetric clouds and indirect light, enable temporal upscaling or run a guided device benchmark. See the [graphics and measurement guide](docs/SURVEY.md) for the scan manifest, comparison links and JSON reports.
 
@@ -26,7 +26,7 @@ Both renderers use the same tilted rock strata, wave slopes and packed lakebed e
 
 ### Verify the survey
 
-Run `node --test src/survey.test.js` for the guided trip, terrain lifecycle and full-density geometry checks. Across the starting point and four stations the test counted 8,938 spruce instances including repeated views of the same trees. The previous meshes required 1,733,972 triangles across those views. The two detail levels use 867,936 before visibility culling. These counts exclude shadows and reflections.
+Run `node --test src/survey.test.js` for the guided trip, terrain lifecycle and full-density geometry checks. Across the starting point and four stations the test counted 6,132 spruce instances including repeated views of the same trees. The previous meshes required 1,189,608 triangles across those views. The two detail levels use 651,216 before visibility culling. These counts exclude shadows and reflections.
 
 For optional browser checks, serve this directory at port 3271 and make an external installation of `playwright-core` available through `NODE_PATH`. Override `CHROMIUM` and `WILDER_URL` as needed.
 

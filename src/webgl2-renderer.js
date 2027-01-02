@@ -1,3 +1,4 @@
+import {canopyWind} from './canopy-wind.js';
 import {waves} from './water-optics.js';
 import {bedrock} from './alpine.js';
 import {scattering} from './surface-scattering.js';
@@ -108,14 +109,11 @@ void main() {
 }`;
 
 const windPosition = `vec3 propPosition(float time,float speed,float ca,float sa){
-  vec3 local = position * instPosScale.w;
+  vec3 local = vec3(position.x*ca-position.z*sa,position.y,position.x*sa+position.z*ca)*instPosScale.w;
   if(uWindAmp > .001){
-    float phase = dot(instPosScale.xz,vec2(.13,.17));
-    float sway = sin(time*(1.35+speed*.5)+phase+position.y*.55)
-      + .45*sin(time*(2.6+speed*.9)+phase*1.9+position.x*1.4);
-    local.xz += vec2(.16,.09)*sway*uWindAmp*speed*max(local.y,0.);
+    ${canopyWind(false)}
   }
-  return vec3(local.x*ca-local.z*sa,local.y,local.x*sa+local.z*ca)+instPosScale.xyz;
+  return local+instPosScale.xyz;
 }
 
 `;

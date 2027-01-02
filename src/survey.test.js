@@ -1,3 +1,4 @@
+import { surveyCamera, trackingStep } from './survey-camera.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -153,6 +154,71 @@ test('full survey density keeps one spruce per tree and limits distant geometry'
     // triangles per tree before frustum culling, across all terrain LODs.
     t.diagnostic(JSON.stringify({ trees, triangles, previous: trees * 194 }));
     assert.ok(triangles < trees * 194);
+  } finally {
+    world.dispose();
+  }
+});
+
+test('tracking boom stays clear of the shore throughout the guided route', () => {
+  const s = launch();
+  let previous,
+    maxTravel = 0;
+  for (let i = 0; i < 3600; i++) {
+    advance(s, { guided: true }, 1 / 60);
+    trackingStep(s, 1 / 60);
+    const pose = surveyCamera(s, true, false);
+    const [x, y, z] = pose.position;
+    assert.ok(navigable(x, z) && y > 1);
+    assert.ok(pose.fov >= 54 && pose.fov <= 59);
+    assert.ok(pose.target.every(Number.isFinite));
+    if (previous)
+      maxTravel = Math.max(
+        maxTravel,
+        Math.hypot(...pose.position.map((v, j) => v - previous[j])),
+      );
+    previous = pose.position;
+  }
+  assert.ok(maxTravel > 0.1 && maxTravel < 0.2);
+  assert.equal(s.index, stations.length);
+  const still = surveyCamera(s, true, true);
+  assert.deepEqual(still.position, [s.x, 1.16, s.z]);
+  assert.equal(still.fov, 54);
+});
+test('wide terrain spans the outer ridge and releases stale vegetation on long traversals', (t) => {
+  const scene = new Scene();
+  const world = landscape(scene, { releaseMesh() {} }, 'wide');
+  let peak = 0,
+    maxTiles = 0;
+  try {
+    assert.equal(world.radius, 7);
+    for (const [x, z] of [
+      [0, 0],
+      [96, 64],
+      [512, 64],
+      [1536, -960],
+    ]) {
+      let loops = 0;
+      while (world.sync(x, z, [8, 0])) assert.ok(++loops < 70);
+      const stats = world.stream.stats();
+      peak = Math.max(peak, stats.residentBytes);
+      maxTiles = Math.max(maxTiles, stats.chunksLoaded);
+      assert.ok(stats.residentBytes <= world.stream.maxResidentBytes);
+      assert.ok(stats.lodCounts[3] > 0);
+      const active = new Set(
+        [...scene.entities.values()]
+          .filter((e) => e.instances)
+          .map((e) => e.instances),
+      );
+      for (const tile of world.stream.chunks.values()) {
+        for (const [kind, instances] of Object.entries(tile.props ?? {})) {
+          if (instances.length && (kind !== 'grass' || tile.lod === 0))
+            assert.ok(active.delete(instances));
+        }
+      }
+      assert.equal(active.size, 0);
+    }
+    assert.ok(maxTiles > 145);
+    t.diagnostic(JSON.stringify({ maxTiles, peak }));
   } finally {
     world.dispose();
   }

@@ -1,3 +1,4 @@
+import {canopyWind} from './canopy-wind.js';
 import {streamBudget} from './render-quality.js';
 import {rainShader,rainPass} from './gpu-rain.js';
 import {bedrock} from './alpine.js';
@@ -81,18 +82,11 @@ fn vs(@location(0) position : vec3<f32>, @location(1) normal : vec3<f32>, @locat
   let c = cos(tint.x);
   let s = sin(tint.x);
   let rot = mat3x3f(vec3f(c,0,s),vec3f(0,1,0),vec3f(-s,0,c));
-  var local = position * pose.w;
-  let phase = pose.x*.13 + pose.z*.17;
+  var local = rot * (position * pose.w);
   if(obj.surface.y>0. && obj.surface.z!=1. && obj.surface.x<.5){
-    let t=frame.weather.x;
-    let gust=.7+.3*sin(phase*.48+t*.62);
-    let bend=sin(t*1.7+phase+position.y*.55);
-    let flutter=sin(t*5.2+position.x*3.+phase*2.);
-    let amp=max(local.y,0.)*obj.surface.y*frame.weather.y*gust;
-    local.x+=amp*(.085*bend+.016*flutter);
-    local.z+=amp*.045*sin(t*1.3+phase);
+    ${canopyWind(true)}
   }
-  let wp = obj.model * vec4f(rot * local + pose.xyz, 1.);
+  let wp = obj.model * vec4f(local + pose.xyz, 1.);
   out.tint = tint.yzw * color;
   out.pos = frame.vp * wp;
   out.pos.z = (out.pos.z + out.pos.w)*0.5;

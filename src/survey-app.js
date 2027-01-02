@@ -1,3 +1,4 @@
+import { surveyCamera, trackingStep } from './survey-camera.js';
 import { kayakWake } from './water-optics.js';
 import { lakeLight } from './lake-light.js';
 import { loadRocks, shoreline } from './shore-detail.js';
@@ -47,17 +48,12 @@ let lastX = Infinity,
   lastZ = Infinity,
   pending = false;
 function view() {
-  const { x, z, yaw, elapsed: t, index } = state;
+  const { elapsed: t, index } = state;
   const aboard = mode === 'play' || mode === 'pause' || mode === 'bench';
-  const bob = reduced.matches ? 0 : 0.035 * Math.sin(t * 2);
   Object.assign(
     camera,
     aboard
-      ? {
-          position: [x, 1.16 + bob, z],
-          target: [x + 10 * Math.sin(yaw), 0.38 + bob, z - 10 * Math.cos(yaw)],
-          fov: 54,
-        }
+      ? surveyCamera(state, scene.cinematic, reduced.matches)
       : { position: [-21, 2.45, 66], target: [-13, 4, 42], fov: 54 },
   );
   animate(state, t, aboard);
@@ -207,6 +203,11 @@ function bind() {
     button.onlostpointercapture = (e) => fingers.delete(e.pointerId);
   }
 }
+function stepEnvironment(dt) {
+  trackingStep(state, dt);
+  weather.setPreset(fixedWeather ?? stations[state.index]?.weather ?? 'clear');
+  weather.update(dt, true);
+}
 function update(dt) {
   advance(
     state,
@@ -222,14 +223,16 @@ function update(dt) {
     panel('done');
     return;
   }
-  weather.setPreset(fixedWeather ?? stations[state.index].weather);
-  weather.update(dt);
+  stepEnvironment(dt);
 }
 function streamView() {
   if (pending || Math.hypot(state.x - lastX, state.z - lastZ) > 3) {
     lastX = state.x;
     lastZ = state.z;
-    pending = world.sync(lastX, lastZ);
+    pending = world.sync(lastX, lastZ, [
+      state.speed * Math.sin(state.yaw),
+      -state.speed * Math.cos(state.yaw),
+    ]);
   }
   view();
 }
@@ -281,6 +284,8 @@ async function benchmark(frames, scans, repeats = 1) {
             scanBudgetBytes: scans?.geometryLimit ?? null,
             shoreline: !!shore,
             cinematic: scene.cinematic,
+            shaftFog: atmosphere.shaftFog,
+            terrainRadius: world.radius,
             shadowPages: scene.shadowPages ? 2 : 0,
             occlusion: renderer.occlusion,
           },
@@ -294,10 +299,7 @@ async function benchmark(frames, scans, repeats = 1) {
               changes = shore?.changes ?? 0;
             if (i >= 0) {
               advance(state, { guided: true }, 1 / 60);
-              weather.setPreset(
-                fixedWeather ?? stations[state.index]?.weather ?? 'clear',
-              );
-              weather.update(1 / 60);
+              stepEnvironment(1 / 60);
             }
             streamView();
             renderer.render(scene, 0, { p95: 0, frameP95: 0 });
@@ -400,7 +402,8 @@ async function start() {
     benchmark,
   });
   animate = boathouse(scene);
-  world = landscape(scene, renderer);
+  world = landscape(scene, renderer, options.get('range'));
+  scene.terrainRadius = world.radius;
 
   while (world.sync(state.x, state.z)) {
     $('#info').textContent =

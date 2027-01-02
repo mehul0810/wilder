@@ -6,7 +6,7 @@
  * [posX, posY, posZ, scale, rotY, tintR, tintG, tintB]
  */
 
-import { hash2D, sampleHeight, sampleMoisture, sampleNormal } from './noise.js';
+import { hash2D, noise2D, sampleHeight, sampleMoisture, sampleNormal } from './noise.js';
 
 function finalizeGeometry(positions, normals, uvs, colors, indices) {
   return {
@@ -352,11 +352,17 @@ export function scatterChunkProps(cx, cz, chunkSize, config, { density = 1.0 } =
       }
 
       const treeChance = (moisture > 0.45 ? 0.68 : 0.38) * (h > waterLevel + 20 ? 0.68 : 1.0);
-      if (r3 < (config.landform === 'tarn' ? 0.89 : treeChance)) {
+      // Broad groves and exposed gaps share a continuous field across tiles.
+      const alpine=config.landform==='tarn';
+      const grove=alpine?noise2D(px*.034,pz*.034,seed+1073):0;
+      const exposure=alpine?Math.min(1,slope*2+Math.max(0,h-12)/13):0;
+      const chance=alpine?Math.min(.96,.79+.24*grove+.12*moisture-.26*exposure):treeChance;
+      if (r3 < chance) {
         const tint = 0.72 + r0 * 0.36;
         if (config.landform === 'tarn' || h > waterLevel + 8.5 || moisture > 0.48) {
-          const s = 1.05 + r2 * 1.35;
-          pine.push(px, h - 0.15, pz, s, rot, tint * 0.86, tint * 1.02, tint * 0.84);
+          const vitality=alpine?(.85+.24*moisture+.12*grove-.26*exposure):1;
+          const s = (1.05 + r2 * 1.35)*vitality;
+          pine.push(px,h-.15,pz,s,rot,tint*(.86+.15*exposure),tint*(1.02+.09*grove),tint*(.84-.12*exposure));
           if(config.treeImpostors !== false) impostor.push(px, h - 0.2, pz, s * 0.98, rot, tint * 0.84, tint * 0.98, tint * 0.82);
         } else {
           const s = 0.92 + r2 * 0.9;

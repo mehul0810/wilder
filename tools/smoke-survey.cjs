@@ -20,6 +20,7 @@ async function main() {
   const backend = process.argv.includes('--webgpu') ? 'webgpu' : 'webgl2';
   const advanced = process.argv.includes('--advanced');
   const storm = process.argv.includes('--storm');
+  const wide = process.argv.includes('--wide');
   const errors = [];
   try {
     const page = await browser.newPage({
@@ -41,8 +42,11 @@ async function main() {
       new URL(
         'survey.html?backend=' +
           backend +
-          (advanced ? '&resolve=up&clouds=1&gi=1&lens=1&pages=1&cull=1' : '') +
-          (storm ? '&weather=rain&planar=1' : ''),
+          (advanced
+            ? '&resolve=up&clouds=1&shafts=1&gi=1&lens=1&pages=1&cull=1'
+            : '') +
+          (storm ? '&weather=rain&planar=1' : '') +
+          (wide ? '&range=wide' : ''),
         process.env.WILDER_URL || 'http://127.0.0.1:3271/',
       ).href,
     );
@@ -108,8 +112,10 @@ async function main() {
       console.log(device);
       assert.match(device, /173 × 139 → 260 × 208/);
       assert.match(device, /48 probes/);
+      if (wide) assert.match(device, /448 m terrain radius/);
       assert.match(device, /[1-9]\d* material pages/);
       assert.equal(await page.isChecked('#lens'), true);
+      assert.equal(await page.isChecked('#shafts'), true);
       assert.equal(await page.isVisible('#pagesRow'), backend === 'webgpu');
       assert.equal(await page.isChecked('#depthCull'), backend === 'webgpu');
       assert.equal(await page.inputValue('#output'), '0');
@@ -207,7 +213,7 @@ async function main() {
         assert.equal(report.eligible, true);
       }
       for (const data of baseline ? report.runs : [report]) {
-        assert.equal(data.scene, 'glass-tarn-v5');
+        assert.equal(data.scene, 'glass-tarn-v6');
         if (backend === 'webgpu') {
           assert.ok(data.instancePool.peakIdleBytes <= 1048576);
           assert.ok(

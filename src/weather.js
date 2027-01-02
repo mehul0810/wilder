@@ -57,28 +57,47 @@ export const WEATHER_PRESETS = Object.freeze({
   }),
 });
 
+const frontRates = {
+  cloudCover: 1.2,
+  windSpeed: 0.95,
+  fogDensity: 0.6,
+  sunDim: 0.8,
+  precipitation: 0.48,
+  wetness: 0.36,
+};
+const weatherFields = Object.keys(frontRates);
 export class WeatherSystem {
   constructor(initial = 'clear') {
-    if (!WEATHER_PRESETS[initial]) throw new Error(`Unknown weather preset: ${initial}`);
+    if (!WEATHER_PRESETS[initial])
+      throw new Error(`Unknown weather preset: ${initial}`);
     this.presetName = initial;
     this.current = { ...WEATHER_PRESETS[initial] };
   }
 
   setPreset(name, { instant = false } = {}) {
-    if (!WEATHER_PRESETS[name]) throw new Error(`Unknown weather preset: ${name}`);
+    if (!WEATHER_PRESETS[name])
+      throw new Error(`Unknown weather preset: ${name}`);
     this.presetName = name;
     if (instant) {
       this.current = { ...WEATHER_PRESETS[name] };
     }
   }
 
-  update(dt) {
+  update(dt, fronts = false) {
     const target = WEATHER_PRESETS[this.presetName];
-    const rate = Math.min(1, Math.max(0, dt) * 1.15);
-    for (const k of ['cloudCover', 'fogDensity', 'windSpeed', 'wetness', 'sunDim', 'precipitation']) {
+    const seconds = Math.max(0, dt);
+    // Cloud and wind lead the rain. Surfaces dry slowly after a front.
+    for (const k of weatherFields) {
+      const drying = k === 'wetness' && target.wetness < this.current.wetness;
+      const rate = -Math.expm1(
+        -seconds * (fronts ? (drying ? 0.14 : frontRates[k]) : 1.15),
+      );
       this.current[k] += (target[k] - this.current[k]) * rate;
     }
-    this.current.precipKind = this.current.precipitation > 0.05 ? target.precipKind : 'none';
+    if (this.current.precipitation <= 0.05) this.current.precipKind = 'none';
+    else if (target.precipKind !== 'none')
+      this.current.precipKind = target.precipKind;
+    this.current.label = target.label;
     return this.current;
   }
 }

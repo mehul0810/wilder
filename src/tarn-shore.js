@@ -8,7 +8,7 @@ import { WorldStreamer, buildHeightmapRGBA } from './world.js';
 import { createPropArchetypes, createSpruceMesh } from './props.js';
 import { tarn } from './tarn.js';
 
-export function landscape(scene, renderer) {
+export function landscape(scene, renderer, range = 'auto') {
   const ids = new Map(),
     props = createPropArchetypes();
   props.pine.mesh = createSpruceMesh();
@@ -57,12 +57,22 @@ export function landscape(scene, renderer) {
   const settings = renderer.renderStats?.software
     ? { viewRadius: 3, lodScale: 1.25, propDensity: 0.35, propDistance: 105 }
     : { viewRadius: 4, lodScale: 1.45, propDensity: 1, propDistance: 185 };
-  function sync(x, z) {
-    const count = stream.update(x, z, settings);
+  const constrained =
+    renderer.renderStats?.software ||
+    (globalThis.navigator?.deviceMemory ?? 8) <= 4;
+  if (range === 'wide' || (range !== 'compact' && !constrained))
+    settings.viewRadius = 7;
+  function sync(x, z, velocity = [0, 0]) {
+    const count = stream.update(x, z, { ...settings, velocity });
     // An LOD upgrade can reuse the previous tile’s foliage buffers.
     for (const key of ids.keys()) if (!stream.chunks.has(key)) remove(key);
     for (const chunk of stream.chunks.values()) {
-      if (chunk.prefetched || ids.get(chunk.key)?.chunk === chunk) continue;
+      const current = ids.get(chunk.key);
+      if (
+        chunk.prefetched ||
+        (current?.chunk === chunk && current.version === chunk.version)
+      )
+        continue;
       remove(chunk.key, chunk);
       const entities = [
         scene.add({
@@ -92,13 +102,14 @@ export function landscape(scene, renderer) {
           }),
         );
       }
-      ids.set(chunk.key, { chunk, ids: entities });
+      ids.set(chunk.key, { chunk, version: chunk.version, ids: entities });
     }
     return count > 0 || stream.pending.size > 0;
   }
   return {
     sync,
     stream,
+    radius: settings.viewRadius,
     dispose() {
       for (const key of ids.keys()) remove(key);
       stream.dispose();

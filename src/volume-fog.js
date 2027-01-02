@@ -40,6 +40,14 @@ export function volumeFog(gpu) {
         lit=step(q.z-.0006,textureLod(shadowMap1,q.xy,0.).r);`
       }
       ${scalar} opacity=1.-exp(-${density}*distanceM*(endT-startT)*meanDensity);
+      // Project the first octave of the drifting cloud layer onto the
+      // light ray. One noise lookup per step keeps the fog pass bounded.
+      if(L.y>.025 && lit>0.){
+        ${gpu ? 'let' : 'vec2'} cloudUV=(p.xz+L.xz*((275.-p.y)/L.y)+${gpu ? 'frame.weather.x' : 'uTime'}*${pair}(3.,1.2))*.004;
+        ${scalar} cover=${gpu ? 'abs(frame.weather.w)' : 'uCloudCover'};
+        ${scalar} shade=smoothstep(.83-.56*cover,.98-.4*cover,${gpu ? 'cloudNoise' : 'skyNoise'}(cloudUV));
+        lit*=1.-.72*shade*cover;
+      }
       litFog+=trans*opacity*lit;
       trans*=1.-opacity;
       startT=endT;

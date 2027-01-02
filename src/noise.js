@@ -125,7 +125,12 @@ export function sampleHeight(x, z, config = DEFAULT_WORLD_CONFIG) {
       82 - Math.hypot(px-160, pz+85),
       56 - Math.hypot(px+176, pz-16));
     const relief = Math.min(1,peaks/36);
-    return shelf*12 + hills*11 + micro*2.2 + peaks +
+    // The outer ridge fades in beyond the playable basin, leaving the
+    // navigation field and shore heights intact.
+    const radial=Math.hypot(px,pz);
+    const ring=Math.max(0,1-Math.abs(radial-385)/112);
+    const skyline=ring*ring*(3-2*ring)*Math.max(0,92+100*continent+78*(ridge-.5)+26*detailRidge);
+    return skyline+shelf*12 + hills*11 + micro*2.2 + peaks +
       relief*((ridge-.55)*46 + (detailRidge-.55)*33 + micro*18 +
         13*Math.sin(px*.108 + warpZ*.23 + pz*.036));
   }
