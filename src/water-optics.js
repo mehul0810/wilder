@@ -1,22 +1,54 @@
+// Horizontal velocity preserves the direction of reverse paddling.
+export function kayakWake(
+  { x, z, yaw, speed },
+  moving,
+  out = new Float32Array(4),
+) {
+  const velocity = moving ? speed : 0;
+  out[0] = x;
+  out[1] = z;
+  out[2] = Math.sin(yaw) * velocity;
+  out[3] = -Math.cos(yaw) * velocity;
+  return out;
+}
+
 // Analytic wave slopes. Fade short wavelengths first to avoid shimmer
 // on grazing rays. The reflection pass must use the same displaced normal.
 export function waves(gpu) {
   const f = gpu ? 'let' : 'float',
     pair = gpu ? 'let' : 'vec2',
     v = gpu ? 'vec2f' : 'vec2';
+  const mutable = gpu ? 'var' : 'vec2';
   return `
+  ${mutable} disturbance=${v}(0.);
+  ${gpu ? 'var' : 'float'} froth=0.;
+  ${pair} offsetHull=p-wake.xy;
+  ${f} speed2=dot(wake.zw,wake.zw);
+  if(speed2>.04 && dot(offsetHull,offsetHull)<196.){
+    ${f} speedHull=sqrt(speed2);
+    ${pair} forwardHull=wake.zw/speedHull;
+    ${pair} sideHull=${v}(-forwardHull.y,forwardHull.x);
+    ${f} behind=-dot(offsetHull,forwardHull);
+    ${f} across=dot(offsetHull,sideHull);
+    ${f} strength=smoothstep(.2,5.,speedHull)*smoothstep(-1.6,-.1,behind)*(1.-smoothstep(3.,12.,behind));
+    ${f} ridge=abs(across)-.36-.35*behind;
+    ${f} crestHull=exp(-ridge*ridge*3.)*strength;
+    ${f} phase=ridge*9.-t*3.;
+    disturbance=(sign(across)*sideHull+.35*forwardHull)*(.125*crestHull*cos(phase));
+    froth=crestHull*(.35+.28*sin(phase))+.23*strength*exp(-across*across*2.);
+  }
   ${f} swell=sin(dot(p,${v}(.41,-.22))+t*.81);
   ${f} gust=.75+.25*sin(dot(p,${v}(.17,.37))-t*.73);
   ${pair} slope=${v}(.0462*cos(p.x*2.2+t*2.+swell),.0372*cos(p.y*3.1-t*2.4+1.8*gust));
   ${pair} ripple=${v}(cos(dot(p,${v}(8.,3.))+4.*t+swell),sin(dot(p,${v}(-4.,9.))-5.*t+gust));
   ${pair} crossWave=${v}(.036,-.021)*cos(dot(p,${v}(1.5,-.88))-t*2.7);
-  ${pair} gradient=gust*(crossWave+(slope+.018*min(wind,3.)*ripple*(1.-smoothstep(5.,32.,d)))*(1.-smoothstep(22.,95.,d)))*(.5+.5*min(wind,2.));
+  ${pair} gradient=disturbance+gust*(crossWave+(slope+.018*min(wind,3.)*ripple*(1.-smoothstep(5.,32.,d)))*(1.-smoothstep(22.,95.,d)))*(.5+.5*min(wind,2.));
   `;
 }
 export const waterOptics = `
-fn waterNormal(p:vec2f,t:f32,wind:f32,d:f32)->vec3f{
+fn waterSurface(p:vec2f,t:f32,wind:f32,d:f32,wake:vec4f)->vec4f{
  ${waves(true)}
- return normalize(vec3f(-gradient.x,1.,-gradient.y));
+ return vec4f(normalize(vec3f(-gradient.x,1.,-gradient.y)),froth);
 }
 fn interfaceReflectance(c:f32)->f32{
  let cosine=clamp(c,0.,1.);

@@ -224,6 +224,7 @@ uniform sampler2D occlusionMap;
 uniform float occlusionStrength;
 uniform int uSurfaceMode; // 0 = standard PBR, 1 = procedural terrain, 2 = animated water, 3 = stone, 4 = timber
 uniform float uWaterLevel;
+uniform vec4 wake;
 uniform bool uMirrored;
 uniform bool uPlanar;
 uniform float uWindSpeed;
@@ -387,6 +388,7 @@ void main() {
     float foamNoise = skyNoise(wp * 1.2 + vec2(t * 0.45, -t * 0.25));
     float foamWave = 0.5 + 0.5 * sin(waterDepth * 6.5 - t * 2.4 + n1 * 5.0);
     float foam = foamZone * smoothstep(0.38, 0.82, foamNoise * 0.7 + foamWave * 0.55) * step(0.001, waterDepth);
+    foam=max(foam,froth*(.55+.45*foamNoise));
     vec3 foamCol = mix(vec3(0.76, 0.84, 0.88), effLightColor * 0.35 + vec3(0.62), 0.35) * (0.3 + 0.7 * uDayFactor);
 
     vec3 R = reflect(-V, wN);
@@ -743,7 +745,7 @@ export class WebGL2Renderer {
       'occlusionMap', 'occlusionStrength', 'useBounce', 'softShadows', 'lightToWorld', 'shadowSpan', 'fluxMap',
       'opaqueColor','opaqueDepth','opticsVP','optics','fabric',
       'tableCapture','motionGroup','uMirrored', 'uPlanar', 'uReflection', 'uPixelSize',
-      'room[0]','probes[0]','pageAtlas','facadeId','uSnowDepth','uSurfaceMode', 'uWaterLevel', 'uFoliageWrap', 'uWetness', 'uSunDim',
+      'room[0]','probes[0]','pageAtlas','facadeId','uSnowDepth','uSurfaceMode', 'uWaterLevel', 'wake', 'uFoliageWrap', 'uWetness', 'uSunDim',
       'uAlphaCutoff', 'uNormalScale', 'uSnowCap','uShaftFog', 'uApplyFog', 'uUseDither',
       'uSunDir', 'uLightDir', 'uLightColor', 'uSkyZenith', 'uSkyHorizon',
       'uGroundBounce', 'uDayFactor', 'uHorizonGlow', 'uNightFactor',
@@ -1208,6 +1210,8 @@ export class WebGL2Renderer {
     gl.uniform3fv(this.locations.eye, eye);
     gl.uniform1i(this.locations.shadowsEnabled, this.shadows && this.shadowCascades ? 1 : 0);
     gl.uniform1f(this.locations.uWindSpeed, this.atmosphere.windSpeed ?? 1.0);
+    if(scene.wake) gl.uniform4fv(this.locations.wake,scene.wake);
+    else gl.uniform4f(this.locations.wake,0,0,0,0);
     gl.uniform1f(this.locations.uWaterLevel, mirrored && scene.tableMirror ? scene.tableMirror.min[1] : this.atmosphere.waterLevel ?? 0.0);
     gl.uniform1f(this.locations.uSnowDepth,this.atmosphere.snowDepth??0);
     gl.uniform1f(this.locations.uWetness, this.atmosphere.wetness ?? 0.0);

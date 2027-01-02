@@ -1,3 +1,4 @@
+import { kayakWake } from './water-optics.js';
 import { lakeLight } from './lake-light.js';
 import { loadRocks, shoreline } from './shore-detail.js';
 import { surveyLens } from './survey-lens.js';
@@ -60,6 +61,7 @@ function view() {
       : { position: [-21, 2.45, 66], target: [-13, 4, 42], fov: 54 },
   );
   animate(state, t, aboard);
+  scene.wake = kayakWake(state, aboard, scene.wake);
   Object.assign(atmosphere, weather.current, {
     hour: 7.6 + Math.min(t / 45, 2),
     time: t,
@@ -276,6 +278,7 @@ async function benchmark(frames, scans, repeats = 1) {
             reducedMotion: reduced.matches,
             weather: fixedWeather ?? 'route',
             scanTiles: scans?.tiles.length ?? 0,
+            scanBudgetBytes: scans?.geometryLimit ?? null,
             shoreline: !!shore,
             cinematic: scene.cinematic,
             shadowPages: scene.shadowPages ? 2 : 0,

@@ -132,3 +132,23 @@ test('baseline requires comparable full routes and gates pacing claims on hardwa
   runs[0].output = [1280, 720];
   assert.throws(() => baseline(runs), /Inconsistent/);
 });
+
+test('WebGPU instance pool report excludes allocations during warmup', async () => {
+  const { renderer, args } = fixture();
+  renderer.name = 'webgpu';
+  const stats = renderer.renderStats;
+  stats.propAllocations = 10;
+  stats.propReuses = 8;
+  const draw = args.draw;
+  args.draw = (i) => {
+    stats.propAllocations++;
+    stats.propReuses += 2;
+    stats.idlePropBytes = i < 0 ? 1024 : i;
+    return draw(i);
+  };
+  assert.deepEqual((await measureSurvey(args)).instancePool, {
+    allocations: 120,
+    reuses: 240,
+    peakIdleBytes: 119,
+  });
+});

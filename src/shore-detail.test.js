@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   decodeRock,
+  packRockLevels,
   shoreline,
   ShorePages,
   rockPages,
@@ -192,4 +193,21 @@ test('terrain horizon blocks shallow light behind a ridge while leaving the sky 
     Math.abs(visibility([1, 0.93, 0.00001]) - visibility([1, 0.93, -0.00001])) <
       0.001,
   );
+});
+
+test('packed shoreline draw ranges preserve both meshes and rebase fine indices', () => {
+  const packed = packRockLevels(...meshes);
+  const [coarse, fine] = meshes;
+  const split = packed.coarseCount;
+  assert.equal(split, coarse.indices.length);
+  assert.deepEqual(packed.indices.slice(0, split), coarse.indices);
+  assert.equal(packed.indices.length, split + fine.indices.length);
+  assert.ok(
+    fine.indices.every(
+      (v, i) => packed.indices[split + i] === v + coarse.positions.length / 3,
+    ),
+  );
+  for (const key of ['positions', 'colors', 'normals']) {
+    assert.deepEqual(packed[key].slice(coarse[key].length), fine[key]);
+  }
 });

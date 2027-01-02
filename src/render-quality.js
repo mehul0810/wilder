@@ -70,3 +70,12 @@ export class AdaptiveResolution {
     return { width, height, scale: this.scale };
   }
 }
+
+// Browser deviceMemory is a coarse system RAM hint, never a VRAM estimate.
+export function streamBudget(memoryGiB, software) {
+  const constrained = software || (memoryGiB > 0 && memoryGiB <= 4);
+  return {
+    idleBytes: constrained ? 256 * 1024 : 1024 * 1024,
+    geometryBytes: (constrained ? 48 : 96) * 1024 * 1024,
+  };
+}

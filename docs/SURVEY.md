@@ -8,13 +8,21 @@ Glass Tarn includes two packed meshes derived from [Poly Haven Rock 07](../asset
 
 The nearest six candidate groups request procedural mineral colour and roughness detail once resident. Requests cover the projected footprints of the rocks in both detail levels. If two groups map to the same cache slot, the nearer group wins. A repeating 512 m region addresses 8192 × 8192 virtual texels. The physical cache holds 64 pages of 32 × 32 texels with one-texel borders and builds up to four per update. Both renderers check page tags and fall back to vertex colour on a miss. This cache does not contain 8K photography. The lake uses filtered planar reflections with an edge fade. Spruce crowns vary in branch height and droop, and foliage transmits light when backlit.
 
+### GPU detail and water interaction
+
+For up to six near shoreline groups, WebGPU packs the two rock meshes into adjacent index ranges. The CPU chooses resident groups. During culling the GPU selects the detailed range for a group if any rock has an estimated diameter of at least 24 internal pixels. Orthographic shadows keep the detailed range. The indirect draw reads the selected range and visible count without a CPU round trip. WebGL2 continues to use distance thresholds.
+
+WebGPU reuses retired instance buffers in power-of-two size classes. The idle pool holds up to 64 batches and 1 MiB, reduced to 256 KiB on software adapters and devices reporting at most 4 GiB of system memory. Active storage is additional. Browser memory hints are approximate and do not measure VRAM.
+
+On both renderers, paddling produces a V-shaped wake. Velocity controls wave slopes and foam. Reversing reverses the wake, and stopping fades it out. The effect is analytic and follows the current heading without simulating fluid transport. WebGPU uses the same slopes for water shading and reflection sampling.
+
 ## Compare rendering features
 
 - **Output** defaults to adaptive sizing. Fixed 1080p, 1440p and 2160p modes lock the canvas to 16∶9. Start small on memory-constrained devices. Switching renderer reloads the scene, clears local scans and restores adaptive sizing.
 - **Cinematic lens** adds 28 mm f/2.4 focus tracking, weather-dependent exposure compensation and a simulated 1/120 s shutter. Reduced motion disables shutter trails.
 - **Fine shadow pages** on WebGPU refreshes two additional depth layers for nearby 16 m cells. They blend into the two existing cascades. This costs two extra shadow passes and is opt-in. **GPU depth culling** uses the WebGPU depth hierarchy for instanced draws. It defaults off on software adapters. WebGL2 retains its existing shadows and CPU visibility path.
 
-- **Reconstruction** selects native rendering, temporal anti-aliasing or 1.5× temporal upscaling. At 1920 × 1080 output the upscaler shades 1280 × 720 and reconstructs at output resolution. The output can itself be scaled by adaptive resolution. History resets on camera cuts, changed settings and scan page replacement. WebGL2 needs floating-point render targets and linear filtering. If unavailable, the view stays native and a requested temporal benchmark stops.
+- **Reconstruction** selects native rendering, temporal anti-aliasing or 1.5× temporal upscaling. At 1920 × 1080 output the upscaler shades 1280 × 720 and reconstructs at output resolution. The output can itself be scaled by adaptive resolution. Both renderers constrain history colour along the line from the local variance box centre to the previous sample to limit hue shifts at edges. History resets on camera cuts, changed settings and scan page replacement. WebGL2 needs floating-point render targets and linear filtering. If unavailable, the view stays native and a requested temporal benchmark stops.
 - **Volumetric clouds** samples 12 points through a 120 m layer. For each occupied point, three samples estimate optical depth toward the sun. Both renderers use the same single-scattering approximation for sunlight and sky endpoints. This uses a sea-level air mass model and three wavelength bands. It omits multiple atmospheric scattering and local altitude corrections. Software adapters start with the cheaper cloud layer.
 - **Indirect lighting** uses 24 probes around Cedar Pier and 24 across the valley. The valley samples terrain patches and responds to sun and sky changes. Each patch estimates the surrounding horizon in 16 directions out to 252 m. Ridges attenuate low sun and block sky light. The grid caches static sky visibility and still tests moving occluders at solve time. Narrow features between terrain samples may be missed. The cabin blocks light paths between the windows, timber and water. Slowly changing sun and sky inputs are quantized so the solver can reuse its previous result. Arbitrary imported geometry is excluded from the solve. WebGL2 also uses its reflective shadow pass when available.
 
@@ -36,7 +44,7 @@ Choose one JSON manifest and all referenced GLB or GLB.GZ files together under *
 }
 ```
 
-The camera requests coarse coverage before projected detail. The panel shows resident and refined tiles and decoded mesh memory. **Unload scan** releases the pages. Scans add visual detail and do not change shoreline collision. The encoded tile budget is 32 MiB, the decoded mesh budget is 96 MiB and each gzip tile can expand to 64 MiB. Textures and driver copies need additional memory. See [scan preparation](REALITY.md#load-a-tiled-scan) for generated levels and file limits.
+The camera requests coarse coverage before projected detail. The panel shows resident and refined tiles and decoded mesh memory. **Unload scan** releases the pages. Scans add visual detail and do not change shoreline collision. The encoded tile budget is 32 MiB, the decoded mesh budget is 96 MiB (48 MiB under the constrained memory policy above) and each gzip tile can expand to 64 MiB. Textures and driver copies need additional memory. See [scan preparation](REALITY.md#load-a-tiled-scan) for generated levels and file limits.
 
 ## Record a device benchmark
 
@@ -47,7 +55,7 @@ The camera requests coarse coverage before projected detail. The panel shows res
 
 On recognized hardware, select **Baseline** to repeat the full route three times. Each pass restarts the camera, weather and temporal history and runs its own warmup. Streaming caches carry over between runs. Use a fixed output, close other workloads and keep the tab visible. The report retains all three passes and checks the worst of the three p95 frame times against the pacing targets. A target is reported only when all passes have positive GPU timer data and matching settings. The targets describe frame pacing, not GPU execution time.
 
-Reports marked `glass-tarn-v4` include peak active shoreline groups and material pages. Each entry in `legs` includes frame pacing, page uploads and group additions or replacements for one destination. Frames after the last station are grouped under Docked. Counts exclude warmup. Browser-reported logical cores and approximate memory appear when available. Scan geometry bytes count local tiles separately from the bundled rocks. Compare like-for-like runs at the same resolution and scene revision. For 60 Hz, check whether p95 frame time stays below 16.7 ms, and for 30 Hz use 33.3 ms. These are targets, not measured results.
+Reports marked `glass-tarn-v5` include peak active shoreline groups and material pages. WebGPU reports batch allocations, reuses and peak idle buffer bytes after warmup in `instancePool`. The field is null on WebGL2. Each entry in `legs` includes frame pacing, page uploads and group additions or replacements for one destination. Frames after the last station are grouped under Docked. Counts exclude warmup. Browser-reported logical cores and approximate memory appear when available. Scan geometry bytes count local tiles separately from the bundled rocks. Compare like-for-like runs at the same resolution and scene revision. For 60 Hz, check whether p95 frame time stays below 16.7 ms, and for 30 Hz use 33.3 ms. These are targets, not measured results.
 
 ### Reproducible streaming check
 
@@ -57,6 +65,7 @@ The 3,600-step guided simulation starts from an empty shoreline cache without a 
 
 Use the [optional Playwright setup](../README.md#verify-the-survey). Append `--webgpu` to change backend.
 
+- `node tools/smoke-props.cjs` runs the WebGPU compute shader on SwiftShader and checks indirect index ranges and live instance counts after reuse.
 - `node tools/smoke-survey.cjs --advanced` checks the visible output, reconstruction dimensions, probe count, gzip base tile, projected detail, unload and cancellation. The synthetic GLB verifies the loading path only.
 - `node tools/smoke-survey.cjs --benchmark` runs a software launch and validates the downloaded JSON.
 - `node tools/smoke-survey.cjs --device` uses Chromium without forced SwiftShader flags. It requires a recognized hardware adapter, a 1920 × 1080 output, a full 3,600-frame route and positive GPU timestamp samples. Add `--advanced` for clouds and temporal upscaling. The device check prints the JSON report. A failed hardware or timer check cannot qualify a device.

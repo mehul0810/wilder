@@ -53,7 +53,8 @@ export async function measureSurvey({
     if (Number.isFinite(ms) && ms > 0) samples.push(ms);
   };
   const legs = new Map();
-  let leg;
+  let leg, initialBatches;
+  let peakIdleBytes = 0;
   let previous,
     queued,
     internal,
@@ -77,6 +78,9 @@ export async function measureSurvey({
       previous = time;
       if (i === frames) break;
       renderer.onGpuSample = i >= 0 ? sample : null;
+      if (i === 0 && renderer.name === 'webgpu') {
+        initialBatches = [stats.propAllocations ?? 0, stats.propReuses ?? 0];
+      }
       const resident = draw(i);
       if (renderer.temporalEnabled && !stats.temporal)
         throw Error('Temporal reconstruction unavailable');
@@ -90,6 +94,7 @@ export async function measureSurvey({
         leg = legs.get(name);
         leg.pageUploads += resident.pageUploads ?? 0;
         leg.groupChanges += resident.groupChanges ?? 0;
+        peakIdleBytes = Math.max(peakIdleBytes, stats.idlePropBytes ?? 0);
         draws += stats.drawCalls;
         peakClusters = Math.max(peakClusters, resident.clusters ?? 0);
         peakPages = Math.max(peakPages, resident.pages ?? 0);
@@ -113,7 +118,7 @@ export async function measureSurvey({
     signal.throwIfAborted();
     const classification = adapterClass(stats);
     return {
-      scene: 'glass-tarn-v4',
+      scene: 'glass-tarn-v5',
       created: new Date().toISOString(),
       ...context,
       backend: renderer.name,
@@ -135,6 +140,13 @@ export async function measureSurvey({
           groupChanges,
         }),
       ),
+      instancePool: initialBatches
+        ? {
+            allocations: (stats.propAllocations ?? 0) - initialBatches[0],
+            reuses: (stats.propReuses ?? 0) - initialBatches[1],
+            peakIdleBytes,
+          }
+        : null,
       meanDrawCalls: draws / frames,
       peakTiles,
       peakClusters,
@@ -177,6 +189,7 @@ export function baseline(runs) {
       r.probes,
       r.shoreline,
       r.scanTiles,
+      r.scanBudgetBytes,
       r.reducedMotion,
       r.indirectLight,
     ]);

@@ -10,7 +10,7 @@ export class PoolCapture {
     this.pipeline = pipeline;
     this.sky = sky;
     this.frame = device.createBuffer({
-      size: 160,
+      size: 176,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
     this.skyBind = device.createBindGroup({

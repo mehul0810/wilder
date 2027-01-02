@@ -11,7 +11,7 @@ const shader = `
 @group(0) @binding(4) var depthMap: texture_depth_2d;
 @group(0) @binding(8) var markers:texture_2d<f32>;
 @group(0) @binding(6) var mirrorMap:texture_2d<f32>;
-struct Camera { vp:mat4x4f, light:vec4f, tint:vec4f, zenith:vec4f, horizon:vec4f, eye:vec4f, weather:vec4f }
+struct Camera { vp:mat4x4f, light:vec4f, tint:vec4f, zenith:vec4f, horizon:vec4f, eye:vec4f, weather:vec4f, wake:vec4f }
 @group(0) @binding(5) var<uniform> camera:Camera;
 
 // Match the mesh pass's perspective near/far planes and wave normals.
@@ -28,7 +28,7 @@ fn reflectSurface(uv:vec2f,base:vec3f,wet:bool)->vec3f{
   let y=rows[1].xyz;
   let ray=rows[3].xyz+x*ndc.x/dot(x,x)+y*ndc.y/dot(y,y);
   let origin=camera.eye.xyz+ray*distanceAt(vec2i(uv*size));
-  let n=select(waterNormal(origin.xz,camera.weather.x,camera.weather.y,length(origin-camera.eye.xyz)),vec3f(0.,1.,0.),wet);
+  let n=select(waterSurface(origin.xz,camera.weather.x,camera.weather.y,length(origin-camera.eye.xyz),camera.wake).xyz,vec3f(0.,1.,0.),wet);
   let v=normalize(ray);
   let dir=reflect(v,n);
   let fresnel=interfaceReflectance(dot(-v,n))*select(1.,camera.tint.w,wet);

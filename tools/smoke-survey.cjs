@@ -207,7 +207,13 @@ async function main() {
         assert.equal(report.eligible, true);
       }
       for (const data of baseline ? report.runs : [report]) {
-        assert.equal(data.scene, 'glass-tarn-v4');
+        assert.equal(data.scene, 'glass-tarn-v5');
+        if (backend === 'webgpu') {
+          assert.ok(data.instancePool.peakIdleBytes <= 1048576);
+          assert.ok(
+            data.instancePool.allocations >= 0 && data.instancePool.reuses >= 0,
+          );
+        } else assert.equal(data.instancePool, null);
         assert.equal(
           data.legs.reduce((n, leg) => n + leg.frames, 0),
           data.pacing.frames,

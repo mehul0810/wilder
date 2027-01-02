@@ -1,4 +1,4 @@
-import { AdaptiveResolution } from './render-quality.js';
+import { AdaptiveResolution, streamBudget } from './render-quality.js';
 import { adapterClass } from './survey-benchmark.js';
 
 const $ = (q) => document.querySelector(q);
@@ -19,6 +19,7 @@ export function surveyControls({
     volume = $('#volume'),
     canvas = renderer.canvas;
   const stats = renderer.renderStats;
+  const budget = streamBudget(navigator.deviceMemory, stats.software);
   const gpu = renderer.name === 'webgpu',
     lens = $('#lens'),
     pages = $('#shadowPages'),
@@ -60,6 +61,7 @@ export function surveyControls({
         ' × ' +
         canvas.height,
       (stats.probes ?? 0) + ' probes',
+      budget.geometryBytes / 1048576 + ' MiB scan budget',
       scene.virtualAtlas
         ? scene.virtualAtlas.slots.size + ' material pages'
         : 'Scan unavailable',
@@ -122,6 +124,9 @@ export function surveyControls({
             refresh();
           }
         },
+        undefined,
+        undefined,
+        budget.geometryBytes,
       );
       scans?.dispose();
       scans = replacement;

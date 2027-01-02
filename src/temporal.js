@@ -1,4 +1,4 @@
-import { historyFilter } from './temporal-history.js';
+import { historyFilter, varianceClip } from './temporal-history.js';
 // Eight centered Halton samples in pixel units.
 export function jitterProjection(matrix, frame, width, height) {
   const i = frame % 8;
@@ -51,7 +51,7 @@ void main(){
   vec3 mean=sum/9.;
   vec3 sigma=sqrt(max(vec3(0.),squares/9.-mean*mean));
   vec3 old=toYCoCg(past.rgb);
-  vec3 clipped=clamp(old,max(lo,mean-1.35*sigma),min(hi,mean+1.35*sigma));
+  ${varianceClip(false)}
   float reactive=smoothstep(.08,.5,length(old-clipped)/max(.02,center.x));
   if(upscale) center.x=clamp(center.x+.22*(center.x-mean.x),lo.x,hi.x);
   float motion=length((uv-vUv)*size);

@@ -102,7 +102,30 @@ export function rockPages(records, shapes) {
   return [...keys];
 }
 
+// Two index ranges share a vertex binding. The compute pass can switch
+// ranges for a whole resident group without another draw or a CPU readback.
+export function packRockLevels(coarse, fine) {
+  const packed = {};
+  for (const key of ['positions', 'normals', 'colors']) {
+    const attribute = new Float32Array(coarse[key].length + fine[key].length);
+    attribute.set(coarse[key]);
+    attribute.set(fine[key], coarse[key].length);
+    packed[key] = attribute;
+  }
+  const offset = coarse.positions.length / 3;
+  const Index = packed.positions.length / 3 > 65535 ? Uint32Array : Uint16Array;
+  packed.coarseCount = coarse.indices.length;
+  packed.indices = new Index(coarse.indices.length + fine.indices.length);
+  packed.indices.set(coarse.indices);
+  fine.indices.forEach(
+    (v, i) => (packed.indices[packed.coarseCount + i] = v + offset),
+  );
+  return packed;
+}
+
 export function shoreline(scene, renderer, meshes) {
+  if (renderer.name === 'webgpu')
+    meshes = [meshes[0], packRockLevels(...meshes)];
   const pages = (scene.virtualAtlas = new ShorePages());
   const clusters = [],
     shapes = meshes.map(measureInstances);

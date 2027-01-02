@@ -1,3 +1,4 @@
+import {streamBudget} from './render-quality.js';
 import {rainShader,rainPass} from './gpu-rain.js';
 import {bedrock} from './alpine.js';
 import {waterOptics,lakeDepth} from './water-optics.js';
@@ -19,7 +20,7 @@ import { GpuPost } from './gpu-post.js';
 import { GpuShadows, shadowShader } from './gpu-shadows.js';
 import { gpuSky } from './gpu-sky.js';
 import { GpuMaterials } from './gpu-materials.js';
-import { PropBatch, cullShader, propShader } from './gpu-props.js';
+import { PropPool, cullShader, propShader } from './gpu-props.js';
 /**
  * Experimental WebGPU renderer backend satisfying Wilder's renderer contract:
  * initialize(canvas), render(scene, interpolation, metrics), dispose().
@@ -40,6 +41,7 @@ struct FrameUniforms {
   skyHorizon : vec4<f32>,
   eye : vec4<f32>,
   weather : vec4f,
+  wake : vec4f,
 };
 struct ModelUniforms {
   model : mat4x4<f32>,
@@ -222,7 +224,8 @@ fn fs(in : VSOut) -> @location(0) vec4<f32> {
   col=mix(col,env+lit*frame.lightColor.rgb*pow(nh,180.),coat);
   let delta = frame.eye.xyz-in.worldPos;
   if (obj.surface.x > 0.5) {
-    let n=waterNormal(in.worldPos.xz,frame.weather.x,frame.weather.y,length(delta));
+    let water=waterSurface(in.worldPos.xz,frame.weather.x,frame.weather.y,length(delta),frame.wake);
+    let n=water.xyz;
     let v=normalize(delta);
     let fresnel=interfaceReflectance(dot(n,v));
     let depth=depthAt(in.worldPos,obj.surface.y);
@@ -235,7 +238,7 @@ fn fs(in : VSOut) -> @location(0) vec4<f32> {
       let foamNoise=cloudNoise(wp*1.2+vec2f(t*.45,-t*.25));
       let crest=.5+.5*sin(depth*6.5-t*2.4+cloudNoise(wp*.14+t*.16)*5.);
       let foam=(1.-smoothstep(.05,1.85,depth))*smoothstep(.38,.82,foamNoise*.7+crest*.55)*step(.001,depth);
-      col=mix(mix(vec3f(.014,.052,.095),vec3f(.08,.29,.29),through),vec3f(.76,.84,.88),foam);
+      col=mix(mix(vec3f(.014,.052,.095),vec3f(.08,.29,.29),through),vec3f(.76,.84,.88),max(foam,water.w*(.55+.45*foamNoise)));
       col+=irradiance*vec3f(.08,.29,.29)/3.14159;
     }
     let sky = mix(frame.skyHorizon.rgb,frame.skyZenith.rgb,max(reflect(-v,n).y,0.));
@@ -317,6 +320,7 @@ export class WebGPURenderer {
       requiredFeatures: ['timestamp-query', 'texture-compression-bc', 'texture-compression-etc2']
         .filter(feature => adapter.features.has(feature)),
     });
+    this.propPool=new PropPool(streamBudget(navigator.deviceMemory,this.renderStats.software).idleBytes);
     if (timestamps) this.timer = new GpuTimer(this.device);
     this.compute = await this.device.createComputePipelineAsync({
       layout: 'auto',
@@ -425,7 +429,7 @@ export class WebGPURenderer {
       this.pipeline.getBindGroupLayout(2),
     );
     this.frameBuffer = this.device.createBuffer({
-      size: 16 * 4 + 6 * 16,
+      size: 16 * 4 + 7 * 16,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
     this.rain=await rainPass(this.device,module,this.frameBuffer);
@@ -640,7 +644,8 @@ export class WebGPURenderer {
     this.renderStats.probes=probe ? probe.count : 0
     dev.queue.writeBuffer(this.roomBuffer,0,scene.room??emptyRoom)
     dev.queue.writeBuffer(this.probeBuffer,0,probe?probe.sample(sun.activeLightDir,sun.lightColor.map(c=>c*(this.atmosphere.sunDim??1)),true,scene.probeBlockers,scene.lamps,sun.zenith):darkGrid)
-    const frameData = new Float32Array(40);
+    const frameData = new Float32Array(44);
+    if(scene.wake)frameData.set(scene.wake,40);
     frameData.set(vp, 0);
     this.renderStats.softShadows = this.softShadows || detail?.mode === 'ultra';
     frameData.set([...sun.activeLightDir, Number(this.renderStats.softShadows)], 16);
@@ -676,7 +681,7 @@ export class WebGPURenderer {
         batch.mesh === e.mesh
       )
         continue;
-      batch.dispose();
+      this.propPool.retire(batch);
       this.batches.delete(e);
     }
     const visible = scene.visible?.(vp) ?? [...scene.entities.values()];
@@ -689,13 +694,9 @@ export class WebGPURenderer {
         if (!e.instances?.length || !e.mesh || !e.material || e.material.water)
           continue;
         if (!this.batches.has(e)) {
-          const batch = new PropBatch(dev, this.compute, e.mesh, e.instances);
-          this.batches.set(
-            e,
-            Object.assign(batch, { data: e.instances, mesh: e.mesh }),
-          );
+          this.batches.set(e,this.propPool.acquire(dev,this.compute,e.mesh,e.instances));
         }
-        this.batches.get(e).expand(dev,(e.material.windAmp??0)*frameData[37]);
+        this.batches.get(e).expand(dev,(e.material.windAmp??0)*frameData[37],this.depthTex.height);
         active.push(this.batches.get(e));
         enc.clearBuffer(this.batches.get(e).args, 4, 4);
         candidates += e.instances.length / 8;
@@ -913,6 +914,9 @@ export class WebGPURenderer {
     if(readPages)this.feedback.collect();
     if (timing) this.timer.collect(this.onGpuSample);
     this.renderStats.instances = candidates;
+    this.renderStats.idlePropBytes=this.propPool.bytes;
+    this.renderStats.propReuses=this.propPool.reused;
+    this.renderStats.propAllocations=this.propPool.created;
     this.renderStats.drawCalls = draws + this.renderStats.reflectionDraws + shadowDraws + (bloom ? 3 : 2) + Number(!!this.post.temporal) + this.renderStats.motionDraws;
     this.renderStats.triangles = Math.round(tris);
   }
@@ -922,6 +926,8 @@ export class WebGPURenderer {
     this.presenter?.dispose();
     this.feedback?.destroy();
     this.hierarchy?.destroy();
+    this.propPool?.dispose();
+    for(const batch of this.batches.values())batch.dispose();
     this.batches.clear();
     this.objects.clear();
     this.depthTex?.destroy();

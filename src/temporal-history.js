@@ -27,3 +27,20 @@ ${gpu ? 'fn gatherHistory(uv:vec2f,z:f32)->vec4f' : 'vec4 gatherHistory(vec2 uv,
   return ${v}(total.rgb/max(total.a,.00001),total.a);
 }`;
 }
+
+// Clip along the ray from the neighborhood center to the old color.
+// Preserving this direction avoids per-channel hue shifts at moving edges.
+export function varianceClip(gpu) {
+  const v = gpu ? 'vec3f' : 'vec3',
+    decl = gpu ? 'let' : 'vec3',
+    scalar = gpu ? 'let' : 'float';
+  return `
+ ${decl} lower=max(lo,mean-1.35*sigma);
+ ${decl} upper=min(hi,mean+1.35*sigma);
+ ${decl} midpoint=.5*(lower+upper);
+ ${decl} extent=max(.5*(upper-lower),${v}(.00001));
+ ${decl} relative=abs(old-midpoint)/extent;
+ ${scalar} distanceBox=max(relative.x,max(relative.y,relative.z));
+ ${decl} clipped=clamp(midpoint+(old-midpoint)/max(1.,distanceBox),lower,upper);
+ `;
+}

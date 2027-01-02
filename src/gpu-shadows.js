@@ -89,7 +89,7 @@ export class GpuShadows {
       });
     this.matrices = uniform(256);
     this.frames = [0, 1, 2, 3].map(() => {
-      const buffer = uniform(160);
+      const buffer = uniform(176);
       const bind = device.createBindGroup({
         layout: this.pipeline.getBindGroupLayout(0),
         entries: [{ binding: 0, resource: { buffer } }],

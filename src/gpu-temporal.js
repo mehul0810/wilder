@@ -1,4 +1,4 @@
-import { historyFilter } from './temporal-history.js';
+import { historyFilter, varianceClip } from './temporal-history.js';
 import { GpuMotion } from './gpu-motion.js';
 import { invertMat4, multiplyMat4 } from './math3d.js';
 import { jitterProjection } from './temporal.js';
@@ -63,7 +63,7 @@ ${historyFilter(true)}
   let mean=sum/9.;
   let sigma=sqrt(max(vec3f(0.),squares/9.-mean*mean));
   let old=channels(past.rgb);
-  let clipped=clamp(old,max(lo,mean-1.35*sigma),min(hi,mean+1.35*sigma));
+  ${varianceClip(true)}
   let reactive=smoothstep(.08,.5,length(old-clipped)/max(.02,center.x));
   if(frame.planes.w>0.){center.x=clamp(center.x+.22*(center.x-mean.x),lo.x,hi.x);}
   let weight=past.a*.88*(1.-reactive)*exp(-.045*length((uv-oldUV)*size));
