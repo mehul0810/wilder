@@ -405,7 +405,13 @@ export class WebGPURenderer {
       h,
       globalThis.devicePixelRatio || 1,
     );
+    const temporal=!!this.temporalEnabled;
+    const scale=temporal ? Math.min(1,Math.max(.5,this.temporalScale??1)) : 1;
+    const width=Math.max(1,Math.round(d.width*scale));
+    const height=Math.max(1,Math.round(d.height*scale));
     if (
+      temporal !== this.renderStats.temporal ||
+      this.depthTex?.width !== width || this.depthTex?.height !== height ||
       this.canvas.width !== d.width ||
       this.canvas.height !== d.height ||
       !this.depthTex
@@ -414,16 +420,17 @@ export class WebGPURenderer {
       this.canvas.height = d.height;
       this.depthTex?.destroy();
       this.depthTex = this.device.createTexture({
-        size: [d.width, d.height],
+        size: [width, height],
         format: 'depth24plus',
         usage:
           GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
       });
+      this.renderStats.internalSize=[width,height];
+      this.renderStats.temporal=temporal;
       this.post.resize(
-        d.width,
-        d.height,
+        width, height,
         this.depthTex.createView(),
-        this.frameBuffer,
+        this.frameBuffer, temporal?d:null,
       );
     }
   }
@@ -541,9 +548,10 @@ export class WebGPURenderer {
     const near = 0.25,
       far = this.far;
     const projection=perspective(c.fov,this.canvas.width/this.canvas.height,near,far);
+    this.post.temporal?.jitter(projection,this.depthTex.width,this.depthTex.height);
     const view=lookAt(c.position,c.target);
     const vp=multiplyMat4(projection,view);
-    const region=this.pool.plan(scene.tableMirror ?? (this.planarWater && scene.waterBounds),vp,c.position,this.canvas.width,this.canvas.height);
+    const region=this.pool.plan(scene.tableMirror ?? (this.planarWater && scene.waterBounds),vp,c.position,this.depthTex.width,this.depthTex.height);
     this.post.bindMirror(region ? this.pool.view : null);
     this.bindAtlas(scene.virtualAtlas)
     const probe=this.indirectLight&&scene.probe
@@ -647,7 +655,10 @@ export class WebGPURenderer {
         obj.frame = frameData;
         obj.data.set(model);
         obj.data.set(e.material.baseColorFactor ?? [1, 1, 1, 1], 16);
-        obj.data[20] = e.material.water ? 1 : e.motionGroup<=c.velocities?.length ? -e.motionGroup : 0;
+        // Alpha 1 is static. Reactive surfaces use 1.25, water 0, and
+        // motion groups 2..9. Only static pixels accumulate history.
+        const reactive=e.motionGroup || e.material.transmission || e.material.windAmp || e.mesh.revision!=null;
+        obj.data[20] = e.material.water ? 1 : e.motionGroup<=c.velocities?.length ? -e.motionGroup : reactive ? -.25 : 0;
         obj.data[22] = scene.virtualAtlas && e.material.facadeId!=null? -1-e.material.facadeId : surfaceMode(e.material);
         obj.data[21] = obj.data[22] === 1 ? this.atmosphere.waterLevel ?? 0 : e.material.windAmp ?? 0;
         const mat = e.material;
@@ -757,6 +768,8 @@ export class WebGPURenderer {
       (detail.auto
         ? detail.detailFactor >= 0.7
         : detail.mode !== 'performance');
+    const historyIndex=this.post.temporal?.resolve(enc,vp,near,far,this.depthTex.width<this.canvas.width);
+    this.renderStats.historyFrames=this.post.temporal?.frame??0;
     this.post.compose(
       enc,
       this.context.getCurrentTexture().createView(),
@@ -765,7 +778,7 @@ export class WebGPURenderer {
       timing,
       this.renderStats.reflections ? near : 0,
       far,
-      lensFrame(c,this.canvas.width,this.canvas.height,near,far),
+      lensFrame(c,this.canvas.width,this.canvas.height,near,far),historyIndex,
     );
     this.renderStats.shadowSize = this.shadows.size;
     this.renderStats.bloom = bloom;
@@ -773,7 +786,7 @@ export class WebGPURenderer {
     dev.queue.submit([enc.finish()]);
     if (timing) this.timer.collect();
     this.renderStats.instances = candidates;
-    this.renderStats.drawCalls = draws + this.renderStats.reflectionDraws + shadowDraws + (bloom ? 3 : 2);
+    this.renderStats.drawCalls = draws + this.renderStats.reflectionDraws + shadowDraws + (bloom ? 3 : 2) + Number(!!this.post.temporal);
     this.renderStats.triangles = Math.round(tris);
   }
 

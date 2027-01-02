@@ -111,7 +111,7 @@ async function main() {
           assert.match(result.status, /[1-9]\d* mirror draws/);
         assert.ok(result.sum > 0, 'No change from ' + id);
       }
-      if (layers && !gpu) {
+      if (layers) {
         await page.selectOption('#resolve', 'up');
         await ready();
         assert.match(await page.innerText('#status'), /→ temporal/);
@@ -121,6 +121,13 @@ async function main() {
             !document.querySelector('#status').textContent.includes('0.00 s'),
         );
         await page.click('#play');
+        await ready();
+        if (gpu)
+          assert.match(
+            await page.innerText('#status'),
+            /→ temporal ([2-9]|[1-9]\d+)/,
+          );
+        await page.selectOption('#resolve', 'off');
         await ready();
       }
       assert.deepEqual(errors, []);
@@ -228,7 +235,7 @@ async function main() {
         mesh,
       ]);
       const manifest = JSON.stringify({
-        tiles: [{ file: 'tiny.glb', center: [0, 1, -4], range: 5 }],
+        tiles: [{ file: 'tiny.glb.gz', center: [0, 1, -4], range: 5 }],
       });
       await page.setInputFiles('#scans', [
         {
@@ -236,7 +243,11 @@ async function main() {
           mimeType: 'application/json',
           buffer: Buffer.from(manifest),
         },
-        { name: 'tiny.glb', mimeType: 'model/gltf-binary', buffer: glb },
+        {
+          name: 'tiny.glb.gz',
+          mimeType: 'application/gzip',
+          buffer: require('node:zlib').gzipSync(glb),
+        },
       ]);
       await page.waitForFunction(() =>
         document.querySelector('#scanStatus').textContent.startsWith('1 scan'),
@@ -250,7 +261,7 @@ async function main() {
       assert.deepEqual(errors, []);
       return;
     }
-    if (!gpu) await page.selectOption('#resolve', 'up');
+    await page.selectOption('#resolve', 'up');
     await page.selectOption('#view', 'District drive');
     await ready();
     assert.match(
@@ -313,7 +324,7 @@ async function main() {
     const status = await page.innerText('#status');
     assert.ok(status.includes(clock), status);
     assert.match(status, /20 lots/);
-    if (!gpu) assert.match(status, /temporal/);
+    assert.match(status, /temporal/);
     await page.uncheck('#city');
     await ready();
     assert.match(await page.innerText('#status'), /0 lots/);

@@ -1,3 +1,4 @@
+import { GpuTemporal } from './gpu-temporal.js';
 import {lensGPU} from './cinematic.js';
 const offLens=new Float32Array(20);
 // Linear HDR until the final presentation pass. The bloom pass runs at quarter resolution.
@@ -7,6 +8,7 @@ const shader = `
 @group(0) @binding(2) var glow: texture_2d<f32>;
 @group(0) @binding(3) var<uniform> options: vec4f;
 @group(0) @binding(4) var depthMap: texture_depth_2d;
+@group(0) @binding(8) var markers:texture_2d<f32>;
 @group(0) @binding(6) var mirrorMap:texture_2d<f32>;
 struct Camera { vp:mat4x4f, light:vec4f, tint:vec4f, zenith:vec4f, horizon:vec4f, eye:vec4f, weather:vec4f }
 @group(0) @binding(5) var<uniform> camera:Camera;
@@ -17,7 +19,7 @@ fn distanceAt(pixel:vec2i)->f32{
   return options.z/(1.-depth*(1.-options.z/options.w));
 }
 fn reflectWater(uv:vec2f,base:vec3f)->vec3f{
-  let size=vec2f(textureDimensions(scene));
+  let size=vec2f(textureDimensions(markers));
   let ndc=uv*vec2f(2.,-2.)+vec2f(-1.,1.);
   let rows=transpose(camera.vp);
   let x=rows[0].xyz;
@@ -55,7 +57,7 @@ fn reflectWater(uv:vec2f,base:vec3f)->vec3f{
           hit=uvMid;
         }else{lo=mid;}
       }
-      let sampleColor=textureLoad(scene,pixel,0);
+      let sampleColor=textureLoad(markers,pixel,0);
       if(sampleColor.a>.5){
         let border=min(hit,1.-hit);
         let weight=smoothstep(0.,.08,min(border.x,border.y))*fresnel;
@@ -82,9 +84,10 @@ struct Quad { @builtin(position) p:vec4f, @location(0) uv:vec2f }
 }
 @fragment fn present(q:Quad)->@location(0) vec4f{
   let pixel=textureSample(scene,linearSampler,q.uv);
+  let mask=textureLoad(markers,vec2i(q.uv*vec2f(textureDimensions(markers))),0).a;
   var c=pixel.rgb;
-  if(pixel.a<.5 && options.z>0.){c=reflectWater(q.uv,c);}
-  if(camera.horizon.w==2. && abs(pixel.a-.75)<.01){
+  if(mask<.5 && options.z>0.){c=reflectWater(q.uv,c);}
+  if(camera.horizon.w==2. && abs(mask-.75)<.01){
     let rows=transpose(camera.vp);
     let ndc=q.uv*vec2f(2.,-2.)+vec2f(-1.,1.);
     let ray=normalize(rows[3].xyz+rows[0].xyz*ndc.x/dot(rows[0].xyz,rows[0].xyz)+rows[1].xyz*ndc.y/dot(rows[1].xyz,rows[1].xyz));
@@ -136,7 +139,9 @@ export class GpuPost {
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
   }
-  resize(width, height, depth, frame) {
+  invalidateHistory(){this.temporal?.reset();}
+  resize(width, height, depth, frame, output) {
+    this.temporal?.destroy();
     const d = this.device;
     this.scene?.destroy();
     this.glow?.destroy();
@@ -159,18 +164,21 @@ export class GpuPost {
       layout: this.extract.getBindGroupLayout(0),
       entries,
     });
-    this.inputs={entries,depth,frame};
+    this.temporal=output?new GpuTemporal(d,target,output.width,output.height,this.view,depth,this.sampler):null;
+    this.inputs={depth,frame};
     this.mirror=undefined;
     this.bindMirror(null);
   }
   bindMirror(view){
     if(view===this.mirror)return;
     this.mirror=view;
-    const {entries,depth,frame}=this.inputs;
-    this.presentGroup = this.device.createBindGroup({
+    const {depth,frame}=this.inputs;
+    this.presentGroups = (this.temporal?.views??[this.view]).map(source=>this.device.createBindGroup({
       layout: this.present.getBindGroupLayout(0),
       entries: [
-        ...entries,
+        {binding:0,resource:source},
+        {binding:1,resource:this.sampler},
+        {binding:8,resource:this.view},
         { binding: 2, resource: this.bloomView },
         { binding: 3, resource: { buffer: this.options } },
         { binding: 4, resource: depth },
@@ -178,9 +186,9 @@ export class GpuPost {
         { binding: 7, resource: {buffer:this.lens} },
         { binding: 6, resource: view ?? this.bloomView },
       ],
-    });
+    }));
   }
-  compose(enc, output, exposure, bloom, timing, near, far, lens) {
+  compose(enc, output, exposure, bloom, timing, near, far, lens, historyIndex=0) {
     if(lens||this.lensActive!==false)this.device.queue.writeBuffer(this.lens,0,lens??offLens);
     this.lensActive=!!lens;
     this.device.queue.writeBuffer(
@@ -199,6 +207,6 @@ export class GpuPost {
       pass.end();
     };
     if (bloom) draw(this.bloomView, this.extract, this.extractGroup);
-    draw(output, this.present, this.presentGroup);
+    draw(output, this.present, this.presentGroups[historyIndex]);
   }
 }

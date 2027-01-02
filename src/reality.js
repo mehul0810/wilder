@@ -135,7 +135,9 @@ function draw() {
       scans.pages.size +
       ' scan tiles · ' +
       (scans.bytes / 1048576).toFixed(1) +
-      ' MiB encoded ' +
+      ' MiB encoded · ' +
+      (scans.geometryBytes / 1048576).toFixed(1) +
+      ' MiB mesh ' +
       (scans.error ?? '');
   }
   const weather = $('weather').value;
@@ -194,7 +196,13 @@ function draw() {
     time.toFixed(2) + ' s',
     canvas.width + ' × ' + canvas.height,
     ...(gpu
-      ? [renderer.renderStats.drawCalls + ' GPU draws']
+      ? [
+          renderer.renderStats.drawCalls + ' GPU draws',
+          renderer.renderStats.internalSize.join('×') +
+            (renderer.renderStats.temporal
+              ? ' → temporal ' + renderer.renderStats.historyFrames
+              : ' → native'),
+        ]
       : [
           renderer.renderStats.internalSize.join('×') +
             ' → ' +
@@ -216,6 +224,7 @@ function draw() {
   ].join('  ·  ');
 }
 function resizeOutput() {
+  renderer.quality.fixedHeight = Number($('outputHeight').value);
   renderer.quality.native4K = $('uhd').checked;
   renderer.temporalScale = $('resolve').value === 'up' ? 2 / 3 : 1;
   renderer.temporalEnabled = $('resolve').value !== 'off';
@@ -345,13 +354,14 @@ async function measure() {
         fallbackLots = Math.max(fallbackLots, district.fallbacks);
       }
       draw();
+      if (renderer.temporalEnabled && !renderer.renderStats.temporal)
+        throw Error('Temporal resolve unavailable. No report saved.');
       if (
         $('uhd').checked &&
         (size[0] !== 3840 ||
           size[1] !== 2160 ||
-          (!gpu &&
-            (renderer.renderStats.internalSize?.[0] !== 3840 ||
-              renderer.renderStats.internalSize?.[1] !== 2160)))
+          renderer.renderStats.internalSize?.[0] !== 3840 ||
+          renderer.renderStats.internalSize?.[1] !== 2160)
       )
         throw Error('Native 4K target unavailable. No report saved.');
       peakClusters = Math.max(peakClusters, district.geometry.pages.size);
@@ -377,7 +387,7 @@ async function measure() {
     if (aborted) throw Error('Measurement cancelled.');
     const stats = pacingStats(intervals);
     const report = {
-      scene: 'cedar-v11',
+      scene: 'cedar-v12',
       polish: $('polish').checked,
       objects: $('objects').checked,
       shutter: $('shutter').checked,
@@ -516,7 +526,6 @@ async function start() {
   if (gpu) {
     $('switch').textContent = 'Use WebGL2';
     $('switch').href = '?backend=webgl2';
-    $('resolve').disabled = true;
     $('resolve').options[0].textContent = 'Native';
     document.querySelector('main p').textContent =
       '100 × 100 m / WebGPU comparison · blended glazing, dynamic pool reflections, no precipitation particles';
@@ -558,10 +567,11 @@ async function start() {
       if (epoch === generation) controls.disabled = false;
     }
   };
-  $('uhd').onchange = () => {
+  $('outputHeight').onchange = $('uhd').onchange = () => {
+    $('outputHeight').disabled = $('uhd').checked;
     pause();
     if ($('uhd').checked) $('resolve').value = 'off';
-    $('resolve').disabled = gpu || $('uhd').checked;
+    $('resolve').disabled = $('uhd').checked;
     renderer.post?.invalidateHistory?.();
     refresh();
   };

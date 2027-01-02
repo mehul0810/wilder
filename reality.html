@@ -109,6 +109,14 @@
           <label><input type="checkbox" id="objects" /> Object blur</label>
           <label><input type="checkbox" id="shutter" /> Camera blur</label>
           <label><input type="checkbox" id="shaftFog" /> Volumetric fog</label>
+          <label>Output
+            <select id="outputHeight">
+              <option value="0">Display</option>
+              <option value="1080">1920 × 1080</option>
+              <option value="1440">2560 × 1440</option>
+              <option value="2160">3840 × 2160</option>
+            </select>
+          </label>
           <label><input type="checkbox" id="uhd" /> Native 4K</label>
           <label><input type="checkbox" id="city" checked />District</label>
           <label
@@ -145,7 +153,7 @@
         <div>
           <label
             >Local scan
-            <input id="scans" type="file" accept=".json,.glb" multiple />
+            <input id="scans" type="file" accept=".json,.glb,.gz" multiple />
           </label>
           <button id="unload" disabled>Unload scan</button>
           <output id="scanStatus"></output>

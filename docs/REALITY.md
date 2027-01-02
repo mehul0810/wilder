@@ -1,6 +1,6 @@
 # Wilder Reality Lab
 
-## Cedar Court v11
+## Cedar Court v12
 
 Serve the repository over HTTP and open [reality.html](../reality.html). One scene unit is one metre. The site spans −50 to +50 on X and Z, with Y up. It is an original synthetic scene for testing scale, materials, motion and browser performance. It has no surveyed counterpart.
 
@@ -8,7 +8,7 @@ The street is 8 m wide with two 2 m sidewalks. The pavilion has an 18 × 12 m ro
 
 Use **Play** to advance weather, traffic and the resident. **Save world** stores a snapshot in this browser for this origin. **Restore world** restores simulation and weather while keeping the current camera and render settings. **Reset time** restarts the simulation. Change **District** to compare scene load with and without the modular buildings. The displayed budget estimates district resources only.
 
-On WebGL2, compare **FXAA**, **Temporal AA** and **Temporal 1.5×** in **Walking camera** during playback. Read the actual internal and output dimensions in the status line. See the [20-priority review](ROADMAP.md) for current limitations.
+Compare **FXAA** (WebGL2) or **Native** (WebGPU) with **Temporal AA** and **Temporal 1.5×** in **Walking camera** during playback. Read the actual internal and output dimensions in the status line. See the [20-priority review](ROADMAP.md) for current limitations.
 
 ### Indoor reflections and independent motion
 
@@ -22,9 +22,11 @@ In **Table detail**, reset time and toggle **Table reflection**. Look below the 
 
 Select **Traffic** and reset time. Toggle **Object blur** with the camera held still. The car moves along negative Z at 4 m/s at the start of the simulation. Opaque entities can set a one-based `motionGroup` indexing up to eight world-space velocity vectors in `camera.velocities` (metres per second). The shader reads a group marker from HDR alpha, then combines translation with the camera shutter transform. WebGL2 requires a floating-point scene buffer for group markers. Rotation, skin deformation and motion outside the current silhouette remain unresolved.
 
-Use **Temporal 1.5×** in WebGL2 and play the sequence. Subpixel history coordinates preserve output sample offsets within each input pixel. Neighborhood variance limits history in YCoCg, and abrupt brightness changes reduce its weight. Upscaling applies bounded luma sharpening. Compare edges against native output while moving. WebGPU still renders at native resolution.
+Use **Temporal 1.5×** on either backend and play the sequence. Subpixel history coordinates preserve output sample offsets within each input pixel. Neighborhood variance limits history in YCoCg, and abrupt brightness changes reduce its weight. Upscaling applies bounded luma sharpening. Compare edges against native output while moving. WebGPU reprojects static pixels using camera matrices and linear depth. It discards history on marked moving surfaces, wind, glass and water. Large unmarked object movement can leave trails. Two full-size RGBA16F history buffers cost about 127 MiB at 3840 × 2160. Switching to Native releases them.
 
-The v11 report records both controls. Compare runs with identical settings and scene versions.
+The [WebGL2 material study](../3d-demo.html) also supports per-vertex temporal reprojection for skinned meshes. Load a self-contained animated glTF, enable Temporal AA and switch between rest pose and an animation clip. Two position buffers swap on pose changes. Clip changes clear history.
+
+The v12 report records both controls and the actual internal resolution. Compare runs with identical settings and scene versions.
 
 ### Exposure and reflections
 
@@ -64,7 +66,7 @@ The furnishings use nine static batches and 8,648 triangles. Rounded edges and t
 
 ### Load a tiled scan
 
-Under **Local scan**, select a JSON manifest and all its self-contained GLB tiles together. Bake every tile into the same Y-up metre coordinate system as the scene. The center and range control residency only. For example, these two tiles load near the lounge and street cameras respectively.
+Under **Local scan**, select a JSON manifest and all its self-contained GLB tiles together. Use either `.glb` or `.glb.gz` filenames in the manifest, including detail levels. Gzip requires browser support for DecompressionStream. Each compressed page may expand to at most 64 MiB. The default 96 MiB mesh budget counts unique backing buffers for committed vertex and index data within each page. Budget checks happen after decode and before upload. An oversized detail can fall back to its coarse mesh. Moving away from other resident pages can free space for another attempt. Bake every tile into the same Y-up metre coordinate system as the scene. The center and range control residency only. For example, these two tiles load near the lounge and street cameras respectively.
 
 ```json
 {"tiles":[
@@ -85,6 +87,16 @@ The loader selects nearest tiles within a 32 MiB encoded-file budget and decodes
 4. Record the displayed root mean square error of linear relative luminance, sampled at 512 × 288. The metric decodes sRGB and weights RGB by 0.2126, 0.7152 and 0.0722. Zero indicates equal sampled luminance. Different hues can still score zero. Framing and exposure differences can dominate the result. Use matched inputs and inspect visually.
 
 ### Collect device evidence
+
+Choose **Output** independently of display size. For each row, compare the same shot with temporal upscaling off and on. **Native 4K** overrides both controls and disables temporal processing.
+
+| Output | Temporal 1.5× input |
+| --- | --- |
+| 1920 × 1080 | 1280 × 720 |
+| 2560 × 1440 | 1707 × 960 |
+| 3840 × 2160 | 2560 × 1440 |
+
+A v12 comparison rejects mismatches between requested and actual internal dimensions. Record physical adapter evidence separately. SwiftShader results only check functionality.
 
 Choose **Run length** and select **Measure**. A 120-frame run checks integration. The 3,600 and 18,000 frame options simulate one and five minutes respectively. Elapsed wall time depends on the device. The optional device and power mode label goes into the downloaded JSON. Avoid personal identifiers. Keep the tab visible and window size stable. The lab advances simulation by 1/60 s per frame, warms up for 12 frames, then measures the selected number of animation-frame intervals at fixed scale. Each run starts at the same scene time. The JSON includes raw intervals, median and p95 milliseconds, average FPS, browser, renderer string, software heuristic, render dimensions, camera, atmosphere and render stats. These intervals include browser scheduling and refresh limits. The renderer's last GPU timer sample is separate. WebGPU limits queued work to two submissions. Summaries include p99, worst interval, counts above 33⅓ and 50 ms, and p95 change from the first to the last 120 samples. Both windows are identical on the shortest run.
 
@@ -180,4 +192,4 @@ node tools/smoke-reality.cjs --uhd
 node tools/smoke-reality.cjs --uhd --webgpu
 ```
 
-Set `CHROMIUM` for a different executable or `WILDER_URL` for a different local base URL. The checks force SwiftShader. The lounge runs verify brightness changes when switching lights and exposure, plus load and eviction of a generated GLB tile. The cinema runs compare frame pixels before and after enabling each of four effects. The UHD runs read back one frame and check pixel dimensions and variation. The default runs exercise drive playback, cancellation, WebGL context loss or WebGPU device destruction, clock restoration, district eviction and a nonblank gallery capture. They are integration checks only.
+Set `CHROMIUM` for a different executable or `WILDER_URL` for a different local base URL. The checks force SwiftShader. The lounge runs verify brightness changes when switching lights and exposure, plus load and eviction of a generated gzip-compressed GLB tile. The cinema runs compare frame pixels before and after enabling each of four effects. The UHD runs read back one frame and check pixel dimensions and variation. The default runs exercise drive playback, cancellation, WebGL context loss or WebGPU device destruction, clock restoration, district eviction and a nonblank gallery capture. They are integration checks only.

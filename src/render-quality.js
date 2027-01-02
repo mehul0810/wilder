@@ -46,6 +46,15 @@ export class AdaptiveResolution {
   dimensions(cssWidth, cssHeight, devicePixelRatio = 1) {
     if (this.native4K && this.profile === QUALITY_PROFILES.ultra)
       return { width: 3840, height: 2160, scale: 1 };
+    if (
+      this.profile === QUALITY_PROFILES.ultra &&
+      [1080, 1440, 2160].includes(this.fixedHeight)
+    )
+      return {
+        width: (this.fixedHeight * 16) / 9,
+        height: this.fixedHeight,
+        scale: 1,
+      };
     const p = this.profile,
       dpr = Math.max(1, Math.min(devicePixelRatio, p.maxDevicePixelRatio));
     let width = Math.max(1, Math.round(cssWidth * dpr * this.scale)),

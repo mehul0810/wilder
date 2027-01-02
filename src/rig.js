@@ -59,5 +59,6 @@ export function skin(mesh, bind, indices, weights, palette, normalPalette) {
     mesh.normals[j + 1] = ny / l;
     mesh.normals[j + 2] = nz / l;
   }
+  mesh.skinned = true;
   mesh.revision = (mesh.revision ?? 0) + 1;
 }

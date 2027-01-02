@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { scanTiles, ScanStream } from './scan-stream.js';
+import {
+  expandTile,
+  geometryBytes,
+  scanTiles,
+  ScanStream,
+} from './scan-stream.js';
 import { Scene } from './engine.js';
 import { ev100, exposureScale } from './camera-response.js';
 import { AdaptiveResolution } from './render-quality.js';
@@ -192,4 +197,92 @@ test('coarse coverage wins over detail and broken upgrades fall back to base', a
       manifest([{ ...tile, details: [{ file: 'b.glb', range: 9 }] }]),
     ]),
   );
+});
+
+test('fixed benchmark dimensions ignore display density and avoid adaptive scaling', () => {
+  const quality = new AdaptiveResolution('ultra');
+  quality.scale = 0.65;
+  for (const height of [1080, 1440, 2160]) {
+    quality.fixedHeight = height;
+    assert.deepEqual(quality.dimensions(400, 300, 2), {
+      width: (height * 16) / 9,
+      height,
+      scale: 1,
+    });
+  }
+  quality.fixedHeight = 9999;
+  assert.equal(quality.dimensions(400, 300).width, 260);
+});
+
+test('gzip scan pages expand within a per-file limit and reject truncated data', async () => {
+  const { gzipSync } = await import('node:zlib');
+  const compressed = gzipSync('glTF'.repeat(1024));
+  const source = new File([compressed], 'tile.glb.gz');
+  const pages = await scanTiles([
+    source,
+    manifest([{ ...tiles[0], file: source.name }]),
+  ]);
+  const file = await expandTile(pages[0].source, 4096);
+  assert.equal(file.name, 'tile.glb');
+  assert.equal(file.size, 4096);
+  await assert.rejects(expandTile(source, 4095), /budget/);
+  await assert.rejects(
+    expandTile(new File([compressed.subarray(0, -4)], source.name)),
+  );
+});
+
+test('decoded mesh budget counts shared buffers once and falls back before GPU upload', async () => {
+  const positions = new Float32Array(12);
+  const mesh = { positions, normals: positions.subarray(0, 3) };
+  assert.equal(geometryBytes([{ mesh }, { mesh }]), 48);
+  const pages = await scanTiles([
+    ...files,
+    manifest([{ ...tiles[0], details: [{ file: 'b.glb', range: 3 }] }]),
+  ]);
+  let uploads = 0;
+  const stream = new ScanStream(
+    new Scene(),
+    {
+      prepareModel() {
+        uploads++;
+        return () => {};
+      },
+    },
+    pages,
+    () => {},
+    1024,
+    async (f) => ({
+      entities: [
+        {
+          mesh: f.name === 'b.glb' ? { positions: new Float32Array(15) } : mesh,
+        },
+      ],
+    }),
+    48,
+  );
+  await stream.update([0, 0, 0]);
+  assert.equal(uploads, 1);
+  assert.equal(stream.geometryBytes, 48);
+  assert.match(stream.error, /geometry exceeds/);
+  stream.dispose();
+  assert.equal(stream.geometryBytes, 0);
+});
+
+test('temporary geometry pressure retries after the other page leaves range', async () => {
+  const pages = await scanTiles([...files, manifest(tiles)]);
+  const stream = new ScanStream(
+    new Scene(),
+    { prepareModel: () => () => {} },
+    pages,
+    () => {},
+    8,
+    async () => ({ entities: [{ mesh: { positions: new Float32Array(12) } }] }),
+    48,
+  );
+  await stream.update([0, 0, 0]);
+  assert.equal(stream.deferred.size, 1);
+  await stream.update([10, 0, 0]);
+  assert.ok(stream.pages.has(pages[1]));
+  assert.equal(stream.geometryBytes, 48);
+  assert.equal(stream.deferred.size, 0);
 });

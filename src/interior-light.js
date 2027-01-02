@@ -58,8 +58,9 @@ vec3 roomRadiance(vec3 p,vec3 r,float rough,vec3 fallback){
  vec3 local=p-room[0].xyz;
  vec3 t=(room[1].xyz-sign(r)*local)/max(abs(r),vec3(.00001));
  vec3 d=normalize(local+r*min(t.x,min(t.y,t.z)));
- vec3 w=mix(d*d,vec3(1./3.),rough*rough);
- vec3 result=probes[d.x>=0.?26:27].rgb*w.x+probes[d.y>=0.?28:29].rgb*w.y+probes[d.z>=0.?30:31].rgb*w.z;
+ vec3 sharp=probes[d.x>=0.?26:27].rgb*d.x*d.x+probes[d.y>=0.?28:29].rgb*d.y*d.y+probes[d.z>=0.?30:31].rgb*d.z*d.z;
+ vec3 mean=(probes[26]+probes[27]+probes[28]+probes[29]+probes[30]+probes[31]).rgb/6.;
+ vec3 result=mix(sharp,mean,rough*rough);
  return mix(fallback,result,.8);
 }
 vec3 roomDiffuse(vec3 p){
@@ -122,8 +123,9 @@ fn roomRadiance(p:vec3f,r:vec3f,rough:f32,fallback:vec3f)->vec3f{
  let local=p-room[0].xyz;
  let t=(room[1].xyz-sign(r)*local)/max(abs(r),vec3f(.00001));
  let d=normalize(local+r*min(t.x,min(t.y,t.z)));
- let w=mix(d*d,vec3f(1./3.),rough*rough);
- let result=probes[select(27,26,d.x>=0.)].rgb*w.x+probes[select(29,28,d.y>=0.)].rgb*w.y+probes[select(31,30,d.z>=0.)].rgb*w.z;
+ let sharp=probes[select(27,26,d.x>=0.)].rgb*d.x*d.x+probes[select(29,28,d.y>=0.)].rgb*d.y*d.y+probes[select(31,30,d.z>=0.)].rgb*d.z*d.z;
+ let mean=(probes[26]+probes[27]+probes[28]+probes[29]+probes[30]+probes[31]).rgb/6.;
+ let result=mix(sharp,mean,rough*rough);
  return mix(fallback,result,.8);
 }
 fn roomDiffuse(p:vec3f)->vec3f{

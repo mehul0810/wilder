@@ -1,6 +1,47 @@
 import { importModel } from './model-import.js';
 
-// The budget counts encoded bytes, not expanded textures or driver memory.
+// A separate expansion cap bounds gzip input before it reaches the glTF
+// loader. Count actual bytes from the stream, never the untrusted trailer.
+export async function expandTile(source, limit = 64 * 1024 * 1024) {
+  if (!/\.glb\.gz$/i.test(source.name)) return source;
+  if (!globalThis.DecompressionStream) throw Error('Gzip unavailable');
+  const chunks = [];
+  let bytes = 0;
+  const reader = source
+    .stream()
+    .pipeThrough(new DecompressionStream('gzip'))
+    .getReader();
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > limit) {
+        await reader.cancel();
+        throw Error('Expanded scan exceeds budget');
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return new File(chunks, source.name.slice(0, -3), {
+    type: 'model/gltf-binary',
+  });
+}
+
+// Count unique backing stores for decoded mesh attributes within a page.
+// Texture expansion, animation state and driver copies are outside this cap.
+export function geometryBytes(entities) {
+  const buffers = new Set();
+  for (const entity of entities)
+    for (const value of Object.values(entity.mesh ?? {}))
+      if (ArrayBuffer.isView(value)) buffers.add(value.buffer);
+  let bytes = 0;
+  for (const buffer of buffers) bytes += buffer.byteLength;
+  return bytes;
+}
+
 // Each tile is authored in world coordinates and can be decoded independently.
 export async function scanTiles(files) {
   const index = files.filter((f) => /\.json$/i.test(f.name));
@@ -19,7 +60,7 @@ export async function scanTiles(files) {
     const source = byName.get(file);
     if (
       !source?.size ||
-      !/\.glb$/i.test(file) ||
+      !/\.glb(?:\.gz)?$/i.test(file) ||
       names.has(file) ||
       !Array.isArray(center) ||
       center.length !== 3 ||
@@ -36,7 +77,7 @@ export async function scanTiles(files) {
       const source = byName.get(file);
       if (
         !source?.size ||
-        !/\.glb$/i.test(file) ||
+        !/\.glb(?:\.gz)?$/i.test(file) ||
         names.has(file) ||
         !Number.isFinite(range) ||
         range <= 0 ||
@@ -59,12 +100,18 @@ export class ScanStream {
     notify,
     limit = 32 * 1024 * 1024,
     decode = importModel,
+    geometryLimit = 96 * 1024 * 1024,
   ) {
     if (tiles.some((t) => t.source.size > limit))
       throw Error('Scan tile exceeds stream budget');
     Object.assign(this, { scene, renderer, tiles, notify, limit, decode });
+    if (!Number.isSafeInteger(geometryLimit) || geometryLimit <= 0)
+      throw RangeError('Invalid geometry budget');
+    this.geometryLimit = geometryLimit;
+    this.geometryBytes = 0;
     this.pages = new Map();
     this.failed = new Set();
+    this.deferred = new Map();
     this.wanted = new Map();
     this.bytes = 0;
   }
@@ -80,6 +127,21 @@ export class ScanStream {
     return this.pending;
   }
   plan() {
+    // Reconsider budget pressure separately from malformed data. A move
+    // can evict enough pages to make an earlier rejection affordable.
+    for (const tile of this.pages.keys()) {
+      const distance = Math.hypot(
+        ...tile.center.map((v, i) => v - this.eye[i]),
+      );
+      if (distance > tile.range) this.release(tile);
+    }
+    for (const [level, { tile, geometry }] of this.deferred) {
+      const replacing = this.pages.get(tile)?.geometry ?? 0;
+      if (this.geometryBytes - replacing + geometry <= this.geometryLimit) {
+        this.deferred.delete(level);
+        if (!this.deferred.size) this.error = null;
+      }
+    }
     // Reserve coarse coverage first, then spend remaining bytes near the eye.
     // A resident page stays visible while a replacement is being prepared.
     const [x, y, z] = this.eye;
@@ -87,7 +149,7 @@ export class ScanStream {
     for (const tile of this.tiles) {
       const c = tile.center;
       const d = Math.hypot(c[0] - x, c[1] - y, c[2] - z);
-      if (d <= tile.range && !this.failed.has(tile))
+      if (d <= tile.range && !this.failed.has(tile) && !this.deferred.has(tile))
         candidates.push({ tile, d });
     }
     candidates.sort((a, b) => a.d - b.d);
@@ -106,6 +168,7 @@ export class ScanStream {
         if (
           d <= level.range * leave &&
           !this.failed.has(level) &&
+          !this.deferred.has(level) &&
           level.source.size <= left + tile.source.size
         )
           best = level;
@@ -136,9 +199,20 @@ export class ScanStream {
       let free;
       const ids = [];
       try {
-        const model = await this.decode(level.source);
+        const file = /\.gz$/i.test(level.source.name)
+          ? await expandTile(level.source)
+          : level.source;
+        if (!valid()) continue;
+        const model = await this.decode(file);
         if (!valid()) continue;
         if (!model.entities.length) throw Error('Empty scan tile');
+        const geometry = geometryBytes(model.entities);
+        const replacing = this.pages.get(tile)?.geometry ?? 0;
+        if (this.geometryBytes - replacing + geometry > this.geometryLimit) {
+          if (geometry <= this.geometryLimit)
+            this.deferred.set(level, { tile, geometry });
+          throw Error('Decoded geometry exceeds budget');
+        }
         free = await this.renderer.prepareModel(model);
         if (!valid()) {
           free();
@@ -146,13 +220,14 @@ export class ScanStream {
         }
         for (const entity of model.entities) ids.push(this.scene.add(entity));
         if (this.pages.has(tile)) this.release(tile);
-        this.pages.set(tile, { ids, free, level });
+        this.pages.set(tile, { ids, free, level, geometry });
+        this.geometryBytes += geometry;
         this.bytes += level.source.size;
       } catch (error) {
         for (const id of ids) this.scene.remove(id);
         free?.();
         if (!valid()) continue;
-        this.failed.add(level);
+        if (!this.deferred.has(level)) this.failed.add(level);
         this.error = level.source.name + ' — ' + error.message;
         this.plan();
       }
@@ -160,10 +235,11 @@ export class ScanStream {
     }
   }
   release(tile) {
-    const { ids, free, level } = this.pages.get(tile);
+    const { ids, free, level, geometry } = this.pages.get(tile);
     for (const id of ids) this.scene.remove(id);
     free();
     this.pages.delete(tile);
+    this.geometryBytes -= geometry;
     this.bytes -= level.source.size;
   }
   dispose() {

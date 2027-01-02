@@ -1,0 +1,124 @@
+import { invertMat4, multiplyMat4 } from './math3d.js';
+import { jitterProjection } from './temporal.js';
+
+// History stores linear HDR and positive view depth. Zero depth excludes
+// sky and reactive surfaces from both sides of a subsequent reprojection.
+export const resolveGPU = `
+struct Frame { reprojection:mat4x4f, planes:vec4f }
+@group(0) @binding(0) var raw:texture_2d<f32>;
+@group(0) @binding(1) var depth:texture_depth_2d;
+@group(0) @binding(2) var history:texture_2d<f32>;
+@group(0) @binding(3) var linearFilter:sampler;
+@group(0) @binding(4) var<uniform> frame:Frame;
+@vertex fn quad(@builtin(vertex_index) i:u32)->@builtin(position) vec4f{
+  return vec4f(select(-1.,3.,i==1u),select(-1.,3.,i==2u),0.,1.);
+}
+fn channels(c:vec3f)->vec3f{
+  return vec3f(dot(c,vec3f(.25,.5,.25)),.5*(c.r-c.b),.5*c.g-.25*(c.r+c.b));
+}
+@fragment fn resolve(@builtin(position) p:vec4f)->@location(0) vec4f{
+  let uv=p.xy/vec2f(textureDimensions(history));
+  let size=vec2f(textureDimensions(raw));
+  let pixel=vec2i(uv*size);
+  let color=textureSampleLevel(raw,linearFilter,uv,0.).rgb;
+  let z=textureLoad(depth,pixel,0);
+  if(z>=1. || textureLoad(raw,pixel,0).a!=1.){return vec4f(color,0.);}
+  let metres=frame.planes.x/(1.-z*(1.-frame.planes.x/frame.planes.y));
+  let current=vec4f(color,metres);
+  if(frame.planes.z==0.){return current;}
+  // Wilder uses GL projection matrices. The mesh vertex shader remaps
+  // clip Z to WebGPU's [0,1] range and framebuffer Y increases downwards.
+  let clip=vec4f(uv*vec2f(2.,-2.)+vec2f(-1.,1.),2.*z-1.,1.);
+  let prior=frame.reprojection*clip*metres;
+  if(prior.w<=0. || abs(prior.z)>prior.w){return current;}
+  let oldUV=prior.xy/prior.w*vec2f(.5,-.5)+.5;
+  if(any(oldUV<vec2f(0.)) || any(oldUV>vec2f(1.))){return current;}
+  let past=textureSampleLevel(history,linearFilter,oldUV,0.);
+  if(abs(past.a-prior.w)>.015*prior.w){return current;}
+  var center=channels(color);
+  var lo=center;
+  var hi=center;
+  var sum=vec3f(0.);
+  var squares=vec3f(0.);
+  for(var y=-1;y<=1;y++){for(var x=-1;x<=1;x++){
+    let c=channels(textureSampleLevel(raw,linearFilter,uv+vec2f(f32(x),f32(y))/size,0.).rgb);
+    lo=min(lo,c);
+    hi=max(hi,c);
+    sum+=c;
+    squares+=c*c;
+  }}
+  let mean=sum/9.;
+  let sigma=sqrt(max(vec3f(0.),squares/9.-mean*mean));
+  let old=channels(past.rgb);
+  let clipped=clamp(old,max(lo,mean-1.35*sigma),min(hi,mean+1.35*sigma));
+  let reactive=smoothstep(.08,.5,abs(old.x-clipped.x)/max(.02,center.x));
+  if(frame.planes.w>0.){center.x=clamp(center.x+.22*(center.x-mean.x),lo.x,hi.x);}
+  let weight=.88*(1.-reactive)*exp(-.045*length((uv-oldUV)*size));
+  let c=mix(center,clipped,weight);
+  return vec4f(max(vec3f(0.),vec3f(c.x+c.y-c.z,c.x+c.z,c.x-c.y-c.z)),metres);
+}`;
+
+export class GpuTemporal {
+  constructor(device, target, width, height, raw, depth, sampler) {
+    this.device = device;
+    const module = device.createShaderModule({ code: resolveGPU });
+    this.pipeline = device.createRenderPipeline({
+      layout: 'auto',
+      vertex: { module, entryPoint: 'quad' },
+      fragment: {
+        module,
+        entryPoint: 'resolve',
+        targets: [{ format: 'rgba16float' }],
+      },
+    });
+    this.buffer = device.createBuffer({
+      size: 80,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this.textures = [target(width, height), target(width, height)];
+    this.views = this.textures.map((t) => t.createView());
+    this.groups = this.views.map((_, i) =>
+      device.createBindGroup({
+        layout: this.pipeline.getBindGroupLayout(0),
+        entries: [
+          raw,
+          depth,
+          this.views[1 - i],
+          sampler,
+          { buffer: this.buffer },
+        ].map((resource, binding) => ({ resource, binding })),
+      }),
+    );
+    this.reset();
+  }
+  reset() {
+    this.frame = 0;
+    this.previous = null;
+  }
+  jitter(projection, w, h) {
+    jitterProjection(projection, this.frame, w, h);
+  }
+  resolve(enc, vp, near, far, upscale) {
+    const i = this.frame % 2;
+    const data = new Float32Array(20);
+    if (this.previous) data.set(multiplyMat4(this.previous, invertMat4(vp)));
+    data.set([near, far, Number(!!this.previous), Number(upscale)], 16);
+    this.device.queue.writeBuffer(this.buffer, 0, data);
+    const pass = enc.beginRenderPass({
+      colorAttachments: [
+        { view: this.views[i], loadOp: 'clear', storeOp: 'store' },
+      ],
+    });
+    pass.setPipeline(this.pipeline);
+    pass.setBindGroup(0, this.groups[i]);
+    pass.draw(3);
+    pass.end();
+    this.previous = vp;
+    this.frame++;
+    return i;
+  }
+  destroy() {
+    this.buffer.destroy();
+    for (const texture of this.textures) texture.destroy();
+  }
+}

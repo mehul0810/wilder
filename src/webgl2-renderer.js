@@ -148,6 +148,7 @@ out vec3 vColor;
 out vec4 shadowPos0;
 out vec4 shadowPos1;
 out float vFade;
+in vec3 previousPosition;
 uniform mat4 previousMVP;
 out vec4 previousClip;
 uniform vec3 previousWind;
@@ -185,7 +186,7 @@ void main() {
   shadowPos0 = lightVP0 * worldP;
   shadowPos1 = lightVP1 * worldP;
   gl_Position = projection * view * worldP;
-  if (!uInstanced) previousClip = previousMVP * vec4(position,1.);
+  if (!uInstanced) previousClip = previousMVP * vec4(previousPosition,1.);
 }`;
 
 const fragment = `#version 300 es
@@ -754,7 +755,7 @@ export class WebGL2Renderer {
     this.post = new PostProcessor(gl);
 
     this.locations = {};
-    for (const name of ['position', 'normal', 'uv', 'color', 'instPosScale', 'instRotTint']) {
+    for (const name of ['previousPosition', 'position', 'normal', 'uv', 'color', 'instPosScale', 'instRotTint']) {
       this.locations[name] = gl.getAttribLocation(this.program, name);
     }
     for (const name of [
@@ -911,6 +912,18 @@ export class WebGL2Renderer {
     let data = this.buffers.get(mesh);
     if(data && data.revision!==mesh.revision){
       const gl=this.gl
+      // Swap position buffers only on a new pose. Shadow and mirror
+      // passes can upload first without consuming the previous pose.
+      if(mesh.skinned && this.post?.history){
+        if(!data.previousPosition){
+          data.previousPosition=gl.createBuffer();
+          this.bufferList.add(data.previousPosition);
+          gl.bindBuffer(gl.ARRAY_BUFFER,data.previousPosition);
+          gl.bufferData(gl.ARRAY_BUFFER,mesh.positions.byteLength,gl.DYNAMIC_DRAW);
+        }
+        [data.position,data.previousPosition]=[data.previousPosition,data.position];
+        data.previousRevision=data.revision;
+      }
       for(const key of ['position','normal']){
         gl.bindBuffer(gl.ARRAY_BUFFER,data[key])
         gl.bufferSubData(gl.ARRAY_BUFFER,0,mesh[key+'s'])
@@ -962,7 +975,7 @@ export class WebGL2Renderer {
     if (!mesh || !this.gl) return;
     const data = this.buffers.get(mesh);
     if (!data) return;
-    for (const key of ['position', 'normal', 'uv', 'color', 'indices']) {
+    for (const key of ['position', 'previousPosition', 'normal', 'uv', 'color', 'indices']) {
       if (data[key] && this.bufferList.delete(data[key])) this.gl.deleteBuffer(data[key]);
     }
     this.buffers.delete(mesh);
@@ -1010,6 +1023,11 @@ export class WebGL2Renderer {
     gl.vertexAttribPointer(locations.position, 3, gl.FLOAT, false, 0, 0);
     gl.vertexAttribDivisor(locations.position, 0);
 
+    if (locations.previousPosition >= 0) {
+      gl.enableVertexAttribArray(locations.previousPosition);
+      gl.vertexAttribPointer(locations.previousPosition,3,gl.FLOAT,false,0,0);
+      gl.vertexAttribDivisor(locations.previousPosition,0);
+    }
     if (locations.normal !== undefined && locations.normal >= 0) {
       gl.bindBuffer(gl.ARRAY_BUFFER, m.normal);
       gl.enableVertexAttribArray(locations.normal);
@@ -1326,10 +1344,17 @@ export class WebGL2Renderer {
         gl.uniform1f(this.locations.uAlphaCutoff, e.material.alphaMode === 'MASK' ? (e.material.alphaCutoff ?? 0.5) : 0.0);
         gl.uniform1f(this.locations.uNormalScale, e.material.normalScale ?? 1.0);
         if (nextModels) {
-          // A changed vertex stream cannot reuse rigid-body motion.
-          const previous = e.mesh.revision == null ? this.post.models.get(e) : null;
-          gl.uniformMatrix4fv(this.locations.previousMVP,false,previous ?? new Float32Array(16));
-          nextModels.set(e,multiplyMat4(viewProjection,model));
+          const old = this.post.models.get(e);
+          const same = old?.mvp && old.mesh === e.mesh;
+          const animated = same && e.mesh.skinned && old.revision !== m.revision &&
+            old.revision === m.previousRevision && m.previousPosition;
+          if (animated) {
+            gl.bindBuffer(gl.ARRAY_BUFFER, m.previousPosition);
+            gl.vertexAttribPointer(this.locations.previousPosition,3,gl.FLOAT,false,0,0);
+          }
+          const valid = same && (animated || old.revision === m.revision);
+          gl.uniformMatrix4fv(this.locations.previousMVP,false,valid ? old.mvp : new Float32Array(16));
+          nextModels.set(e,{mesh:e.mesh,revision:m.revision,mvp:multiplyMat4(viewProjection,model)});
         }
         gl.uniformMatrix4fv(this.locations.model, false, model);
         gl.uniformMatrix3fv(this.locations.normalMatrix, false, normalMatrix3(model));

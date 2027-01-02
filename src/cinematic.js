@@ -89,11 +89,12 @@ struct Lens { params:vec4f, shutter:mat4x4f, travel:array<vec4f,8> }
 fn metres(z:f32)->f32{return lens.params.z/(1.-z*(1.-lens.params.z/lens.params.w));}
 fn lensColor(uv:vec2f,base:vec3f)->vec3f{
   let size=vec2f(textureDimensions(scene));
-  let z=textureLoad(depthMap,vec2i(uv*size),0);
+  let inputSize=vec2f(textureDimensions(depthMap));
+  let z=textureLoad(depthMap,vec2i(uv*inputSize),0);
   let depth=metres(z);
   let radius=min(14.,lens.params.y*abs(1.-lens.params.x/depth));
   var prior=lens.shutter*vec4f(uv*vec2f(2.,-2.)+vec2f(-1.,1.),z*2.-1.,1.);
-  let groupId=i32(round(textureLoad(scene,vec2i(uv*size),0).a))-2;
+  let groupId=i32(round(textureLoad(markers,vec2i(uv*inputSize),0).a))-2;
   if(groupId>=0 && groupId<8){prior+=lens.travel[groupId]/depth;}
   var motion=vec2f(0.);
   if(prior.w>.001){motion=(prior.xy/prior.w*vec2f(.5,-.5)+.5-uv)*size;}
@@ -106,7 +107,7 @@ fn lensColor(uv:vec2f,base:vec3f)->vec3f{
     let angle=2.39996323*f32(i);
     let offset=vec2f(cos(angle),sin(angle))*sqrt(t)*radius+motion*t;
     let tap=clamp(uv+offset/size,.5/size,1.-.5/size);
-    let d=metres(textureLoad(depthMap,vec2i(tap*size),0));
+    let d=metres(textureLoad(depthMap,vec2i(tap*inputSize),0));
     let w=smoothstep(.88,.99,d/depth);
     sum+=w*textureSampleLevel(scene,linearSampler,tap,0.).rgb;
     weight+=w;

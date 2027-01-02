@@ -21,7 +21,8 @@ function readRun(path) {
     intervals,
   } = report;
   const { gpu, software, shadowSize, hdr } = renderer;
-  const layers = scene === 'cedar-v11';
+  const v12 = scene === 'cedar-v12';
+  const layers = v12 || scene === 'cedar-v11';
   const cinema = layers || scene === 'cedar-v10';
   const calibrated = cinema || scene === 'cedar-v9';
   const lounge = calibrated || scene === 'cedar-v8';
@@ -30,6 +31,20 @@ function readRun(path) {
   const current = sustained || scene === 'cedar-v5';
   const gl = backend === 'webgl2';
   if (
+    (v12 &&
+      (!Array.isArray(size) ||
+        !Array.isArray(renderer.internalSize) ||
+        renderer.internalSize.length !== 2 ||
+        typeof renderer.temporal !== 'boolean' ||
+        renderer.temporal !== (report.resolve !== 'off') ||
+        size.some(
+          (v, i) =>
+            renderer.internalSize[i] !==
+            Math.max(
+              gl ? 2 : 1,
+              Math.round(v * (report.resolve === 'up' ? 2 / 3 : 1)),
+            ),
+        ))) ||
     (layers &&
       (typeof report.polish !== 'boolean' ||
         typeof report.objects !== 'boolean')) ||
@@ -81,7 +96,9 @@ function readRun(path) {
     (current &&
       (!['webgpu', 'webgl2'].includes(backend) ||
         !['clear', 'mist', 'rain', 'snow'].includes(report.weather) ||
-        !(gl ? ['off', 'taa', 'up'] : ['off']).includes(report.resolve) ||
+        !(gl || v12 ? ['off', 'taa', 'up'] : ['off']).includes(
+          report.resolve,
+        ) ||
         typeof report.city !== 'boolean' ||
         !Number.isSafeInteger(report.districtBytes) ||
         report.districtBytes < 0 ||
@@ -107,6 +124,7 @@ function readRun(path) {
       'cedar-v9',
       'cedar-v10',
       'cedar-v11',
+      'cedar-v12',
     ].includes(scene) ||
     (scene !== 'cedar-v1' && typeof report.planarWater !== 'boolean') ||
     ((current || scene === 'cedar-v4') &&
