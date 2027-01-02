@@ -7,7 +7,7 @@ import {invertMat4} from './math3d.js';
 import { exposureScale } from './camera-response.js';
 import { finishShader, surfaceMode } from './surface-detail.js';
 import {roomGL,emptyRoom} from './interior-light.js'
-import {virtualGL,width as atlasWidth,height as atlasHeight} from './virtual-texture.js'
+import {shoreGL,virtualGL,width as atlasWidth,height as atlasHeight} from './virtual-texture.js'
 import {gridGL,darkGrid} from './probe-grid.js'
 import { OpaqueSnapshot, opticsShader } from './optics.js';
 import { captureFragment, setReflectiveTarget, shadowLighting } from './reflective-shadow.js';
@@ -237,6 +237,7 @@ uniform float uSnowDepth;
 ${gridGL}
 ${roomGL}
 ${virtualGL}
+${shoreGL}
 uniform float uSunDim;
 uniform float uAlphaCutoff;
 uniform float uNormalScale;
@@ -396,7 +397,9 @@ void main() {
       vec2 uv = gl_FragCoord.xy * uPixelSize + clamp(wN.xz * vec2(0.12, 0.28), -0.025, 0.025);
       vec2 edge = min(uv, 1.0 - uv);
       float confidence = smoothstep(0.0, 0.025, min(edge.x, edge.y));
-      refl = mix(refl, texture(uReflection, uv).rgb, confidence);
+      vec2 radius=(.45+uWetness)/vec2(textureSize(uReflection,0));
+      vec3 filtered=.5*(texture(uReflection,uv+radius).rgb+texture(uReflection,uv-radius).rgb);
+      refl = mix(refl, filtered, confidence);
       fresnel = 0.0204 + 0.9796 * pow(1.0 - clamp(dot(wN,V),0.0,1.0), 5.0);
     }
 
@@ -500,6 +503,12 @@ void main() {
     }
     float worldPixel = max(length(dx),length(dy));
     ${finishShader(false)}
+    if(uSurfaceMode==7){
+      vec2 mineral=shoreSample(worldPosition.xz+worldPosition.yy*.45);
+      float blend=1.-smoothstep(.035,.12,worldPixel);
+      albedo*=1.+(2.*mineral.x-1.)*blend;
+      rough=mix(rough,mineral.y,blend);
+    }
     if (uSurfaceMode == 3) {
       float grain = triplanarFbm(worldPosition, N, 12.0) - 0.5;
       albedo *= 1.0 + 0.55 * grain + 0.24 * (terrainFbm(worldPosition.xz * 0.85) - 0.5);

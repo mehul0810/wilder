@@ -2,13 +2,23 @@
 
 Serve the repository over HTTPS or localhost. Open [WebGL2](../survey.html) or [WebGPU](../survey.html?backend=webgpu). Use **Graphics** before launching or while paused. The first line identifies the renderer, adapter, internal and output sizes and active probe count. On device loss the survey offers a restart or a switch to WebGL2.
 
+## Shoreline rendering
+
+Glass Tarn includes two packed meshes derived from [Poly Haven Rock 07](../assets/rock-LICENSE.md). Both load at startup (84,022 bytes combined). If a request fails, the route remains playable. The scene selects up to 24 visible shoreline groups and up to six high-detail groups. It adds or replaces at most four per view update. Detail enters at 30 m and stays until 36 m when there is capacity. This is instance-level streaming with shared meshes. Large scenes still need independently streamable geometry tiles.
+
+The nearest visible group gets procedural mineral colour and roughness detail. A repeating 512 m region addresses 8192 × 8192 virtual texels. The physical cache holds 64 pages of 32 × 32 texels with one-texel borders and builds up to four per update. Both renderers check page tags and fall back to vertex colour on a miss. This cache does not contain 8K photography. The lake uses filtered planar reflections with an edge fade. Spruce crowns vary in branch height and droop, and foliage transmits light when backlit.
+
 ## Compare rendering features
+
+- **Output** defaults to adaptive sizing. Fixed 1080p, 1440p and 2160p modes lock the canvas to 16∶9. Start small on memory-constrained devices. Switching renderer reloads the scene, clears local scans and restores adaptive sizing.
+- **Cinematic lens** adds 28 mm f/2.4 focus tracking, weather-dependent exposure compensation and a simulated 1/120 s shutter. Reduced motion disables shutter trails.
+- **Fine shadow pages** on WebGPU refreshes two additional depth layers for nearby 16 m cells. They blend into the two existing cascades. This costs two extra shadow passes and is opt-in. **GPU depth culling** uses the WebGPU depth hierarchy for instanced draws. It defaults off on software adapters. WebGL2 retains its existing shadows and CPU visibility path.
 
 - **Reconstruction** selects native rendering, temporal anti-aliasing or 1.5× temporal upscaling. At 1920 × 1080 output the upscaler shades 1280 × 720 and reconstructs at output resolution. The output can itself be scaled by adaptive resolution. History resets on camera cuts, changed settings and scan page replacement. WebGL2 needs floating-point render targets and linear filtering. If unavailable, the view stays native and a requested temporal benchmark stops.
 - **Volumetric clouds** samples 12 points through a 120 m layer. For each occupied point, three samples estimate optical depth toward the sun. Both renderers use the same single-scattering approximation for sunlight and sky endpoints. This uses a sea-level air mass model and three wavelength bands. It omits multiple atmospheric scattering and local altitude corrections. Software adapters start with the cheaper cloud layer.
-- **Indirect lighting** uses 24 probes around Cedar Pier with four diffuse bounces. The cabin blocks light paths between the windows, timber and water. Slowly changing sun and sky inputs are quantized so the solver can reuse its previous result. The solve covers the pier and excludes arbitrary imported geometry. WebGL2 also uses its reflective shadow pass when available.
+- **Indirect lighting** uses 24 probes around Cedar Pier and 24 across the valley. The valley samples terrain patches and responds to sun and sky changes. The cabin blocks light paths between the windows, timber and water. Slowly changing sun and sky inputs are quantized so the solver can reuse its previous result. Arbitrary imported geometry is excluded from the solve. WebGL2 also uses its reflective shadow pass when available.
 
-For repeat comparisons start with [WebGL2](../survey.html?resolve=up&clouds=1&gi=1&weather=clear&planar=1) and [WebGPU](../survey.html?backend=webgpu&resolve=up&clouds=1&gi=1&weather=clear&planar=1). Toggle one setting at a time. URL options include `resolve=native|taa|up`, `clouds=0|1`, `gi=0|1`, `planar=0|1` and `weather=clear|mist|rain|overcast`.
+For repeat comparisons start with [WebGL2](../survey.html?resolve=up&clouds=1&gi=1&weather=clear&planar=1) and [WebGPU](../survey.html?backend=webgpu&resolve=up&clouds=1&gi=1&weather=clear&planar=1). Toggle one setting at a time. URL options include `resolve=native|taa|up`, `clouds=0|1`, `gi=0|1`, `planar=0|1` `lens=0|1`, `pages=0|1`, `cull=0|1` and `weather=clear|mist|rain|overcast`.
 
 ## Stream a photogrammetry scan
 
@@ -34,6 +44,8 @@ The camera requests coarse coverage before projected detail. The panel shows res
 2. Select **Launch** for 120 frames or **Full route** for 3,600. The benchmark freezes adaptive scaling, warms up for 12 frames, then advances the guided simulation by 1/60 second per frame. After docking the camera holds until the sample ends. Changing visibility or window size cancels the run.
 3. Choose **Save JSON**. Compare the internal and output dimensions before comparing timing. The report includes browser, adapter, settings, refresh intervals, frame-time percentiles, stalls, draw counts and peak tile and scan geometry bytes. Sampling includes streaming work. Scans may be at different stages of loading across runs.
 4. Frame pacing includes display scheduling and CPU work. GPU timer samples are asynchronous, can skip busy frames and are reported separately. A browser-reported hardware name is a heuristic. Software and unidentified adapters always return `gpuTiming: null`. A hardware run can also lack timestamps when the browser restricts timer queries. Never infer GPU execution time from FPS.
+
+Reports marked `glass-tarn-v3` include peak active shoreline groups and material pages. Scan geometry bytes count local tiles separately from the bundled rocks. Compare like-for-like runs at the same resolution and scene revision. For 60 Hz, check whether p95 frame time stays below 16.7 ms, and for 30 Hz use 33.3 ms. These are targets, not measured results.
 
 ### Automated checks
 

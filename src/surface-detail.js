@@ -1,6 +1,7 @@
 // Positive modes are reserved for procedural finishes. Negative values
 // address virtual facade pages on WebGPU.
 export function surfaceMode(m) {
+  if (m.shore) return 7;
   if (m.terrain) return 1;
   if (m.timber) return 4;
   if (m.weave) return 5;

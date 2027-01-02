@@ -58,6 +58,8 @@ export async function measureSurvey({
     draws = 0,
     peakTiles = 0,
     peakBytes = 0,
+    peakClusters = 0,
+    peakPages = 0,
     peakScans = 0;
   renderer.adaptiveResolution = false;
   try {
@@ -78,6 +80,8 @@ export async function measureSurvey({
         throw Error('Internal resolution changed');
       if (i >= 0) {
         draws += stats.drawCalls;
+        peakClusters = Math.max(peakClusters, resident.clusters ?? 0);
+        peakPages = Math.max(peakPages, resident.pages ?? 0);
         peakTiles = Math.max(peakTiles, resident.chunksLoaded);
         peakBytes = Math.max(peakBytes, resident.residentBytes);
         peakScans = Math.max(peakScans, resident.scanBytes);
@@ -98,7 +102,7 @@ export async function measureSurvey({
     signal.throwIfAborted();
     const classification = adapterClass(stats);
     return {
-      scene: 'glass-tarn-v1',
+      scene: 'glass-tarn-v3',
       created: new Date().toISOString(),
       ...context,
       backend: renderer.name,
@@ -113,6 +117,8 @@ export async function measureSurvey({
       pacing: pacingStats(intervals),
       meanDrawCalls: draws / frames,
       peakTiles,
+      peakClusters,
+      peakPages,
       peakTileBytes: peakBytes,
       peakScanGeometryBytes: peakScans,
       gpuTiming:

@@ -1,3 +1,4 @@
+import { AdaptiveResolution } from './render-quality.js';
 import { adapterClass } from './survey-benchmark.js';
 
 const $ = (q) => document.querySelector(q);
@@ -18,6 +19,32 @@ export function surveyControls({
     volume = $('#volume'),
     canvas = renderer.canvas;
   const stats = renderer.renderStats;
+  const gpu = renderer.name === 'webgpu',
+    lens = $('#lens'),
+    pages = $('#shadowPages'),
+    depth = $('#depthCull');
+  $('#pagesRow').hidden = $('#depthRow').hidden = !gpu;
+  lens.checked = options.get('lens') === '1';
+  pages.checked = gpu && options.get('pages') === '1';
+  depth.checked =
+    gpu &&
+    (options.has('cull') ? options.get('cull') === '1' : !stats.software);
+  const output = $('#output'),
+    adaptive = renderer.quality;
+  const switchBackend = $('#switchBackend');
+  switchBackend.textContent = gpu ? 'Reload in WebGL2' : 'Reload in WebGPU';
+  switchBackend.onclick = () => {
+    const query = new URLSearchParams(options);
+    query.set('backend', gpu ? 'webgl2' : 'webgpu');
+    query.set('resolve', resolve.value);
+    for (const [key, input] of [
+      ['gi', gi],
+      ['clouds', volume],
+      ['lens', lens],
+    ])
+      query.set(key, Number(input.checked));
+    location.search = query.toString();
+  };
   let scans,
     epoch = 0,
     report;
@@ -33,6 +60,9 @@ export function surveyControls({
         ' × ' +
         canvas.height,
       (stats.probes ?? 0) + ' probes',
+      scene.virtualAtlas
+        ? scene.virtualAtlas.slots.size + ' material pages'
+        : 'Scan unavailable',
       renderer.temporalEnabled && !stats.temporal ? 'Temporal unavailable' : '',
     ]
       .filter(Boolean)
@@ -112,6 +142,14 @@ export function surveyControls({
     refresh();
   };
   function apply() {
+    renderer.quality =
+      output.value === '0' ? adaptive : new AdaptiveResolution('ultra');
+    renderer.adaptiveResolution = renderer.quality === adaptive;
+    renderer.quality.fixedHeight = Number(output.value);
+    canvas.style.objectFit = renderer.adaptiveResolution ? 'fill' : 'contain';
+    scene.cinematic = lens.checked;
+    scene.shadowPages = pages.checked;
+    renderer.occlusion = depth.checked;
     renderer.indirectLight = gi.checked;
     renderer.atmosphere.volumetric = volume.checked;
     renderer.temporalEnabled = resolve.value !== 'native';
@@ -129,7 +167,7 @@ export function surveyControls({
     ? options.get('resolve')
     : 'native';
   apply();
-  for (const control of [resolve, gi, volume])
+  for (const control of [output, resolve, gi, volume, lens, pages, depth])
     control.onchange = () => {
       apply();
       refresh();

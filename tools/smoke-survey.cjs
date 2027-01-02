@@ -40,7 +40,7 @@ async function main() {
       new URL(
         'survey.html?backend=' +
           backend +
-          (advanced ? '&resolve=up&clouds=1&gi=1' : '') +
+          (advanced ? '&resolve=up&clouds=1&gi=1&lens=1&pages=1&cull=1' : '') +
           (storm ? '&weather=rain&planar=1' : ''),
         process.env.WILDER_URL || 'http://127.0.0.1:3271/',
       ).href,
@@ -106,7 +106,12 @@ async function main() {
       const device = await page.textContent('#device');
       console.log(device);
       assert.match(device, /173 × 139 → 260 × 208/);
-      assert.match(device, /24 probes/);
+      assert.match(device, /48 probes/);
+      assert.match(device, /[1-9]\d* material pages/);
+      assert.equal(await page.isChecked('#lens'), true);
+      assert.equal(await page.isVisible('#pagesRow'), backend === 'webgpu');
+      assert.equal(await page.isChecked('#depthCull'), backend === 'webgpu');
+      assert.equal(await page.inputValue('#output'), '0');
 
       const mesh = Buffer.from(
         new Float32Array([-18, 1, 54, -17, 1, 54, -18, 2, 54]).buffer,

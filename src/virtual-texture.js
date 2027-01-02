@@ -189,3 +189,25 @@ fn pageSample(uv:vec2f,id:i32,pixels:f32,screen:vec2u)->vec2f{
   }
   return vec2f(.5,.73);
 }`;
+
+// Direct-mapped shoreline pages. A tag mismatch uses the scan colour.
+export const shoreGL = `
+vec2 shoreSample(vec2 world){
+  vec2 cell=world*.5+128.;
+  ivec2 page=ivec2(floor(cell))&ivec2(255);
+  int index=(page.x&7)+8*(page.y&7);
+  ivec3 tag=ivec3(texelFetch(pageAtlas,ivec2(index,0),0).rgb*255.+.5);
+  if(tag.x==0||any(notEqual(tag.yz,page)))return vec2(.5,.8);
+  vec2 origin=vec2(index%8,index/8)*34.+vec2(1.,8.);
+  return textureLod(pageAtlas,(origin+fract(cell)*32.)/vec2(272.,279.),0.).rg;
+}`;
+export const shoreGPU = `
+fn shoreSample(world:vec2f)->vec2f{
+ let cell=world*.5+128.;
+ let page=vec2i(floor(cell))&vec2i(255);
+ let index=(page.x&7)+8*(page.y&7);
+ let tag=vec3i(textureLoad(pageAtlas,vec2i(index,0),0).rgb*255.+.5);
+ if(tag.x==0||any(tag.yz!=page)){return vec2f(.5,.8);}
+ let origin=vec2f(f32(index%8),f32(index/8))*34.+vec2f(1.,8.);
+ return textureSampleLevel(pageAtlas,materialSampler,(origin+fract(cell)*32.)/vec2f(272.,279.),0.).rg;
+}`;

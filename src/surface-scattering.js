@@ -17,7 +17,8 @@ export function scattering(gpu) {
     ${decl} wrap=${v}(.48,.24,.15);
     ${decl} transmitted=max(${v}(cosine)+wrap,${v}(0.))/((1.+wrap)*(1.+wrap));
     ${scalar} forward=pow(clamp(dot(V,-L),0.,1.),4.);
-    ${decl} leafLight=${v}(.72,1.,.43)*max(-cosine,0.)*(.32+.68*forward);
+    ${scalar} thickness=clamp(albedo.g*4.,0.,1.);
+    ${decl} leafLight=mix(${v}(.28,.45,.18),${v}(.86,1.,.53),thickness)*max(-cosine,0.)*(.32+.68*forward);
     ${decl} deltaLight=${skin}*(transmitted-${v}(max(0.,cosine)))+
       ${leaf}*(leafLight-.12*max(0.,cosine));
     ${out}+=albedo*(1.-${metal})*deltaLight*${sun}*${shadow}/3.14159;

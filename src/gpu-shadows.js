@@ -3,7 +3,7 @@ import { buildSnappedLightVP } from './shadow-camera.js';
 export const shadowShader = `
 @group(3) @binding(0) var shadowDepth: texture_depth_2d_array;
 @group(3) @binding(1) var shadowSampler: sampler_comparison;
-@group(3) @binding(2) var<uniform> lightVP: array<mat4x4f,2>;
+@group(3) @binding(2) var<uniform> lightVP: array<mat4x4f,4>;
 
 fn shadowDisk(i:i32, count:f32)->vec2f {
   let a = f32(i)*2.39996323;
@@ -52,6 +52,18 @@ fn sunlight(p:vec3f, ndl:f32)->f32{
       visibility=mix(lit,visibility,smoothstep(.82,1.,edge));
     }
   }
+  // Fine pages replace only their interior. Fall back to cascades at
+  // the border and when a virtual cell has no physical layer.
+  for(var page=2;page<i32(textureNumLayers(shadowDepth));page++){
+    let clip=lightVP[page]*vec4f(p,1.);
+    let edge=max(abs(clip.x),abs(clip.y));
+    if(edge<1. && abs(clip.z)<1.){
+      let uv=clip.xy*vec2f(.5,-.5)+.5;
+      let bias=(.3+.8*(1.-ndl))*24./(380.*f32(textureDimensions(shadowDepth).x));
+      let fine=textureSampleCompareLevel(shadowDepth,shadowSampler,uv,page,clip.z*.5+.5-bias);
+      visibility=mix(fine,visibility,smoothstep(.78,1.,edge));
+    }
+  }
   return visibility;
 }`;
 
@@ -75,8 +87,8 @@ export class GpuShadows {
         size,
         usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
       });
-    this.matrices = uniform(128);
-    this.frames = [0, 1].map(() => {
+    this.matrices = uniform(256);
+    this.frames = [0, 1, 2, 3].map(() => {
       const buffer = uniform(160);
       const bind = device.createBindGroup({
         layout: this.pipeline.getBindGroupLayout(0),
@@ -90,17 +102,18 @@ export class GpuShadows {
       magFilter: 'linear',
     });
   }
-  resize(size) {
-    if (this.size === size) return;
+  resize(size, layers) {
+    if (this.size === size && this.layers === layers) return;
+    this.layers = layers;
     this.size = size;
     this.texture?.destroy();
     this.texture = this.device.createTexture({
-      size: [size, size, 2],
+      size: [size, size, layers],
       format: 'depth24plus',
       usage:
         GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT,
     });
-    this.views = [0, 1].map((baseArrayLayer) =>
+    this.views = Array.from({ length: layers }, (_, baseArrayLayer) =>
       this.texture.createView({
         dimension: '2d',
         baseArrayLayer,
@@ -120,22 +133,26 @@ export class GpuShadows {
     });
   }
   render(enc, scene, camera, light, frameData, detail, draw, cull, timing) {
-    this.resize(detail?.shadowSize ?? 1024);
+    const pages = scene.shadowPages ? shadowPages(camera) : [];
+    this.resize(detail?.shadowSize ?? 1024, 2 + pages.length);
     const [x, y, z] = camera.position;
     const dx = camera.target[0] - x,
       dz = camera.target[2] - z,
       len = Math.hypot(dx, dz) || 1;
     let draws = 0;
-    for (let i = 0; i < 2; i++) {
+    for (let i = 0; i < this.layers; i++) {
       const extent = i ? (detail?.shadowDistance ?? 140) : 38;
       const ahead = (extent * 0.34) / len;
-      const vp = buildSnappedLightVP(
-        [x + dx * ahead, y * 0.15, z + dz * ahead],
-        light,
-        extent,
-        this.size,
-        i ? 260 : 190,
-      );
+      const vp =
+        i >= 2
+          ? buildSnappedLightVP(pages[i - 2], light, 12, this.size, 190)
+          : buildSnappedLightVP(
+              [x + dx * ahead, y * 0.15, z + dz * ahead],
+              light,
+              extent,
+              this.size,
+              i ? 260 : 190,
+            );
       const frame = this.frames[i],
         data = frameData.slice();
       data.set(vp);
@@ -174,4 +191,22 @@ export class GpuShadows {
     }
     return draws;
   }
+}
+
+// Map two distinct 16 m virtual ground cells to reusable depth layers.
+// Refresh both each frame so drifting sunlight and moving foliage stay live.
+export function shadowPages(camera) {
+  const [x, , z] = camera.position,
+    dx = camera.target[0] - x,
+    dz = camera.target[2] - z;
+  const length = Math.hypot(dx, dz) || 1;
+  const result = [];
+  for (const ahead of [4, 20, 36]) {
+    const px = 16 * Math.floor((x + (ahead * dx) / length) / 16) + 8;
+    const pz = 16 * Math.floor((z + (ahead * dz) / length) / 16) + 8;
+    if (!result.some(([a, , b]) => a === px && b === pz))
+      result.push([px, 0, pz]);
+    if (result.length === 2) break;
+  }
+  return result;
 }

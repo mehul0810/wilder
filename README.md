@@ -16,7 +16,7 @@ Open [Play Glass Tarn](survey.html) with WebGL2 or try the [WebGPU survey](surve
 
 The route streams procedural terrain and instanced foliage under the world streamer's 6 MiB tile budget. This excludes the renderer, static landmarks and GPU targets. Each tile uses detailed spruce branches nearby and simpler crowns in the distance. The renderer checks the bounds of each group, including its maximum wind displacement, before testing individual plants.
 
-Use **Graphics** on the title or pause screen to load a tiled photogrammetry scan, toggle volumetric clouds and indirect light, enable temporal upscaling or run a guided device benchmark. See the [graphics and measurement guide](docs/SURVEY.md) for the scan manifest, comparison links and JSON reports.
+Glass Tarn now includes [scanned shoreline rocks](assets/rock-LICENSE.md), valley lighting and an optional cinematic lens. Use **Graphics** on the title or pause screen to select WebGL2 or WebGPU, set output up to 3840 × 2160, load a tiled photogrammetry scan, toggle volumetric clouds and indirect light, enable temporal upscaling or run a guided device benchmark. See the [graphics and measurement guide](docs/SURVEY.md) for the scan manifest, comparison links and JSON reports.
 
 ### Compare rendering paths
 

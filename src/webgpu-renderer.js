@@ -12,7 +12,7 @@ import { PoolCapture } from './gpu-mirror.js';
 import { exposureScale } from './camera-response.js';
 import { finishShader, surfaceMode } from './surface-detail.js';
 import {roomGPU,emptyRoom} from './interior-light.js'
-import {virtualGPU,width as atlasWidth,height as atlasHeight} from './virtual-texture.js'
+import {shoreGPU,virtualGPU,width as atlasWidth,height as atlasHeight} from './virtual-texture.js'
 import {gridGPU,darkGrid} from './probe-grid.js'
 import { GpuTimer } from './gpu-timer.js';
 import { GpuPost } from './gpu-post.js';
@@ -59,6 +59,7 @@ struct ModelUniforms {
 @group(2) @binding(4) var emissiveMap: texture_2d<f32>;
 @group(2) @binding(5) var occlusionMap: texture_2d<f32>;
 ${virtualGPU}
+${shoreGPU}
 ${waterOptics}
 ${lakeDepth}
 ${gridGPU}
@@ -170,6 +171,12 @@ fn fs(in : VSOut) -> @location(0) vec4<f32> {
     albedo=mix(albedo*(1.-.27*wet),vec3f(.85,.89,.95),frost);
     mr.x=mix(mix(.89,.21,max(shoreline,wet)),.86,frost);
     ao*=.72+.28*grain;
+  }
+  if(obj.surface.z==7.){
+    let mineral=shoreSample(in.worldPos.xz+in.worldPos.yy*.45);
+    let blend=1.-smoothstep(.035,.12,worldPixel);
+    albedo*=1.+(2.*mineral.x-1.)*blend;
+    mr.x=mix(mr.x,mineral.y,blend*(1.-wet));
   }
   if(obj.fabric.w>0.){
     let dapple=cloudNoise(in.worldPos.xz*1.15+in.worldPos.y*.75);

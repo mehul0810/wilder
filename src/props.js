@@ -411,7 +411,7 @@ export function createSpruceMesh(distant=false) {
   for(let i=0;i<fans;i++){
     const t=i/fans, a=i*2.39996;
     const width=(.78+.5*hash2D(i,1,61))*Math.pow(1-t,.72)*1.8+.1;
-    const y=1+t*8.6;
+    const y=1+t*8.6+.17*(hash2D(i,5,81)-.5);
     const shade=.55+.5*hash2D(i,2,17)+t*.25;
     const vertex=(angle,r,h,f)=>{
       const x=Math.cos(angle),z=Math.sin(angle);
@@ -419,7 +419,7 @@ export function createSpruceMesh(distant=false) {
         [.04*shade*f,.113*shade*f,.073*shade*f]);
     };
     const tip=vertex(a,0,.9*(1-t)+.26,.54);
-    const left=vertex(a-.62,width*.69,-.21,.72);
+    const left=vertex(a-.62,width*.69,-.21-.24*(1-t),.72);
     const end=vertex(a,width,-.33+hash2D(i,4,13)*.52,1.25);
     const right=vertex(a+.64,width*.72,-.26,.84);
     out.indices.push(tip,left,end,tip,end,right);

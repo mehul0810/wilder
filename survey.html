@@ -32,6 +32,16 @@
       <h2 id="graphicsTitle">Graphics &amp; benchmark</h2>
       <p id="device"></p>
       <fieldset id="controls">
+        <button id="switchBackend" type="button"></button>
+        <label
+          >Output
+          <select id="output">
+            <option value="0">Adaptive</option>
+            <option value="1080">1920 × 1080</option>
+            <option value="1440">2560 × 1440</option>
+            <option value="2160">3840 × 2160</option>
+          </select>
+        </label>
         <label
           >Reconstruction
           <select id="resolve">
@@ -42,6 +52,13 @@
         >
         <label>Volumetric clouds <input type="checkbox" id="volume" /></label>
         <label>Indirect lighting <input type="checkbox" id="gi" /></label>
+        <label>Cinematic lens <input type="checkbox" id="lens" /></label>
+        <label id="pagesRow"
+          >Fine shadow pages <input type="checkbox" id="shadowPages"
+        /></label>
+        <label id="depthRow"
+          >GPU depth culling <input type="checkbox" id="depthCull"
+        /></label>
         <label for="files">Local scan · manifest and GLB tiles</label>
         <input type="file" id="files" multiple accept=".json,.glb,.gz" />
         <div id="scanStatus" role="status"></div>

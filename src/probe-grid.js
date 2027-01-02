@@ -289,35 +289,43 @@ function cellLookup(gpu) {
 // Identical trilinear reconstruction, including a fade at the volume edges.
 export const gridGL = `
 uniform vec4 probes[60];
-vec3 probeLighting(vec3 world){
- if(probes[1].x<=0.)return vec3(0.);
- ${cellLookup(false)}
- vec3 p=(world-probes[0].xyz)/probes[1].xyz;
+vec3 volumeLight(vec3 world,int base){
+ vec3 p=(world-probes[base].xyz)/probes[base+1].xyz;
  float edge=max(max(abs(p.x),abs(p.y)),abs(p.z));
  if(edge>=1.1)return vec3(0.);
  vec3 q=clamp(p/.86*.5+.5,0.,1.)*vec3(3.,1.,2.);
  ivec3 a=min(ivec3(q),ivec3(2,0,1));
  vec3 f=q-vec3(a);
- int i=2+a.x+4*a.y+8*a.z;
+ int i=base+2+a.x+4*a.y+8*a.z;
  vec3 low=mix(mix(probes[i],probes[i+1],f.x),mix(probes[i+4],probes[i+5],f.x),f.y).rgb;
  i+=8;
  vec3 high=mix(mix(probes[i],probes[i+1],f.x),mix(probes[i+4],probes[i+5],f.x),f.y).rgb;
  return mix(low,high,f.z)*(1.-smoothstep(.94,1.1,edge));
+}
+vec3 probeLighting(vec3 world){
+ if(probes[1].x<=0.)return vec3(0.);
+ ${cellLookup(false)}
+ if(probes[0].w>0.){return volumeLight(world,0)+volumeLight(world,26);}
+ return volumeLight(world,0);
 }`;
 export const gridGPU = `
 @group(0) @binding(2) var<uniform> probes:array<vec4f,60>;
-fn probeLighting(world:vec3f)->vec3f{
- if(probes[1].x<=0.){return vec3f(0.);}
- ${cellLookup(true)}
- let p=(world-probes[0].xyz)/probes[1].xyz;
+fn volumeLight(world:vec3f,base:i32)->vec3f{
+ let p=(world-probes[base].xyz)/probes[base+1].xyz;
  let edge=max(max(abs(p.x),abs(p.y)),abs(p.z));
  if(edge>=1.1){return vec3f(0.);}
  let q=clamp(p/.86,vec3f(-1.),vec3f(1.))*.5*vec3f(3.,1.,2.)+vec3f(1.5,.5,1.);
  let a=min(vec3i(q),vec3i(2,0,1));
  let f=q-vec3f(a);
- var i=2+a.x+4*a.y+8*a.z;
+ var i=base+2+a.x+4*a.y+8*a.z;
  let low=mix(mix(probes[i],probes[i+1],f.x),mix(probes[i+4],probes[i+5],f.x),f.y).rgb;
  i+=8;
  let high=mix(mix(probes[i],probes[i+1],f.x),mix(probes[i+4],probes[i+5],f.x),f.y).rgb;
  return mix(low,high,f.z)*(1.-smoothstep(.94,1.1,edge));
+}
+fn probeLighting(world:vec3f)->vec3f{
+ if(probes[1].x<=0.){return vec3f(0.);}
+ ${cellLookup(true)}
+ if(probes[0].w>0.){return volumeLight(world,0)+volumeLight(world,26);}
+ return volumeLight(world,0);
 }`;

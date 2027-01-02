@@ -33,8 +33,13 @@ fn reflectSurface(uv:vec2f,base:vec3f,wet:bool)->vec3f{
   let dir=reflect(v,n);
   let fresnel=interfaceReflectance(dot(-v,n))*select(1.,camera.tint.w,wet);
   if(!wet && camera.horizon.w==1.){
-    let reflected=textureSampleLevel(mirrorMap,linearSampler,clamp(uv+n.xz*.23,vec2f(0.),vec2f(1.)),0.).rgb;
-    return mix(base,reflected,fresnel);
+    let hit=uv+n.xz*vec2f(.12,-.28);
+    let edge=min(hit,1.-hit);
+    let weight=smoothstep(0.,.03,min(edge.x,edge.y));
+    let r=(.45+camera.tint.w)/vec2f(textureDimensions(mirrorMap));
+    let reflected=.5*(textureSampleLevel(mirrorMap,linearSampler,hit+r,0.).rgb+textureSampleLevel(mirrorMap,linearSampler,hit-r,0.).rgb);
+    let sky=mix(camera.horizon.rgb,camera.zenith.rgb,clamp(dir.y,0.,1.));
+    return mix(base,mix(sky,reflected,weight),fresnel);
   }
   for(var i=1;i<=16;i++){
     let p=camera.vp*vec4f(origin+dir*(.36*f32(i*i)),1.);

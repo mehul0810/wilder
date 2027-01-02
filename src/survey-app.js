@@ -1,4 +1,6 @@
-import { pierLight } from './alpine-light.js';
+import { lakeLight } from './lake-light.js';
+import { loadRocks, shoreline } from './shore-detail.js';
+import { surveyLens } from './survey-lens.js';
 import { surveyControls } from './survey-controls.js';
 import { measureSurvey } from './survey-benchmark.js';
 import { Scene } from './engine.js';
@@ -16,7 +18,7 @@ const fixedWeather = ['clear', 'mist', 'rain', 'overcast'].find(
 const scene = new Scene(),
   camera = {};
 let weather = new WeatherSystem(fixedWeather);
-let controls, run;
+let controls, run, shore, previousPose;
 const atmosphere = {
   physicalSky: true,
   waterLevel: 0,
@@ -63,6 +65,16 @@ function view() {
     time: t,
   });
   $('#weather').textContent = WEATHER_PRESETS[weather.presetName].label;
+  shore?.update(camera.position, camera.target);
+  previousPose = surveyLens(
+    camera,
+    atmosphere,
+    previousPose,
+    t,
+    aboard ? routeBearing(state).distance : 14,
+    scene.cinematic,
+    aboard && !reduced.matches,
+  );
   controls?.update();
   if (!aboard || mode === 'bench') return;
   const { angle, distance } = routeBearing(state);
@@ -102,6 +114,7 @@ function redraw() {
   render(0, { p95: 0 });
 }
 function panel(next) {
+  previousPose = null;
   if (next === 'done' || next === 'intro') renderer.post.invalidateHistory();
   mode = next;
   keys.clear();
@@ -235,6 +248,7 @@ async function benchmark(frames, scans) {
   window.addEventListener('resize', cancel);
   document.addEventListener('visibilitychange', cancel);
   try {
+    previousPose = null;
     mode = 'bench';
     state = launch();
     weather = new WeatherSystem(fixedWeather);
@@ -255,6 +269,10 @@ async function benchmark(frames, scans) {
         reducedMotion: reduced.matches,
         weather: fixedWeather ?? 'route',
         scanTiles: scans?.tiles.length ?? 0,
+        shoreline: !!shore,
+        cinematic: scene.cinematic,
+        shadowPages: scene.shadowPages ? 2 : 0,
+        occlusion: renderer.occlusion,
       },
       progress: (i) =>
         ($('#measuring span').textContent =
@@ -272,6 +290,8 @@ async function benchmark(frames, scans) {
         return {
           ...world.stream.stats(),
           scanBytes: scans?.geometryBytes ?? 0,
+          clusters: shore?.active.size ?? 0,
+          pages: shore?.pages.slots.size ?? 0,
         };
       },
     });
@@ -346,7 +366,11 @@ async function start() {
     if (info.reason !== 'destroyed')
       failure(new Error('WebGPU device lost. Reload to restart.'));
   });
-  scene.probe = pierLight();
+  scene.probe = lakeLight();
+  const rocks = loadRocks().catch((error) => {
+    console.warn('Shoreline scan unavailable', error);
+    return null;
+  });
   controls = surveyControls({
     scene,
     camera,
@@ -364,6 +388,8 @@ async function start() {
     await new Promise(requestAnimationFrame);
   }
 
+  const meshes = await rocks;
+  if (meshes) shore = shoreline(scene, renderer, meshes);
   panel('intro');
   await renderer.presented;
   const stats = renderer.renderStats;
@@ -389,6 +415,7 @@ async function start() {
       mode = 'error';
       run?.abort();
       controls.dispose();
+      shore?.dispose();
       world.dispose();
       renderer.dispose();
     }
