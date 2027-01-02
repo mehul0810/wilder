@@ -1,3 +1,4 @@
+import { MaterialBudget, rgbaMipBytes } from './material-budget.js';
 import { streamKTX2 } from './ktx2.js';
 const slots = [
   'baseColor',
@@ -8,7 +9,7 @@ const slots = [
 ];
 
 export class MaterialTextures {
-  constructor(gl) {
+  constructor(gl, limit) {
     this.gl = gl;
     this.anisotropy = gl.getExtension('EXT_texture_filter_anisotropic');
     if (this.anisotropy)
@@ -16,6 +17,7 @@ export class MaterialTextures {
         4,
         gl.getParameter(this.anisotropy.MAX_TEXTURE_MAX_ANISOTROPY_EXT),
       );
+    this.budget = new MaterialBudget(limit);
     this.bindings = new Map();
     this.owned = new Set();
   }
@@ -26,6 +28,8 @@ export class MaterialTextures {
   }
   async prepare(model) {
     if (this.abandoned) throw new Error('Texture context lost');
+    const leases = [];
+    const reserve = (bytes) => leases.push(this.budget.reserve(bytes));
     const gl = this.gl,
       cache = new Map(),
       bindings = new Map();
@@ -46,7 +50,7 @@ export class MaterialTextures {
             !cache.has(key) &&
             (blob.type === 'image/ktx2' || /\.ktx2(?:[?#]|$)/i.test(ref.uri))
           ) {
-            cache.set(key, await streamKTX2(gl, blob, ref));
+            cache.set(key, await streamKTX2(gl, blob, ref, undefined, reserve));
           }
           if (!cache.has(key)) {
             const image = await createImageBitmap(blob, {
@@ -60,6 +64,7 @@ export class MaterialTextures {
                 gl.getParameter(gl.MAX_TEXTURE_SIZE)
               )
                 throw new Error('Texture exceeds device limit');
+              reserve(rgbaMipBytes(image.width, image.height));
               const texture = gl.createTexture();
               if (!texture) throw new Error('Texture allocation failed');
               cache.set(key, texture);
@@ -93,12 +98,15 @@ export class MaterialTextures {
         }
       }
     } catch (error) {
-      if (!this.abandoned) for (const texture of cache.values()) gl.deleteTexture(texture);
+      leases.forEach((free) => free());
+      if (!this.abandoned)
+        for (const texture of cache.values()) gl.deleteTexture(texture);
       throw error;
     }
     for (const [material, maps] of bindings) this.bindings.set(material, maps);
     for (const texture of cache.values()) this.owned.add(texture);
     return () => {
+      leases.forEach((free) => free());
       for (const [material, maps] of bindings)
         if (this.bindings.get(material) === maps)
           this.bindings.delete(material);

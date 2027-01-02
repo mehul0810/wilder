@@ -1,3 +1,4 @@
+import {waterOptics} from './water-optics.js';
 import { GpuTemporal } from './gpu-temporal.js';
 import {lensGPU} from './cinematic.js';
 const offLens=new Float32Array(20);
@@ -18,7 +19,8 @@ fn distanceAt(pixel:vec2i)->f32{
   let depth=textureLoad(depthMap,pixel,0);
   return options.z/(1.-depth*(1.-options.z/options.w));
 }
-fn reflectWater(uv:vec2f,base:vec3f)->vec3f{
+${waterOptics}
+fn reflectSurface(uv:vec2f,base:vec3f,wet:bool)->vec3f{
   let size=vec2f(textureDimensions(markers));
   let ndc=uv*vec2f(2.,-2.)+vec2f(-1.,1.);
   let rows=transpose(camera.vp);
@@ -26,12 +28,11 @@ fn reflectWater(uv:vec2f,base:vec3f)->vec3f{
   let y=rows[1].xyz;
   let ray=rows[3].xyz+x*ndc.x/dot(x,x)+y*ndc.y/dot(y,y);
   let origin=camera.eye.xyz+ray*distanceAt(vec2i(uv*size));
-  let wave=origin.xz*vec2f(.67,.91)+camera.weather.x*vec2f(.8,-1.2);
-  let n=normalize(vec3f(.07*sin(wave.x),1.,.06*cos(wave.y)));
+  let n=select(waterNormal(origin.xz,camera.weather.x,camera.weather.y,length(origin-camera.eye.xyz)),vec3f(0.,1.,0.),wet);
   let v=normalize(ray);
   let dir=reflect(v,n);
-  let fresnel=.02+.98*pow(1.-clamp(dot(-v,n),0.,1.),5.);
-  if(camera.horizon.w==1.){
+  let fresnel=interfaceReflectance(dot(-v,n))*select(1.,camera.tint.w,wet);
+  if(!wet && camera.horizon.w==1.){
     let reflected=textureSampleLevel(mirrorMap,linearSampler,clamp(uv+n.xz*.23,vec2f(0.),vec2f(1.)),0.).rgb;
     return mix(base,reflected,fresnel);
   }
@@ -58,7 +59,7 @@ fn reflectWater(uv:vec2f,base:vec3f)->vec3f{
         }else{lo=mid;}
       }
       let sampleColor=textureLoad(markers,pixel,0);
-      if(sampleColor.a>.5){
+      if(sampleColor.a>.7 && textureLoad(depthMap,pixel,0)<1. && abs(hi*dot(dir,rows[3].xyz)+dot(origin-camera.eye.xyz,rows[3].xyz)-distanceAt(pixel))<.12+.04*f32(i)){
         let border=min(hit,1.-hit);
         let weight=smoothstep(0.,.08,min(border.x,border.y))*fresnel;
         return mix(base,sampleColor.rgb,weight);
@@ -86,7 +87,7 @@ struct Quad { @builtin(position) p:vec4f, @location(0) uv:vec2f }
   let pixel=textureSample(scene,linearSampler,q.uv);
   let mask=textureLoad(markers,vec2i(q.uv*vec2f(textureDimensions(markers))),0).a;
   var c=pixel.rgb;
-  if(mask<.5 && options.z>0.){c=reflectWater(q.uv,c);}
+  if(mask<.7 && options.z>0.){c=reflectSurface(q.uv,c,mask>.5);}
   if(camera.horizon.w==2. && abs(mask-.75)<.01){
     let rows=transpose(camera.vp);
     let ndc=q.uv*vec2f(2.,-2.)+vec2f(-1.,1.);

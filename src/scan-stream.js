@@ -1,3 +1,4 @@
+import { meshLod } from './mesh-lod.js';
 import { scanView, selectScanLevels } from './scan-projection.js';
 import { importModel } from './model-import.js';
 
@@ -57,7 +58,7 @@ export async function scanTiles(files) {
   if (!Array.isArray(tiles) || !tiles.length || tiles.length > 4096)
     throw Error('Invalid scan manifest');
   const names = new Set();
-  return tiles.map(({ file, center, range, radius, details = [] }) => {
+  return tiles.map(({ file, center, range, radius, autoLod, details = [] }) => {
     const source = byName.get(file);
     if (
       !source?.size ||
@@ -83,6 +84,14 @@ export async function scanTiles(files) {
         !center.every((v) => Number.isFinite(Math.fround(v))))
     )
       throw Error('Invalid scan radius or center');
+    if (
+      autoLod !== undefined &&
+      (!Number.isInteger(autoLod) ||
+        autoLod < 2 ||
+        autoLod > 128 ||
+        details.length)
+    )
+      throw Error('Expected autoLod grid 2–128 without authored levels');
     let minimum = 0;
     let previous = range;
     const levels = details.map(({ file, range, minPixels }) => {
@@ -106,7 +115,7 @@ export async function scanTiles(files) {
       names.add(file);
       return { source, range, minPixels };
     });
-    return { source, center, range, levels, radius };
+    return { source, center, range, levels, radius, autoLod };
   });
 }
 
@@ -203,6 +212,9 @@ export class ScanStream {
         ...tile.center.map((v, i) => v - this.eye[i]),
       );
       if (distance > tile.range) this.release(tile);
+      else
+        for (const lod of this.pages.get(tile).lods ?? [])
+          lod.set(distance, tile.range, this.renderer);
     }
     for (const [level, { tile, geometry }] of this.deferred) {
       const replacing = this.pages.get(tile)?.geometry ?? 0;
@@ -295,7 +307,22 @@ export class ScanStream {
         const model = await this.decode(file);
         if (!valid()) continue;
         if (!model.entities.length) throw Error('Empty scan tile');
-        const geometry = geometryBytes(model.entities);
+        let geometry = geometryBytes(model.entities);
+        const lods = [];
+        if (tile.autoLod && !model.motion && geometry <= this.geometryLimit) {
+          const meshes = new Set(model.entities.map((e) => e.mesh));
+          for (const mesh of meshes) {
+            const lod = meshLod(mesh, tile.autoLod);
+            if (!lod) continue;
+            geometry += lod.bytes;
+            lods.push(lod);
+            lod.set(
+              Math.hypot(...tile.center.map((v, i) => v - this.eye[i])),
+              tile.range,
+              this.renderer,
+            );
+          }
+        }
         const replacing = this.pages.get(tile)?.geometry ?? 0;
         if (this.geometryBytes - replacing + geometry > this.geometryLimit) {
           if (geometry <= this.geometryLimit)
@@ -304,7 +331,8 @@ export class ScanStream {
         }
         free = await this.renderer.prepareModel(model, (error) => {
           if (!this.closed && this.pages.get(tile)?.level === level) {
-            if (error) this.error = level.source.name + ' — texture: ' + error.message;
+            if (error)
+              this.error = level.source.name + ' — texture: ' + error.message;
             this.notify();
           }
         });
@@ -314,7 +342,13 @@ export class ScanStream {
         }
         for (const entity of model.entities) ids.push(this.scene.add(entity));
         if (this.pages.has(tile)) this.release(tile);
-        this.pages.set(tile, { ids, free, level, geometry });
+        this.pages.set(tile, { ids, free, level, geometry, lods });
+        for (const lod of lods)
+          lod.set(
+            Math.hypot(...tile.center.map((v, i) => v - this.eye[i])),
+            tile.range,
+            this.renderer,
+          );
         if (tile !== level) this.refined++;
         this.geometryBytes += geometry;
         this.bytes += level.source.size;

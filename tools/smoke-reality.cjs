@@ -59,6 +59,53 @@ async function main() {
     };
     await ready();
     assert.match(await page.innerText('#status'), /20 lots/);
+    if (process.argv.includes('--production')) {
+      await page.selectOption('#view', 'District drive');
+      await ready();
+      const payload = require('node:zlib').gzipSync(
+        Buffer.alloc(34 * 34 * 4, 190),
+      );
+      await page.setInputFiles(
+        '#pages',
+        Array.from({ length: 80 }, (_, i) => ({
+          name: [i >> 2, 0, i % 2, (i >> 1) % 2].join('-') + '.rgba.gz',
+          mimeType: 'application/gzip',
+          buffer: payload,
+        })),
+      );
+      await page.waitForFunction(() =>
+        /^[1-9]/.test(document.querySelector('#pageStatus').textContent),
+      );
+      console.log(await page.innerText('#pageStatus'));
+      assert.ok(await page.isDisabled('#run'));
+      await page.click('#clearPages');
+      assert.ok(await page.isEnabled('#run'));
+      await page.selectOption('#view', 'Pool');
+      await page.selectOption('#weather', 'rain');
+      await page.uncheck('#reflection');
+      await page.click('#play');
+      await page.waitForFunction(() =>
+        /Wet (?:[2-9]\d|100)%/.test(
+          document.querySelector('#status').textContent,
+        ),
+      );
+      await page.click('#play');
+      await ready();
+      const colors = await page.evaluate(async () => {
+        const c = document.querySelector('canvas');
+        document.querySelector('#soft').click();
+        const img = await createImageBitmap(
+          await new Promise((r) => c.toBlob(r)),
+        );
+        const ctx = new OffscreenCanvas(100, 60).getContext('2d');
+        ctx.drawImage(img, 0, 0, 100, 60);
+        img.close();
+        return new Set(ctx.getImageData(0, 0, 100, 60).data).size;
+      });
+      assert.ok(colors > 32);
+      assert.deepEqual(errors, []);
+      return;
+    }
     if (gpu && process.argv.includes('--visibility')) {
       await page.check('#occlusion');
       await page.check('#feedback');

@@ -99,6 +99,7 @@ test('publishes coarse texture while finer level loads and replaces the shared b
     mipLevelCount: 1,
   });
   await f.requested.promise;
+  assert.equal(f.materials.budget.used, 16);
   assert.deepEqual(f.writes, [1]);
   f.gate.resolve();
   await new Promise((resolve) => setTimeout(resolve, 0));
@@ -111,6 +112,7 @@ test('publishes coarse texture while finer level loads and replaces the shared b
   release();
   assert.equal(f.materials.bindings.has(f.material), false);
   assert.equal(f.destroyed.length, 1);
+  assert.equal(f.materials.budget.used, 0);
 });
 test('unloading during a pending mip destroys the texture without republishing', async (t) => {
   const f = setup(t),
@@ -118,10 +120,14 @@ test('unloading during a pending mip destroys the texture without republishing',
   const release = await f.materials.prepare(f.model, () => updates.push(1));
   await f.requested.promise;
   release();
+  assert.equal(f.destroyed.length, 1);
+  assert.equal(f.materials.budget.used, 0);
   f.gate.resolve();
-  await f.done.promise;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(f.writes, [1]);
   assert.equal(f.materials.bindings.has(f.material), false);
   assert.equal(f.destroyed.length, 1);
+  assert.equal(f.materials.budget.used, 0);
   assert.deepEqual(updates, []);
 });
 
@@ -151,4 +157,14 @@ test('failed fine level restores a valid fallback binding', async (t) => {
   assert.equal(updates.length, 1);
   release();
   assert.equal(f.destroyed.length, 1);
+  assert.equal(f.materials.budget.used, 0);
+});
+
+test('material budget rejects a compressed chain before its first GPU write', async (t) => {
+  const f = setup(t);
+  const { MaterialBudget } = await import('./material-budget.js');
+  f.materials.budget = new MaterialBudget(15);
+  await assert.rejects(f.materials.prepare(f.model), /budget/);
+  assert.deepEqual(f.writes, []);
+  assert.equal(f.materials.budget.used, 0);
 });

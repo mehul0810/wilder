@@ -26,12 +26,13 @@ export class GpuTimer {
     encoder.resolveQuerySet(this.querySet, 0, 2, this.resolve, 0);
     encoder.copyBufferToBuffer(this.resolve, 0, this.read, 0, 16);
   }
-  async collect() {
+  async collect(onSample) {
     try {
       await this.read.mapAsync(GPUMapMode.READ);
       const [start, end] = new BigUint64Array(this.read.getMappedRange());
       this.ms = end > start ? Number(end - start) / 1e6 : null;
       this.read.unmap();
+      if(this.ms)onSample?.(this.ms);
     } catch {
       this.ms = null;
     } finally {

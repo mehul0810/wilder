@@ -133,6 +133,7 @@ export class TileCache {
       this.uploads++;
       this.changed = true;
     }
+    this.source?.pump(this);
     this.pending = this.slots.size < target.length;
   }
   flush(write) {
@@ -143,7 +144,7 @@ export class TileCache {
         header + Math.floor(slot / columns) * pitch,
         pitch,
         pitch,
-        tilePixels(request),
+        request.pixels ?? tilePixels(request),
       );
     write(0, 0, width, header, this.table);
     this.dirty.clear();

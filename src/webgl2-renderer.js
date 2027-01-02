@@ -1086,6 +1086,7 @@ export class WebGL2Renderer {
       this.pendingQueries.shift();
       const ns = gl.getQueryParameter(q, gl.QUERY_RESULT);
       this.renderStats.gpuMs = ns / 1e6;
+      this.querySamples?.get(q)?.(ns/1e6);
       gl.deleteQuery(q);
     }
   }
@@ -1186,7 +1187,7 @@ export class WebGL2Renderer {
     gl.bindTexture(gl.TEXTURE_2D, flux || null);
     gl.uniform1i(this.locations.useBounce, flux ? 1 : 0);
     const probe=this.indirectLight && scene.probe
-    const irradiance=probe?probe.sample(sun.activeLightDir,sun.lightColor.map(c=>c*(this.atmosphere.sunDim??1)),!flux,scene.probeBlockers,scene.lamps):darkGrid
+    const irradiance=probe?probe.sample(sun.activeLightDir,sun.lightColor.map(c=>c*(this.atmosphere.sunDim??1)),!flux,scene.probeBlockers,scene.lamps,sun.zenith):darkGrid
     gl.uniform4fv(this.locations['room[0]'],scene.room??emptyRoom)
     gl.uniform4fv(this.locations['probes[0]'],irradiance)
     this.renderStats.probes=probe ? probe.count : 0
@@ -1587,6 +1588,10 @@ export class WebGL2Renderer {
 
     if (query) {
       gl.endQuery(this.timerExt.TIME_ELAPSED_EXT);
+      if(this.onGpuSample){
+        this.querySamples??=new WeakMap();
+        this.querySamples.set(query,this.onGpuSample);
+      }
       this.pendingQueries.push(query);
     }
 

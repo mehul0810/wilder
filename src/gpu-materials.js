@@ -1,3 +1,4 @@
+import { MaterialBudget, rgbaMipBytes } from './material-budget.js';
 import { MipGenerator } from './gpu-mips.js';
 import { uploadGpuKTX2 } from './ktx2.js';
 const slots = [
@@ -9,10 +10,11 @@ const slots = [
 ];
 
 export class GpuMaterials {
-  constructor(device, layout) {
+  constructor(device, layout, limit) {
     this.device = device;
     this.layout = layout;
     this.mips = new MipGenerator(device);
+    this.budget = new MaterialBudget(limit);
     this.bindings = new WeakMap();
     this.sampler = device.createSampler({
       addressModeU: 'repeat',
@@ -54,6 +56,7 @@ export class GpuMaterials {
     });
   }
   async prepare(model, onChange = () => {}) {
+    this.budget ??= new MaterialBudget();
     const cache = new Map(),
       groups = new Map();
     let active = true,
@@ -77,15 +80,18 @@ export class GpuMaterials {
       }
       if (changed) onChange(error);
     };
+    const controller = new AbortController();
     const release = () => {
       if (!active) return;
       active = false;
+      controller.abort();
       resume();
       for (const [material, state] of groups)
         if (this.bindings.get(material) === state.group)
           this.bindings.delete(material);
       for (const entry of cache.values()) {
         if (entry.complete) entry.texture?.destroy();
+        entry.free?.();
       }
     };
     try {
@@ -130,12 +136,20 @@ export class GpuMaterials {
                   } else rebuild(entry);
                   if (!active) throw Error('Texture stream cancelled');
                 },
+                (bytes) => {
+                  entry.free = this.budget.reserve(bytes);
+                },
+                controller.signal,
               ).then(
                 (texture) => {
                   entry.complete = true;
-                  if (!active) texture.destroy();
+                  if (!active) {
+                    texture.destroy();
+                    entry.free?.();
+                  }
                 },
                 (error) => {
+                  entry.free?.();
                   entry.texture = null;
                   entry.view = null;
                   if (!seen) rejectFirst(error);
@@ -154,13 +168,16 @@ export class GpuMaterials {
                   this.device.limits.maxTextureDimension2D
                 )
                   throw new Error('Texture exceeds device limit');
+                entry.free = this.budget.reserve(
+                  rgbaMipBytes(image.width, image.height),
+                );
+                entry.complete = true;
                 const texture = this.allocate(
                   image.width,
                   image.height,
                   ref.encoding === 'srgb' ? 'rgba8unorm-srgb' : 'rgba8unorm',
                 );
                 entry.texture = texture;
-                entry.complete = true;
                 this.device.queue.copyExternalImageToTexture(
                   { source: image },
                   { texture },

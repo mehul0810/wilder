@@ -1,6 +1,6 @@
 # Wilder Reality Lab
 
-## Cedar Court v15
+## Cedar Court v16
 
 Serve the repository over HTTP and open [reality.html](../reality.html). One scene unit is one metre. The site spans −50 to +50 on X and Z, with Y up. It is an original synthetic scene for testing scale, materials, motion and browser performance. It has no surveyed counterpart.
 
@@ -26,7 +26,7 @@ Use **Temporal 1.5×** on either backend and play the sequence. Subpixel history
 
 The [WebGL2 material study](../3d-demo.html) also supports per-vertex temporal reprojection for skinned meshes. Load a self-contained animated glTF, enable Temporal AA and switch between rest pose and an animation clip. Two position buffers swap on pose changes. Clip changes clear history.
 
-The v15 report records both controls and the actual internal resolution. Compare runs with identical settings and scene versions.
+The v16 report records both controls and the actual internal resolution. Compare runs with identical settings and scene versions.
 
 ### Exposure and reflections
 
@@ -64,6 +64,14 @@ The furnishings use nine static batches and 8,648 triangles. Rounded edges and t
 3. Visible lots request 64, 128 and 256 pixel material detail levels by projected density. A 272 × 279 RGBA8 atlas holds the page table and 64 physical 32 × 32 tiles with one-texel gutters. Playback admits up to eight new tiles per draw. Paused views can populate all slots. The shaders use derivatives to choose a level, walk to coarser pages on misses and finally retain the base facade. The atlas adds procedural color variation and roughness. WebGL2 generates the texels on the CPU. WebGPU sends 16 bytes per dirty tile plus the page table and generates the texels in a compute pass before drawing. Use total frame pacing to include this work because the shadow-to-presentation timestamp interval starts later. Its 303,552 bytes are separate from the lot budget.
 4. Choose **Gallery**, switch between Afternoon and Sunset and toggle **Indirect light**. A 4 × 2 × 3 grid collects light from floor, ceiling, wall and fixture patches. The solver caches static patch visibility, tests direct sun against building boxes and a metre-quantized vehicle box, and interpolates irradiance across the room. WebGL2 omits the first solar bounce from the grid when its flux map is active. Occlusion uses proxies, and interpolation may leak light across partitions.
 
+### Stream custom facade detail
+
+Run `node tools/pack-facade.js wall.rgba 0 wall-pages` to create 84 individually gzipped pages for facade 0 in a new directory. Use a headerless 256 × 256 RGBA8 image in linear space. Red scales the existing albedo by twice the normalized channel value and green sets roughness. The other channels are reserved. Use IDs 0 through 19. The packer averages each lower mip and wraps the one-pixel gutters around the image.
+
+In **District drive**, enable **Virtual detail** and select the files together under **Facade pages**. File names follow `id-level-x-y.rgba.gz`. Each file can occupy at most 8 KiB and must expand to exactly 4,624 bytes. The loader decodes at most two pages concurrently and checks slot ownership before uploading. While waiting or after a failed page, the procedural surface remains visible. Both backends use the existing 64-slot RGBA8 atlas. Compression saves file bytes only. Unload custom pages and scans before recording a comparable benchmark.
+
+WebGL2 and WebGPU each default to a 256 MiB material texture budget. Each model reserves the full RGBA mip chain or declared native KTX2 block payload before allocation. Pending replacements count alongside resident materials. The estimate excludes shadows, render targets, the page atlas, geometry and driver overhead. Lower the limit with the texture manager constructor when targeting smaller devices.
+
 ### Load a tiled scan
 
 The WebGPU KTX2 uploader accepts an optional async `onLevel(view, level, texture)` callback. It receives a view restricted to the mip levels already uploaded, starting with the coarsest. The callback is awaited before the next level is fetched, so a consumer can publish each view in order. The uploader owns the texture until it resolves and destroys it on failure, including callback failure. Consumers must stop using published views if the promise rejects. WebGPU glTF material preparation returns after the coarsest levels are ready and updates material bindings as finer levels arrive. Local scan views redraw when a level changes. If a later level fails, the material returns to its fallback texture. Full texture storage is allocated up front, so progressive loading reduces initial transfer and wait time but does not reduce the GPU allocation.
@@ -87,6 +95,8 @@ WebGPU uploads a 48-byte record per tile once, then sends an 80-byte camera bloc
 
 Run `node tools/smoke-reality.cjs --scan` with and without `--webgpu` using the browser setup below. The fixture switches from Table detail to Lounge to Street, checking upgrade, downgrade and eviction. Run `node tools/smoke-gpu.cjs` to check GPU and CPU selection across two views and 67 tiles.
 
+For a static tile without authored detail levels, try `{"file":"floor.glb","center":[0,0,0],"range":40,"autoLod":16}`. The grid resolution accepts 2 through 128. The loader builds one reduced index buffer by clustering connected vertices with similar normals, preserving open boundaries. Vertex positions move smoothly between 70% and 90% of the range. The renderer switches index buffers at the end of the morph. It keeps the original vertex count. Generated buffers count against the scan geometry budget. Animated models and primitives above 65,536 vertices or triangles skip generation. Inspect texture stretching and thin features on individual assets. Authored GLB replacements still switch directly.
+
 The loader selects nearest tiles within a 32 MiB encoded-file budget and decodes one at a time using the existing model importer. CPU arrays, texture expansion, pending loads and GPU allocations can exceed that figure. Limits are 4,096 unique tiles and a 1 MiB manifest. This path consumes pre-tiled scans. It does not reconstruct scans from photos or generate LODs. **Unload scan** releases the pages and re-enables standard measurements. Device loss also unloads local files.
 
 ### Reproduce a comparison
@@ -106,7 +116,7 @@ Choose **Output** independently of display size. For each row, compare the same 
 | 2560 × 1440 | 1707 × 960 |
 | 3840 × 2160 | 2560 × 1440 |
 
-A v15 comparison rejects mismatches between requested and actual internal dimensions. Record physical adapter evidence separately. SwiftShader results only check functionality.
+A v16 comparison rejects mismatches between requested and actual internal dimensions. Record physical adapter evidence separately. SwiftShader results only check functionality.
 
 Choose **Run length** and select **Measure**. A 120-frame run checks integration. The 3,600 and 18,000 frame options simulate one and five minutes respectively. Elapsed wall time depends on the device. The optional device and power mode label goes into the downloaded JSON. Avoid personal identifiers. Keep the tab visible and window size stable. The lab advances simulation by 1/60 s per frame, warms up for 12 frames, then measures the selected number of animation-frame intervals at fixed scale. Each run starts at the same scene time. The JSON includes raw intervals, median and p95 milliseconds, average FPS, browser, renderer string, software heuristic, render dimensions, camera, atmosphere and render stats. These intervals include browser scheduling and refresh limits. The renderer's last GPU timer sample is separate. WebGPU limits queued work to two submissions. Summaries include p99, worst interval, counts above 33⅓ and 50 ms, and p95 change from the first to the last 120 samples. Both windows are identical on the shortest run.
 
@@ -118,7 +128,7 @@ Record device model, OS, power mode, refresh rate, browser version, build commit
 
 ### WebGPU visibility and residency
 
-Open [District drive in the WebGPU lab](../reality.html?backend=webgpu), choose **District drive**, enable district detail and press **Play**. Start with both options off. Repeat the same camera path with each option separately, then together. The v15 report records both flags. The comparison tool requires matching settings for regression checks.
+Open [District drive in the WebGPU lab](../reality.html?backend=webgpu), choose **District drive**, enable district detail and press **Play**. Start with both options off. Repeat the same camera path with each option separately, then together. The v16 report records both flags. The comparison tool requires matching settings for regression checks.
 
 - **Depth culling** draws opaque non-instanced geometry first. A compute pass reduces its current depth into 4 × 4 and 16 × 16 maxima. The main camera can skip indirect instances behind every covered block. Near-plane intersections and objects spanning more than 48 pixels on either axis after padding bypass this test. At native 4K the hierarchy needs 2,203,200 bytes. Splitting the render pass adds work even when nothing is hidden.
 - **Texture feedback** samples one pixel in each 4 × 4 grid to request the finest eligible page, including missing pages. A 212-byte bitset covers 20 facades with 84 pages each. One asynchronous readback runs every fourth available frame. The HUD counts distinct requests, which can include overdraw and miss thin details. Projected demand still controls eligibility and fills the 64-slot cache while readback is pending.
@@ -215,3 +225,11 @@ node tools/smoke-reality.cjs --uhd --webgpu
 ```
 
 Set `CHROMIUM` for a different executable or `WILDER_URL` for a different local base URL. The checks force SwiftShader. The GPU readback check compares 64 tiles including their borders against the CPU reference with a tolerance of one 8-bit code value. It also checks previous clip coordinates for a translated triangle and rejection behind nearer depth. The same script checks WebGL2 and WebGPU temporal output against five synthetic cases with a tolerance of 0.001 in linear red. The layers checks toggle east gallery lighting, fog, tabletop reflections and traffic blur before exercising temporal playback. The lounge runs verify brightness changes when switching lights and exposure, plus load and eviction of a generated gzip-compressed GLB tile. The cinema runs compare frame pixels before and after enabling each of four effects. The UHD runs read back one frame and check pixel dimensions and variation. The default runs exercise drive playback, cancellation, WebGL context loss or WebGPU device destruction, clock restoration, district eviction and a nonblank gallery capture. They are integration checks only.
+
+### Device timing in v16
+
+With the local server and optional Playwright setup above, run `node tools/benchmark-device.cjs "Device name and power mode" webgpu 1080 120`. Use `CHROMIUM` to specify an installed browser. The runner uses normal browser settings, checks for a matching backend, rejects detected software renderers and saves a District drive JSON report. Supported heights are 1080, 1440 and 2160. Frame counts are 120, 3600 and 18000. Verify the physical adapter separately.
+
+The report includes the largest observed material payload during measured draws and the GPU timer sample count, median and p95 when available. Only completed timer results for measured draws are included. Skipped, late and invalid queries can reduce coverage. GPU timing excludes parts of loading and presentation. Use wall-clock pacing for frame budgets.
+
+Run `node tools/smoke-reality.cjs --production` with and without `--webgpu` for a software browser check of page loading, unloading and rainy pool rendering.

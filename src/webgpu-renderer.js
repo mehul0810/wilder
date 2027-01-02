@@ -1,3 +1,4 @@
+import {waterOptics} from './water-optics.js';
 import {GpuScanSelector} from './scan-projection.js';
 import {scattering} from './surface-scattering.js';
 import {DepthHierarchy,depthTest} from './gpu-occlusion.js';
@@ -56,6 +57,7 @@ struct ModelUniforms {
 @group(2) @binding(4) var emissiveMap: texture_2d<f32>;
 @group(2) @binding(5) var occlusionMap: texture_2d<f32>;
 ${virtualGPU}
+${waterOptics}
 ${gridGPU}
 ${roomGPU}
 struct VSOut {
@@ -75,7 +77,15 @@ fn vs(@location(0) position : vec3<f32>, @location(1) normal : vec3<f32>, @locat
   let rot = mat3x3f(vec3f(c,0,s),vec3f(0,1,0),vec3f(-s,0,c));
   var local = position * pose.w;
   let phase = pose.x*.13 + pose.z*.17;
-  local.x += sin(frame.weather.x*1.7+phase+position.y*.55)*max(local.y,0.)*select(obj.surface.y,0.,obj.surface.z==1.)*frame.weather.y*.12;
+  if(obj.surface.y>0. && obj.surface.z!=1. && obj.surface.x<.5){
+    let t=frame.weather.x;
+    let gust=.7+.3*sin(phase*.48+t*.62);
+    let bend=sin(t*1.7+phase+position.y*.55);
+    let flutter=sin(t*5.2+position.x*3.+phase*2.);
+    let amp=max(local.y,0.)*obj.surface.y*frame.weather.y*gust;
+    local.x+=amp*(.085*bend+.016*flutter);
+    local.z+=amp*.045*sin(t*1.3+phase);
+  }
   let wp = obj.model * vec4f(rot * local + pose.xyz, 1.);
   out.tint = tint.yzw * color;
   out.pos = frame.vp * wp;
@@ -195,10 +205,12 @@ fn fs(in : VSOut) -> @location(0) vec4<f32> {
   col=mix(col,env+lit*frame.lightColor.rgb*pow(nh,180.),coat);
   let delta = frame.eye.xyz-in.worldPos;
   if (obj.surface.x > 0.5) {
-    let wave = in.worldPos.xz * vec2f(.67,.91) + frame.weather.x * vec2f(.8,-1.2);
-    let n = normalize(vec3f(.07*sin(wave.x),1.,.06*cos(wave.y)));
-    let v = normalize(delta);
-    let fresnel = .02+.98*pow(1.-clamp(dot(n,v),0.,1.),5.);
+    let n=waterNormal(in.worldPos.xz,frame.weather.x,frame.weather.y,length(delta));
+    let v=normalize(delta);
+    let fresnel=interfaceReflectance(dot(n,v));
+    let path=max(.01,obj.surface.y)/sqrt(1.-(1.-pow(clamp(dot(n,v),0.,1.),2.))/(1.333*1.333));
+    let through=exp(-vec3f(.32,.13,.085)*path);
+    col=mix(vec3f(.014,.052,.095)*amb,col,through);
     let sky = mix(frame.skyHorizon.rgb,frame.skyZenith.rgb,max(reflect(-v,n).y,0.));
     col = mix(col,sky,select(fresnel,0.,frame.skyHorizon.w==1.))+lit*frame.lightColor.rgb*pow(max(dot(reflect(-v,n),L),0.),180.);
   }
@@ -208,6 +220,7 @@ fn fs(in : VSOut) -> @location(0) vec4<f32> {
   if(frame.skyHorizon.w==2. && obj.surface.z==6. && N.y>.995){
     return vec4f(col,.75);
   }
+  if(wet>.15 && N.y>.985 && obj.surface.x==0.){return vec4f(col,.625);}
   return vec4f(col,1.-obj.surface.x);
 }
 `;
@@ -578,7 +591,7 @@ export class WebGPURenderer {
     const probe=this.indirectLight&&scene.probe
     this.renderStats.probes=probe ? probe.count : 0
     dev.queue.writeBuffer(this.roomBuffer,0,scene.room??emptyRoom)
-    dev.queue.writeBuffer(this.probeBuffer,0,probe?probe.sample(sun.activeLightDir,sun.lightColor.map(c=>c*(this.atmosphere.sunDim??1)),true,scene.probeBlockers,scene.lamps):darkGrid)
+    dev.queue.writeBuffer(this.probeBuffer,0,probe?probe.sample(sun.activeLightDir,sun.lightColor.map(c=>c*(this.atmosphere.sunDim??1)),true,scene.probeBlockers,scene.lamps,sun.zenith):darkGrid)
     const frameData = new Float32Array(40);
     frameData.set(vp, 0);
     this.renderStats.softShadows = this.softShadows || detail?.mode === 'ultra';
@@ -592,7 +605,7 @@ export class WebGPURenderer {
         this.atmosphere.time ?? 0,
         this.atmosphere.windSpeed ?? 0,
         this.atmosphere.fogDensity ?? 0,
-        this.atmosphere.cloudCover ?? 0.4,
+        (this.atmosphere.volumetric?-1:1)*(this.atmosphere.cloudCover ?? 0.4),
       ],
       36,
     );
@@ -694,7 +707,7 @@ export class WebGPURenderer {
           : animated(e) ? -.375
           : reactive ? -.25 : 0;
         obj.data[22] = scene.virtualAtlas && e.material.facadeId!=null? -1-e.material.facadeId : surfaceMode(e.material);
-        obj.data[21] = obj.data[22] === 1 ? this.atmosphere.waterLevel ?? 0 : e.material.windAmp ?? 0;
+        obj.data[21] = e.material.water ? e.material.waterDepth ?? 1.5 : obj.data[22] === 1 ? this.atmosphere.waterLevel ?? 0 : e.material.windAmp ?? 0;
         const mat = e.material;
         const ao = mat.textures?.occlusion;
         const mr = mat.textures?.metallicRoughness;
@@ -844,7 +857,7 @@ export class WebGPURenderer {
     if (timing) this.timer.encode(enc);
     dev.queue.submit([enc.finish()]);
     if(readPages)this.feedback.collect();
-    if (timing) this.timer.collect();
+    if (timing) this.timer.collect(this.onGpuSample);
     this.renderStats.instances = candidates;
     this.renderStats.drawCalls = draws + this.renderStats.reflectionDraws + shadowDraws + (bloom ? 3 : 2) + Number(!!this.post.temporal) + this.renderStats.motionDraws;
     this.renderStats.triangles = Math.round(tris);

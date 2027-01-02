@@ -53,6 +53,22 @@ export class GpuTiles {
   }
   update(enc, cache) {
     if (!cache.changed) return 0;
+    for (const [slot, request] of cache.dirty) {
+      if (!request.pixels) continue;
+      this.device.queue.writeTexture(
+        {
+          texture: this.texture,
+          origin: [
+            (slot % columns) * pitch,
+            header + Math.floor(slot / columns) * pitch,
+          ],
+        },
+        request.pixels,
+        { bytesPerRow: pitch * 4 },
+        [pitch, pitch],
+      );
+      cache.dirty.delete(slot);
+    }
     const count = cache.dirty.size;
     if (count) {
       let offset = 0;

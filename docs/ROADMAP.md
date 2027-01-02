@@ -1,4 +1,4 @@
-# Cedar Court v15 · four-phase implementation review
+# Cedar Court v16 · four-phase implementation review
 
 [Reality Lab](../reality.html) exercises a synthetic 100 × 100 m site. The table separates working features from remaining engineering and evidence. The scene is experimental. No physical-device performance or photographic match has been established.
 
@@ -18,8 +18,8 @@
 | Priority | Available now | Remaining work |
 | --- | --- | --- |
 | 7. Backend coverage | [WebGPU comparison](../reality.html?backend=webgpu) shares the virtual detail cache, spatial probes, animation, weather state and clearcoat. | Match WebGL2 refraction, solar flux capture and particles. Test more browsers. |
-| 8. Geometry streaming | Projected error and frustum tests select procedural facade clusters. WebGPU compacts instances of up to four shared meshes. WebGL2 batches by lot. CPU selection budgets 144 KiB. Local GLB tiles stream by proximity with up to six authored detail replacements and a coarse coverage budget. Optional sphere bounds and pixel thresholds drive WebGPU detail selection with CPU fallback. | Build offline hierarchies for imported meshes and smooth transitions. |
-| 9. Texture streaming | A GPU page table maps three levels of facade detail into 64 reusable tiles. WebGPU generates procedural texels in compute and optionally prioritizes sampled pages. Missing pages fall back to coarser levels and then the base map. | Compressed file-backed tiles, filtering across levels and large asset tests. |
+| 8. Geometry streaming | Projected error and frustum tests select procedural facade clusters. WebGPU compacts instances of up to four shared meshes. WebGL2 batches by lot. CPU selection budgets 144 KiB. Local GLB tiles stream by proximity with up to six authored detail replacements and a coarse coverage budget. Optional sphere bounds and pixel thresholds drive WebGPU detail selection with CPU fallback. | Extend the generated two-level scan morph to offline hierarchies and authored replacements. |
+| 9. Texture streaming | A GPU page table maps three levels of facade detail into 64 reusable tiles. WebGPU generates procedural texels in compute and optionally prioritizes sampled pages. Missing pages fall back to coarser levels and then the base map. | Filter across levels and test large datasets. Local gzip pages now feed both backends. |
 | 10. Visibility | WebGPU compute compacts balcony posts and vegetation for indirect draws. Static building bounds enter the spatial index. WebGPU can reject occluded instances before drawing. | Measure the cost of the optional same-frame WebGPU depth hierarchy on dense scenes. |
 | 11. Resource budgets | Reports distinguish the base lot estimate, cluster payloads and detail atlas. Context recovery rebuilds each cache. | Measure CPU staging, driver padding, shadows, history and peak device memory. |
 
@@ -134,3 +134,11 @@ Run `node tools/smoke-gpu.cjs` with the [browser test setup](REALITY.md#repeatab
 ### Imported geometry selection
 
 Linux Chromium 156 with SwiftShader matched CPU detail masks for 67 synthetic tiles across two camera views. The first view requested detail for 35 tiles and the second for 12. The fixture includes six levels, a partial compute workgroup and a turn across the scene. [Local scan](REALITY.md#load-a-tiled-scan) exercises file loading and replacement separately. Hardware cost and visual transitions on large scanned assets remain unmeasured.
+
+### v16 rendering and streaming
+
+Both backends now account for material mip storage, load compressed facade files and support generated scan detail with a distance morph. The shared four-bounce lighting solver checks moving blockers between patches and probes and estimates sky visibility along five directions. It still depends on authored patch geometry.
+
+WebGPU adds 12-step cloud integration for volumetric weather, gusts and flutter for wind-enabled instances, and screen-space reflection tracing on nearly horizontal wet surfaces. Water uses matching wave slopes in shading and reflection tracing, unpolarized Fresnel reflectance at index 1.333 and absorption along an estimated refracted path. Water depth defaults to 1.5 metres and can be overridden with `material.waterDepth`. The wet reflection approximation uses an upward normal. Off-screen rays can miss, and the water path does not reconstruct submerged geometry.
+
+Physical-device profiling remains open. The [device timing procedure](REALITY.md#device-timing-in-v16) records renderer context and partial GPU timing coverage.

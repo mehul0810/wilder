@@ -24,11 +24,40 @@ fn cloudNoise(p:vec2f) -> f32 {
   return mix(mix(skyHash(b),skyHash(b+vec2f(1.,0.)),t.x),
              mix(skyHash(b+vec2f(0.,1.)),skyHash(b+1.),t.x),t.y);
 }
+// Negative weather.w selects the volume path. Absolute value is coverage.
+fn density(p:vec3f,cover:f32)->f32{
+ let h=(p.y-220.)/120.;
+ let q=(p.xz+frame.weather.x*vec2f(3.,1.2))*.004;
+ let field=.65*cloudNoise(q)+.25*cloudNoise(q*2.6+h)+.1*cloudNoise(q*6.3-2.*h);
+ return smoothstep(0.,.25,h)*(1.-smoothstep(.55,1.,h))*smoothstep(.83-.56*cover,.98-.4*cover,field);
+}
+fn volumeSky(bg:vec3f,d:vec3f,mu:f32)->vec3f{
+ let eye=frame.eye.xyz;
+ let start=max(0.,(220.-eye.y)/d.y);
+ let stepSize=((340.-eye.y)/d.y-start)/12.;
+ let phase=.6975/pow(1.3025-1.1*mu,1.5);
+ var trans=1.;
+ var sum=vec3f(0.);
+ for(var i=0;i<12;i++){
+   let p=eye+d*(start+(f32(i)+.5)*stepSize);
+   let rho=density(p,-frame.weather.w);
+   if(rho<=.001){continue;}
+   let absorbed=1.-exp(-rho*.035*stepSize);
+   let sun=exp(-1.4*density(p+40.*frame.lightDir.xyz,-frame.weather.w));
+   sum+=trans*absorbed*(frame.skyHorizon.rgb*.42+frame.lightColor.rgb*phase*sun*.22);
+   trans*=1.-absorbed;
+   if(trans<.01){break;}
+ }
+ return mix(bg,sum+bg*trans,smoothstep(.025,.16,d.y));
+}
 @fragment fn skyFS(in:SkyVertex) -> @location(0) vec4f {
   let d=normalize(in.ray);
   let mu=clamp(dot(d,frame.lightDir.xyz),0.,1.);
   var sky=mix(frame.skyHorizon.rgb,frame.skyZenith.rgb,1.-pow(1.-max(d.y,0.),3.6));
   sky+=frame.lightColor.rgb*(smoothstep(.9998,.99997,mu)*5.+.15*pow(mu,18.));
+  if(d.y>.025 && frame.weather.w < -.01 && frame.eye.y<340.){
+    sky=volumeSky(sky,d,dot(d,frame.lightDir.xyz));
+  }
   if(d.y>.02 && frame.weather.w>0.){
     let p=d.xz*2.4/(d.y+.14)+frame.weather.x*vec2f(.013,.006);
     let f=cloudNoise(p)*.62+cloudNoise(p*2.3)*.26+cloudNoise(p*5.7)*.12;

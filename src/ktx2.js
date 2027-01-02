@@ -67,7 +67,7 @@ async function payload(blob, { offset, length }) {
   return data;
 }
 
-export async function streamKTX2(gl, blob, ref, onLevel) {
+export async function streamKTX2(gl, blob, ref, onLevel, reserve) {
   const { levels, alpha, bc7 } = await describe(
     blob,
     gl.getParameter(gl.MAX_TEXTURE_SIZE),
@@ -89,6 +89,7 @@ export async function streamKTX2(gl, blob, ref, onLevel) {
       : srgb
         ? ext.COMPRESSED_SRGB8_ETC2
         : ext.COMPRESSED_RGB8_ETC2;
+  reserve?.(levels.reduce((total, l) => total + l.length, 0));
   const texture = gl.createTexture(),
     target = gl.TEXTURE_2D;
   if (!texture) throw new Error('Texture allocation failed');
@@ -124,11 +125,19 @@ export { streamKTX2 as streamETC2 };
 
 // onLevel receives a view containing only uploaded mip levels. The texture
 // remains owned by this function until completion and is destroyed on failure.
-export async function uploadGpuKTX2(device, blob, ref, onLevel) {
+export async function uploadGpuKTX2(
+  device,
+  blob,
+  ref,
+  onLevel,
+  reserve,
+  signal,
+) {
   const { levels, alpha, bc7, block } = await describe(
     blob,
     device.limits.maxTextureDimension2D,
   );
+  signal?.throwIfAborted();
   const feature = bc7 ? 'texture-compression-bc' : 'texture-compression-etc2';
   if (!device.features.has(feature))
     throw new Error('Missing WebGPU feature: ' + feature);
@@ -142,15 +151,19 @@ export async function uploadGpuKTX2(device, blob, ref, onLevel) {
     codec +
     (bc7 ? '-unorm' : 'unorm') +
     (ref.encoding === 'srgb' ? '-srgb' : '');
+  reserve?.(levels.reduce((total, l) => total + l.length, 0));
   const texture = device.createTexture({
     size: [w, h],
     mipLevelCount: levels.length,
     format,
     usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
   });
+  const cancel = () => texture.destroy();
+  signal?.addEventListener('abort', cancel, { once: true });
   try {
     for (const level of levels) {
       const data = await payload(blob, level);
+      signal?.throwIfAborted();
       // WebGPU copies use physical block extents, even for the 2x2 and 1x1 tail.
       const columns = Math.ceil(level.w / 4);
       device.queue.writeTexture(
@@ -165,11 +178,14 @@ export async function uploadGpuKTX2(device, blob, ref, onLevel) {
           mipLevelCount: levels.length - level.i,
         });
         await onLevel(view, level.i, texture);
+        signal?.throwIfAborted();
       }
     }
     return texture;
   } catch (error) {
-    texture.destroy();
+    if (!signal?.aborted) texture.destroy();
     throw error;
+  } finally {
+    signal?.removeEventListener('abort', cancel);
   }
 }

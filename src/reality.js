@@ -1,3 +1,4 @@
+import { FilePages } from './file-pages.js';
 import { ScanStream, scanTiles } from './scan-stream.js';
 import {
   width as atlasWidth,
@@ -11,7 +12,12 @@ import { Scene, GameEngine } from './engine.js';
 import { WebGL2Renderer } from './webgl2-renderer.js';
 import { asphalt, loadAsphalt } from './asphalt.js';
 import { buildSite, roadFallback } from './reference-site.js';
-import { verticalFov, luminanceError, pacingStats } from './reality-metrics.js';
+import {
+  frameStats,
+  verticalFov,
+  luminanceError,
+  pacingStats,
+} from './reality-metrics.js';
 const $ = (id) => document.getElementById(id);
 const canvas = document.querySelector('canvas'),
   controls = document.querySelector('fieldset');
@@ -90,7 +96,7 @@ function unloadScan() {
   scans?.dispose();
   scans = null;
   $('scans').value = '';
-  $('run').disabled = false;
+  $('run').disabled = !!district.tiles.source;
   $('unload').disabled = true;
   $('scanStatus').textContent = '';
   renderer.post?.invalidateHistory?.();
@@ -192,6 +198,13 @@ function draw() {
     playing || measuring,
   );
   renderer.render(scene, 0, { p95: 0 });
+  const source = district.tiles.source;
+  if (source)
+    $('pageStatus').textContent =
+      source.loaded.size +
+      ' file pages resident · ' +
+      source.failed.size +
+      ' failed';
   const { software, triangles } = renderer.renderStats;
   status.textContent = [
     renderer.name,
@@ -359,6 +372,12 @@ async function measure() {
       fallbackLots = district.fallbacks;
     resizeOutput();
     const size = [canvas.width, canvas.height];
+    const gpuTimes = [];
+    const sample = (ms) => {
+      if (Number.isFinite(ms) && ms > 0) gpuTimes.push(ms);
+    };
+    const materialBudget = (renderer.materials ?? renderer.textures)?.budget;
+    let peakMaterials = 0;
     let previousSubmission;
     for (let i = -12; i <= frames; i++) {
       if (aborted) throw Error('Measurement cancelled.');
@@ -382,7 +401,9 @@ async function measure() {
         peakBytes = Math.max(peakBytes, district.cache.bytes);
         fallbackLots = Math.max(fallbackLots, district.fallbacks);
       }
+      renderer.onGpuSample = i >= 0 ? sample : null;
       draw();
+      peakMaterials = Math.max(peakMaterials, materialBudget?.used ?? 0);
       if (renderer.temporalEnabled && !renderer.renderStats.temporal)
         throw Error('Temporal resolve unavailable. No report saved.');
       if (
@@ -416,7 +437,21 @@ async function measure() {
     if (aborted) throw Error('Measurement cancelled.');
     const stats = pacingStats(intervals);
     const report = {
-      scene: 'cedar-v15',
+      scene: 'cedar-v16',
+      gpuTiming: gpuTimes.length
+        ? {
+            samples: gpuTimes.length,
+            medianMs: frameStats(gpuTimes).medianMs,
+            p95Ms: frameStats(gpuTimes).p95Ms,
+          }
+        : null,
+      materialTextures: {
+        peakBytes: peakMaterials,
+        limitBytes: materialBudget?.limit,
+      },
+      evidence: renderer.renderStats.software
+        ? 'software'
+        : 'adapter-unverified',
       occlusion: renderer.occlusion,
       feedback: renderer.textureFeedback,
       polish: $('polish').checked,
@@ -480,6 +515,7 @@ async function measure() {
   } catch (e) {
     result.textContent = e.message;
   } finally {
+    renderer.onGpuSample = null;
     document.removeEventListener('visibilitychange', abort);
     window.removeEventListener('resize', abort);
     life = saved;
@@ -525,12 +561,23 @@ async function initializeGraphics(first) {
   }
   ready = true;
 }
+function setPages(source) {
+  district.resetDetail();
+  district.tiles.source = source;
+  $('clearPages').disabled = !source;
+  $('run').disabled = !!(scans || source);
+  $('pageStatus').textContent = '';
+  $('pages').value = '';
+  renderer.post?.invalidateHistory?.();
+  refresh();
+}
 function loseGraphics() {
   generation++;
   ready = false;
   pause();
   abortRun?.();
   controls.disabled = true;
+  setPages(null);
   unloadScan();
   renderer.observer?.disconnect();
   renderer.abandonContext?.();
@@ -575,6 +622,23 @@ async function start() {
     unloadScan();
     refresh();
   };
+  let pageFrame;
+  function redrawPages() {
+    if (!pageFrame && !playing)
+      pageFrame = requestAnimationFrame(() => {
+        pageFrame = null;
+        if (district.tiles.source) refresh();
+      });
+  }
+  $('pages').onchange = () => {
+    try {
+      if ($('pages').files.length)
+        setPages(new FilePages($('pages').files, redrawPages));
+    } catch (e) {
+      $('pageStatus').textContent = e.message;
+    }
+  };
+  $('clearPages').onclick = () => setPages(null);
   $('scans').onchange = async () => {
     const files = [...$('scans').files];
     if (!files.length) return;

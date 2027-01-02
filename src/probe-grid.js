@@ -46,13 +46,18 @@ function weights(point, normal, patches, boxes) {
 }
 export function probeGrid(center, half, patches, boxes = [], room = null) {
   const rays = patches.map((p) => weights(p.p, p.n, patches, boxes));
+  const origins = [];
+  function sampleWeights(point, normal, patches, boxes) {
+    origins.push(point);
+    return weights(point, normal, patches, boxes);
+  }
   const samples = [];
   for (let z = 0; z < 3; z++)
     for (let y = 0; y < 2; y++)
       for (let x = 0; x < 4; x++) {
         const xyz = [x / 3, y, z / 2];
         const p = center.map((v, i) => v + (xyz[i] * 2 - 1) * half[i] * 0.86);
-        samples.push(weights(p, null, patches, boxes));
+        samples.push(sampleWeights(p, null, patches, boxes));
       }
   // Six cosine-weighted hemispheres at the local room center. Reuse
   // cached visibility and the same transport solve as the diffuse grid.
@@ -60,7 +65,7 @@ export function probeGrid(center, half, patches, boxes = [], room = null) {
     for (let face = 0; face < 6; face++) {
       const axis = [0, 0, 0];
       axis[face >> 1] = face % 2 ? -1 : 1;
-      samples.push(weights(room.center, axis, patches, boxes));
+      samples.push(sampleWeights(room.center, axis, patches, boxes));
     }
     // A separate interpolation cell keeps the rear partition between
     // probes rather than mixing the unlit back room into the lounge.
@@ -68,7 +73,7 @@ export function probeGrid(center, half, patches, boxes = [], room = null) {
       const point = room.center.map(
         (v, k) => v + room.half[k] * (i & (1 << k) ? 0.8 : -0.8),
       );
-      samples.push(weights(point, null, patches, boxes));
+      samples.push(sampleWeights(point, null, patches, boxes));
     }
   }
   const cells = room?.cells ?? [];
@@ -88,7 +93,7 @@ export function probeGrid(center, half, patches, boxes = [], room = null) {
       const point = cell.center.map(
         (v, k) => v + cell.half[k] * (corner & (1 << k) ? 0.8 : -0.8),
       );
-      samples.push(weights(point, null, patches, boxes));
+      samples.push(sampleWeights(point, null, patches, boxes));
     }
   }
   data.set(center);
@@ -98,20 +103,65 @@ export function probeGrid(center, half, patches, boxes = [], room = null) {
     data,
     count: (room ? 32 : 24) + 8 * cells.length,
     solves: 0,
-    sample(light, color, firstBounce = true, occluders = [], lamps = true) {
+    sample(
+      light,
+      color,
+      firstBounce = true,
+      occluders = [],
+      lamps = true,
+      sky = [0, 0, 0],
+    ) {
       const signature = JSON.stringify([
         light,
         color,
         firstBounce,
         occluders,
         lamps,
+        sky,
       ]);
       if (signature === key) return data;
       key = signature;
       this.solves++;
       data.fill(0, 8, 56 * 4);
+      // Mask cached links without redistributing blocked energy.
+      const mask = (rows, points) =>
+        occluders.length
+          ? rows.map((row, i) =>
+              row.map((w, j) =>
+                w &&
+                occluded(points[i], delta(points[i], patches[j].p), occluders)
+                  ? 0
+                  : w,
+              ),
+            )
+          : rows;
+      const links = mask(
+        rays,
+        patches.map((p) => p.p),
+      );
+      const receivers = mask(samples, origins);
       const ray = light.map((v) => v * 100);
-      let outgoing = patches.map((p) => {
+      const skyFlux = patches.map((p) => {
+        const dirs = [
+          [0, 1, 0],
+          [0.8, 0.6, 0],
+          [-0.8, 0.6, 0],
+          [0, 0.6, 0.8],
+          [0, 0.6, -0.8],
+        ];
+        const visibility =
+          dirs.reduce((sum, dir) => {
+            const ray = dir.map((v) => v * 100);
+            return (
+              sum +
+              (occluded(p.p, ray, boxes) || occluded(p.p, ray, occluders)
+                ? 0
+                : Math.max(0, dot(p.n, dir)))
+            );
+          }, 0) / dirs.length;
+        return sky.map((c, k) => c * visibility * p.color[k]);
+      });
+      let outgoing = patches.map((p, index) => {
         const direct =
           occluded(p.p, ray, boxes) || occluded(p.p, ray, occluders)
             ? 0
@@ -119,12 +169,13 @@ export function probeGrid(center, half, patches, boxes = [], room = null) {
         return p.color.map(
           (c, k) =>
             c * direct * color[k] +
+            skyFlux[index][k] +
             (!p.disk || lamps ? (p.emission?.[k] ?? 0) : 0),
         );
       });
       for (let bounce = 1; bounce <= 4; bounce++) {
         for (let i = 0; i < samples.length; i++) {
-          samples[i].forEach((w, j) => {
+          receivers[i].forEach((w, j) => {
             if (!w) return;
             // The fragment shader already evaluates the disks directly.
             // Keep other emitters when the flux map supplies the solar bounce.
@@ -134,7 +185,7 @@ export function probeGrid(center, half, patches, boxes = [], room = null) {
                 (bounce === 1 && patches[j].disk
                   ? 0
                   : bounce === 1 && (i < 24 || i >= 30) && !firstBounce
-                    ? (patches[j].emission?.[k] ?? 0)
+                    ? skyFlux[j][k] + (patches[j].emission?.[k] ?? 0)
                     : outgoing[j][k]);
           });
         }
@@ -142,7 +193,7 @@ export function probeGrid(center, half, patches, boxes = [], room = null) {
           outgoing = patches.map((p, i) =>
             p.color.map(
               (c, k) =>
-                c * rays[i].reduce((s, w, j) => s + w * outgoing[j][k], 0),
+                c * links[i].reduce((s, w, j) => s + w * outgoing[j][k], 0),
             ),
           );
       }
