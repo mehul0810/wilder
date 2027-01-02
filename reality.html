@@ -77,6 +77,17 @@
               <option value="up">Temporal 1.5×</option>
             </select></label
           >
+          <label
+            >Exposure
+            <select id="ev">
+              <option value="-2">−2 EV</option>
+              <option value="-1">−1 EV</option>
+              <option value="0" selected>0 EV</option>
+              <option value="1">+1 EV</option>
+              <option value="2">+2 EV</option>
+            </select>
+          </label>
+          <label><input type="checkbox" id="uhd" /> Native 4K</label>
           <label><input type="checkbox" id="city" checked />District</label>
           <label
             ><input type="checkbox" id="detail" checked />Virtual detail</label
@@ -108,6 +119,14 @@
             />
           </label>
           <button id="run">Measure</button>
+        </div>
+        <div>
+          <label
+            >Local scan
+            <input id="scans" type="file" accept=".json,.glb" multiple />
+          </label>
+          <button id="unload" disabled>Unload scan</button>
+          <output id="scanStatus"></output>
         </div>
         <div>
           <label

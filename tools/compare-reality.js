@@ -20,16 +20,27 @@ function readRun(path) {
     intervals,
   } = report;
   const { gpu, software, shadowSize, hdr } = renderer;
-  const lounge = scene === 'cedar-v8';
+  const calibrated = scene === 'cedar-v9';
+  const lounge = calibrated || scene === 'cedar-v8';
   const virtual = lounge || scene === 'cedar-v7';
   const sustained = virtual || scene === 'cedar-v6';
   const current = sustained || scene === 'cedar-v5';
   const gl = backend === 'webgl2';
   if (
+    (calibrated &&
+      (typeof report.native4K !== 'boolean' ||
+        ![-2, -1, 0, 1, 2].includes(sky?.compensationEV) ||
+        (report.native4K &&
+          (size?.[0] !== 3840 ||
+            size?.[1] !== 2160 ||
+            report.resolve !== 'off' ||
+            (gl &&
+              (renderer.internalSize?.[0] !== 3840 ||
+                renderer.internalSize?.[1] !== 2160)))))) ||
     (lounge && typeof report.lamps !== 'boolean') ||
     (virtual &&
       (typeof report.detail?.enabled !== 'boolean' ||
-        ![0, 24].includes(report.detail.probes) ||
+        ![0, calibrated ? 32 : 24].includes(report.detail.probes) ||
         report.detail.probes !== renderer.probes ||
         ![
           'peakClusters',
@@ -81,6 +92,7 @@ function readRun(path) {
       'cedar-v6',
       'cedar-v7',
       'cedar-v8',
+      'cedar-v9',
     ].includes(scene) ||
     (scene !== 'cedar-v1' && typeof report.planarWater !== 'boolean') ||
     ((current || scene === 'cedar-v4') &&
@@ -105,6 +117,7 @@ function readRun(path) {
   }
   return {
     context: {
+      ...(calibrated ? { native4K: report.native4K } : {}),
       ...(lounge ? { lamps: report.lamps } : {}),
       ...(virtual ? { detail: report.detail } : {}),
       ...(sustained

@@ -132,7 +132,9 @@ test('grid caches diffuse transport and accounts for blockers and emission', () 
   );
   const indoor = pavilionGrid();
   const dark = indoor.sample(sun, [0, 0, 0], false).slice(8);
-  assert.equal(dark.length, 24 * 4);
+  assert.equal(dark.length, 38 * 4);
+  assert.ok(dark.slice(120).some((v) => v > 0));
+  assert.ok(dark.slice(96, 120).some((v) => v > 0));
   assert.ok(dark.every((v) => Number.isFinite(v) && v >= 0));
   // The walnut partition now separates the back row from the lounge.
   // At z=-6 the west side still receives more light than the east.

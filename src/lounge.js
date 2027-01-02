@@ -1,7 +1,12 @@
 import { localBounds } from './frustum.js';
 import { finishMesh } from './finish-mesh.js';
 import { siteGeometry } from './site-geometry.js';
-import { ceilingLights, lightRoom } from './interior-light.js';
+import {
+  ceilingLights,
+  lightRoom,
+  loungeCenter,
+  loungeHalf,
+} from './interior-light.js';
 
 export function furnish(scene) {
   const { cushion, turn, surface, flush } = finishMesh(scene);
@@ -273,8 +278,7 @@ export function furnish(scene) {
     { position: [-0.49, 0.852, -4.55], half: [0.24, 0.072, 0.16] },
     { position: [0.1, 1.05, -6.88], half: [2.3, 0.44, 0.16] },
   ];
-  const pack = (lights) =>
-    lightRoom([0.85, 1.81, -4.61], [3.79, 1.515, 3.03], lights, boxes);
+  const pack = (lights) => lightRoom(loungeCenter, loungeHalf, lights, boxes);
   const on = pack(ceilingLights),
     off = pack([]);
   scene.setLamps = (enabled) => {

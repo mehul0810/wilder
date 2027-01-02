@@ -99,6 +99,17 @@ vec3 glazing(vec3 p, vec3 n, vec3 v, vec3 tint, vec3 base) {
     if(any(lessThan(q.xy,vec2(0.)))||any(greaterThan(q.xy,vec2(1.))))break;
     float gap=(q.z-textureLod(opaqueDepth,q.xy,0.).r)*clip.w*clip.w*4.;
     if(gap>0. && gap<.09+.06*t){
+      // Refine only a candidate hit, keeping misses at the original cost.
+      float lo=.055*(t-1.)*(t-1.), hi=.055*t*t;
+      for(int j=0;j<4;j++){
+        float mid=(lo+hi)*.5;
+        vec4 c=opticsVP*vec4(p+r*mid,1.);
+        vec3 uvz=c.xyz/c.w*.5+.5;
+        if(uvz.z>textureLod(opaqueDepth,uvz.xy,0.).r){
+          hi=mid;
+          q=uvz;
+        }else lo=mid;
+      }
       vec2 edge=min(q.xy,1.-q.xy);
       reflected=mix(reflected,textureLod(opaqueColor,q.xy,0.).rgb,smoothstep(0.,.07,min(edge.x,edge.y)));
       break;

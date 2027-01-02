@@ -1,3 +1,4 @@
+import { exposureScale } from './camera-response.js';
 import { finishShader, surfaceMode } from './surface-detail.js';
 import {roomGL,emptyRoom} from './interior-light.js'
 import {virtualGL,width as atlasWidth,height as atlasHeight} from './virtual-texture.js'
@@ -542,11 +543,11 @@ void main() {
   vec3 color = shadeEx(N, V, L, effLightColor, albedo, metal, rough, sh, ao, uFoliageWrap) + emission;
   vec3 indirect = useBounce ? incidentBounce(N) * ao : bounced * .35;
   if(indoor)color+=diskLighting(worldPosition,N,V,albedo,rough,metal);
-  color+=probeLighting(worldPosition)*ao*albedo*(1.-metal)/PI;
+  color+=(indoor ? roomDiffuse(worldPosition) : probeLighting(worldPosition))*ao*albedo*(1.-metal)/PI;
   float rim=pow(1.-clamp(dot(N,V),0.,1.),5.);
   if(optics.w>0.){
     float coat=optics.w*(.04+.96*rim);
-    color=mix(color,radiance(reflect(-V,N),0.)+effLightColor*sh*pow(max(dot(N,normalize(V+L)),0.),220.)*6.,coat);
+    color=mix(color,roomRadiance(worldPosition,reflect(-V,N),0.,radiance(reflect(-V,N),0.))+effLightColor*sh*pow(max(dot(N,normalize(V+L)),0.),220.)*6.,coat);
   }
   color+=albedo*(fabric.x*rim+fabric.z*max(0.,dot(-N,L))*.28)*effLightColor;
   if(optics.x>0.)color=glazing(worldPosition,N,V,albedo,color);
@@ -1170,7 +1171,7 @@ export class WebGL2Renderer {
     const irradiance=probe?probe.sample(sun.activeLightDir,sun.lightColor.map(c=>c*(this.atmosphere.sunDim??1)),!flux,scene.probeBlockers,scene.lamps):darkGrid
     gl.uniform4fv(this.locations['room[0]'],scene.room??emptyRoom)
     gl.uniform4fv(this.locations['probes[0]'],irradiance)
-    this.renderStats.probes=probe?24:0
+    this.renderStats.probes=probe ? probe.count : 0
     gl.uniform1i(this.locations.softShadows, this.renderStats.softShadows ? 1 : 0);
     gl.uniform2f(this.locations.shadowSpan, 2 * nearExtent, 2 * nearDepth);
     if (flux) gl.uniformMatrix4fv(this.locations.lightToWorld, false, invertMat4(lightVP0));
@@ -1540,7 +1541,7 @@ export class WebGL2Renderer {
         : 0.0;
 
     const bloomActive = this.detailController ? detail.bloomEnabled && this.bloomEnabled : this.bloomEnabled;
-    const exposure = (this.atmosphere.exposure ?? 1.0) * sun.exposure;
+    const exposure = exposureScale(sun, this.atmosphere);
     this.post.compose({
       vp: viewProjection, inverse: invViewProj,
       exposure,

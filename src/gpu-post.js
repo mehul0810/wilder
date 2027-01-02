@@ -29,15 +29,29 @@ fn reflectWater(uv:vec2f,base:vec3f)->vec3f{
   for(var i=1;i<=16;i++){
     let p=camera.vp*vec4f(origin+dir*(.36*f32(i*i)),1.);
     if(p.w<=0.){break;}
-    let hit=p.xy/p.w*vec2f(.5,-.5)+.5;
+    var hit=p.xy/p.w*vec2f(.5,-.5)+.5;
     let edge=min(hit,1.-hit);
     if(min(edge.x,edge.y)<=0.){break;}
-    let pixel=vec2i(hit*size);
+    var pixel=vec2i(hit*size);
     let gap=p.w-distanceAt(pixel);
     if(gap>=0. && gap<.75*f32(i)){
+      var lo=.36*f32((i-1)*(i-1));
+      var hi=.36*f32(i*i);
+      for(var j=0;j<4;j++){
+        let mid=(lo+hi)*.5;
+        let c=camera.vp*vec4f(origin+dir*mid,1.);
+        let uvMid=c.xy/c.w*vec2f(.5,-.5)+.5;
+        let candidate=vec2i(uvMid*size);
+        if(c.w>=distanceAt(candidate)){
+          hi=mid;
+          pixel=candidate;
+          hit=uvMid;
+        }else{lo=mid;}
+      }
       let sampleColor=textureLoad(scene,pixel,0);
       if(sampleColor.a>.5){
-        let weight=smoothstep(0.,.08,min(edge.x,edge.y))*fresnel;
+        let border=min(hit,1.-hit);
+        let weight=smoothstep(0.,.08,min(border.x,border.y))*fresnel;
         return mix(base,sampleColor.rgb,weight);
       }
     }
@@ -72,8 +86,13 @@ struct Quad { @builtin(position) p:vec4f, @location(0) uv:vec2f }
     c+=sum*(options.y/16.);
   }
   c=clamp(c*options.x,vec3f(0.),vec3f(1000.));
-  let mapped=(c*(2.51*c+.03))/(c*(2.43*c+.59)+.14);
-  return vec4f(pow(clamp(mapped,vec3f(0.),vec3f(1.)),vec3f(1./2.2)),1.);
+  var mapped=clamp((c*(2.51*c+.03))/(c*(2.43*c+.59)+.14),vec3f(0.),vec3f(1.));
+  let centered=q.uv-.5;
+  mapped *= clamp(1.-dot(centered,centered)*.24,.74,1.);
+  let luma=dot(mapped,vec3f(.299,.587,.114));
+  mapped=clamp(mix(vec3f(luma),mapped,1.06),vec3f(0.),vec3f(1.));
+  let srgb=select(12.92*mapped,1.055*pow(mapped,vec3f(1./2.4))-.055,mapped>=vec3f(.0031308));
+  return vec4f(srgb,1.);
 }`;
 
 export class GpuPost {

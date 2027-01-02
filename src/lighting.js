@@ -45,7 +45,8 @@ vec3 shadeEx(vec3 N, vec3 V, vec3 L, vec3 lightColor, vec3 albedo, float metal, 
   vec3 specWeight = clamp(f0 * ab.x + ab.y, 0.0, 1.0);
   float ambientScale = 0.62 * ao;
   vec3 envDiffuse = (1.0 - specWeight) * diffuse * radiance(N, 6.0) * ambientScale;
-  vec3 envSpec = specWeight * radiance(reflect(-V, N), rough * 5.0) * (0.72 + 0.28 * ao);
+  vec3 R = reflect(-V,N);
+  vec3 envSpec = specWeight * roomRadiance(worldPosition,R,rough,radiance(R,rough*5.)) * (0.72 + 0.28 * ao);
   return direct + envDiffuse + envSpec;
 }
 

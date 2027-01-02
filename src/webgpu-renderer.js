@@ -1,3 +1,4 @@
+import { exposureScale } from './camera-response.js';
 import { finishShader, surfaceMode } from './surface-detail.js';
 import {roomGPU,emptyRoom} from './interior-light.js'
 import {virtualGPU,width as atlasWidth,height as atlasHeight} from './virtual-texture.js'
@@ -145,11 +146,13 @@ fn fs(in : VSOut) -> @location(0) vec4<f32> {
   let F=f0+(1.-f0)*pow(1.-clamp(dot(V,H),0.,1.),5.);
   let diffuse=(1.-F)*albedo*(1.-mr.y);
   let reflected=reflect(-V,N);
-  let env=mix(frame.skyHorizon.rgb,frame.skyZenith.rgb,max(reflected.y,0.));
+  let env=roomRadiance(in.worldPos,reflected,mr.x,mix(frame.skyHorizon.rgb,frame.skyZenith.rgb,max(reflected.y,0.)));
   let lit=sunlight(in.worldPos,ndl);
   var col=diffuse*amb*ao+f0*mix(env,amb,mr.x)*(.72+.28*ao)+lit*(diffuse/3.14159+D*G*F)*frame.lightColor.rgb*ndl+emission;
   if(indoor){col+=diskLighting(in.worldPos,N,V,albedo,mr.x,mr.y);}
-  col+=probeLighting(in.worldPos)*ao*albedo*(1.-mr.y)/3.14159;
+  var irradiance:vec3f;
+  if(indoor){irradiance=roomDiffuse(in.worldPos);}else{irradiance=probeLighting(in.worldPos);}
+  col+=irradiance*ao*albedo*(1.-mr.y)/3.14159;
   let coat=obj.emission.w*(.04+.96*pow(1.-min(nv,1.),5.));
   col=mix(col,env+lit*frame.lightColor.rgb*pow(nh,180.),coat);
   if (obj.surface.z == 1.) {
@@ -495,7 +498,7 @@ export class WebGPURenderer {
     );
     this.bindAtlas(scene.virtualAtlas)
     const probe=this.indirectLight&&scene.probe
-    this.renderStats.probes=probe?24:0
+    this.renderStats.probes=probe ? probe.count : 0
     dev.queue.writeBuffer(this.roomBuffer,0,scene.room??emptyRoom)
     dev.queue.writeBuffer(this.probeBuffer,0,probe?probe.sample(sun.activeLightDir,sun.lightColor.map(c=>c*(this.atmosphere.sunDim??1)),true,scene.probeBlockers,scene.lamps):darkGrid)
     const frameData = new Float32Array(40);
@@ -594,7 +597,7 @@ export class WebGPURenderer {
       if (obj.frame !== frameData) {
         obj.frame = frameData;
         obj.data.set(model);
-        obj.data.set(e.material.baseColorFactor ?? [0.6, 0.6, 0.6, 1], 16);
+        obj.data.set(e.material.baseColorFactor ?? [1, 1, 1, 1], 16);
         obj.data[20] = e.material.water ? 1 : 0;
         obj.data[22] = scene.virtualAtlas && e.material.facadeId!=null? -1-e.material.facadeId : surfaceMode(e.material);
         obj.data[21] = e.material.windAmp ?? 0;
@@ -706,7 +709,7 @@ export class WebGPURenderer {
     this.post.compose(
       enc,
       this.context.getCurrentTexture().createView(),
-      sun.exposure * (this.atmosphere.exposure ?? 1),
+      exposureScale(sun, this.atmosphere),
       bloom,
       timing,
       this.renderStats.reflections ? near : 0,

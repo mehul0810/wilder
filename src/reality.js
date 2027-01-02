@@ -1,3 +1,4 @@
+import { ScanStream, scanTiles } from './scan-stream.js';
 import {
   width as atlasWidth,
   height as atlasHeight,
@@ -82,6 +83,16 @@ let time = 0,
 const photo = $('photo'),
   status = $('status'),
   result = $('result');
+let scans;
+function unloadScan() {
+  scans?.dispose();
+  scans = null;
+  $('scans').value = '';
+  $('run').disabled = false;
+  $('unload').disabled = true;
+  $('scanStatus').textContent = '';
+  renderer.post?.invalidateHistory?.();
+}
 function draw() {
   const [position, target, mm] = views[$('view').selectedIndex];
   Object.assign(camera, { position, target, mm, fov: verticalFov(mm) });
@@ -95,6 +106,15 @@ function draw() {
     const { position, target } = districtCamera(time);
     Object.assign(camera, { position, target });
   }
+  if (scans) {
+    scans.update(camera.position);
+    $('scanStatus').textContent =
+      scans.pages.size +
+      ' scan tiles · ' +
+      (scans.bytes / 1048576).toFixed(1) +
+      ' MiB encoded ' +
+      (scans.error ?? '');
+  }
   const weather = $('weather').value;
   if (Math.round(time / step) < life.tick) life = initialLife();
   while (life.tick < Math.round(time / step)) advanceLife(life, weather);
@@ -103,10 +123,9 @@ function draw() {
     snowDepth: life.snow,
     volumetric: weather !== 'clear',
   });
-  renderer.temporalEnabled = $('resolve').value !== 'off';
-  renderer.temporalScale = $('resolve').value === 'up' ? 2 / 3 : 1;
   sky.hour = [15.7, 8.4, 17.45][$('light').selectedIndex];
   sky.time = time;
+  sky.compensationEV = Number($('ev').value);
   pose(time, life);
   road.material = $('asphalt').checked ? asphalt : roadFallback;
   road.bounceColor = road.material === asphalt ? [0.11, 0.11, 0.1] : null;
@@ -166,9 +185,15 @@ function draw() {
     software ? 'Software renderer' : 'Hardware unverified',
   ].join('  ·  ');
 }
+function resizeOutput() {
+  renderer.quality.native4K = $('uhd').checked;
+  renderer.temporalScale = $('resolve').value === 'up' ? 2 / 3 : 1;
+  renderer.temporalEnabled = $('resolve').value !== 'off';
+  renderer.resize();
+}
 function refresh() {
   if (!ready || playing || measuring) return;
-  renderer.resize();
+  resizeOutput();
   draw();
   if (photo.hidden) return;
   const sample = document.createElement('canvas');
@@ -264,7 +289,7 @@ async function measure() {
       peakTiles = 0;
     let peakBytes = district.cache.bytes,
       fallbackLots = district.fallbacks;
-    renderer.resize();
+    resizeOutput();
     const size = [canvas.width, canvas.height];
     let previousSubmission;
     for (let i = -12; i <= frames; i++) {
@@ -290,6 +315,15 @@ async function measure() {
         fallbackLots = Math.max(fallbackLots, district.fallbacks);
       }
       draw();
+      if (
+        $('uhd').checked &&
+        (size[0] !== 3840 ||
+          size[1] !== 2160 ||
+          (!gpu &&
+            (renderer.renderStats.internalSize?.[0] !== 3840 ||
+              renderer.renderStats.internalSize?.[1] !== 2160)))
+      )
+        throw Error('Native 4K target unavailable. No report saved.');
       peakClusters = Math.max(peakClusters, district.geometry.pages.size);
       peakGeometryBytes = Math.max(peakGeometryBytes, district.geometry.bytes);
       peakTiles = Math.max(peakTiles, district.tiles.slots.size);
@@ -313,7 +347,8 @@ async function measure() {
     if (aborted) throw Error('Measurement cancelled.');
     const stats = pacingStats(intervals);
     const report = {
-      scene: 'cedar-v8',
+      scene: 'cedar-v9',
+      native4K: $('uhd').checked,
       lamps: scene.lamps,
       detail: {
         enabled: $('detail').checked,
@@ -422,6 +457,7 @@ function loseGraphics() {
   pause();
   abortRun?.();
   controls.disabled = true;
+  unloadScan();
   renderer.observer?.disconnect();
   renderer.abandonContext?.();
   status.textContent = 'Graphics connection lost. Waiting for recovery…';
@@ -462,7 +498,43 @@ async function start() {
   }
   await initializeGraphics(true);
 
-  $('lamps').onchange =
+  $('unload').onclick = () => {
+    unloadScan();
+    refresh();
+  };
+  $('scans').onchange = async () => {
+    const files = [...$('scans').files];
+    if (!files.length) return;
+    const epoch = generation;
+    pause();
+    controls.disabled = true;
+    try {
+      const tiles = await scanTiles(files);
+      if (epoch !== generation) return;
+      const stream = new ScanStream(scene, renderer, tiles, () => {
+        renderer.post?.invalidateHistory?.();
+        refresh();
+      });
+      unloadScan();
+      scans = stream;
+      $('run').disabled = true;
+      $('unload').disabled = false;
+      refresh();
+    } catch (e) {
+      $('scanStatus').textContent = e.message;
+    } finally {
+      if (epoch === generation) controls.disabled = false;
+    }
+  };
+  $('uhd').onchange = () => {
+    pause();
+    if ($('uhd').checked) $('resolve').value = 'off';
+    $('resolve').disabled = gpu || $('uhd').checked;
+    renderer.post?.invalidateHistory?.();
+    refresh();
+  };
+  $('ev').onchange =
+    $('lamps').onchange =
     $('detail').onchange =
     $('resolve').onchange =
     $('asphalt').onchange =

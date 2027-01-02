@@ -59,18 +59,47 @@ async function main() {
     };
     await ready();
     assert.match(await page.innerText('#status'), /20 lots/);
+    if (process.argv.includes('--uhd')) {
+      await page.selectOption('#view', 'Lounge');
+      await ready();
+      const frame = await page.evaluate(async () => {
+        document.querySelector('#uhd').click();
+        const canvas = document.querySelector('canvas');
+        const image = await createImageBitmap(
+          await new Promise((resolve) => canvas.toBlob(resolve)),
+        );
+        const small = new OffscreenCanvas(80, 45);
+        const context = small.getContext('2d');
+        context.drawImage(image, 0, 0, 80, 45);
+        const colors = new Set(context.getImageData(0, 0, 80, 45).data).size;
+        const result = { width: image.width, height: image.height, colors };
+        image.close();
+        return result;
+      });
+      console.log(frame);
+      assert.equal(frame.width, 3840);
+      assert.equal(frame.height, 2160);
+      assert.ok(frame.colors > 32);
+      assert.ok(await page.isDisabled('#resolve'));
+      assert.deepEqual(errors, []);
+      return;
+    }
     if (process.argv.includes('--lounge')) {
       for (const view of ['Lounge', 'Table detail']) {
         await page.selectOption('#view', view);
         await ready();
-        const [off, on] = await page.evaluate(async () => {
+        const [off, on, stoppedDown] = await page.evaluate(async () => {
           const canvas = document.querySelector('canvas');
           const out = document.createElement('canvas');
           out.width = 100;
           out.height = 60;
           const ctx = out.getContext('2d', { willReadFrequently: true });
-          async function brightness() {
-            document.querySelector('#lamps').click();
+          async function brightness(dim = false) {
+            if (dim) {
+              const ev = document.querySelector('#ev');
+              ev.value = '-1';
+              ev.dispatchEvent(new Event('change'));
+            } else document.querySelector('#lamps').click();
             const frame = await createImageBitmap(
               await new Promise((resolve) => canvas.toBlob(resolve)),
             );
@@ -86,14 +115,71 @@ async function main() {
                 0.0722 * pixels[i + 2];
             return (sum * 4) / pixels.length;
           }
-          return [await brightness(), await brightness()];
+          return [
+            await brightness(),
+            await brightness(),
+            await brightness(true),
+          ];
         });
-        console.log(view, { off, on });
+        console.log(view, { off, on, stoppedDown });
+        assert.ok(stoppedDown < on - 3, 'Exposure did not decrease');
+        await page.selectOption('#ev', '0');
         assert.ok(
           off > 0 && on > off + 3,
           'Expected brighter surfaces in ' + view,
         );
       }
+      // Generate a minimal embedded triangle and exercise the file picker,
+      // worker decode, GPU preparation, camera eviction and teardown.
+      const mesh = Buffer.from(
+        new Float32Array([0, 1, -4, 0.1, 1, -4, 0, 1.1, -4]).buffer,
+      );
+      const json = JSON.stringify({
+        asset: { version: '2.0' },
+        buffers: [{ byteLength: mesh.length }],
+        bufferViews: [{ buffer: 0, byteLength: mesh.length }],
+        accessors: [
+          { bufferView: 0, componentType: 5126, count: 3, type: 'VEC3' },
+        ],
+        meshes: [{ primitives: [{ attributes: { POSITION: 0 } }] }],
+        nodes: [{ mesh: 0 }],
+        scenes: [{ nodes: [0] }],
+        scene: 0,
+      });
+      const padded = Buffer.from(json.padEnd(Math.ceil(json.length / 4) * 4));
+      const words = (...values) => Buffer.from(new Uint32Array(values).buffer);
+      const glb = Buffer.concat([
+        words(
+          0x46546c67,
+          2,
+          28 + padded.length + mesh.length,
+          padded.length,
+          0x4e4f534a,
+        ),
+        padded,
+        words(mesh.length, 0x004e4942),
+        mesh,
+      ]);
+      const manifest = JSON.stringify({
+        tiles: [{ file: 'tiny.glb', center: [0, 1, -4], range: 5 }],
+      });
+      await page.setInputFiles('#scans', [
+        {
+          name: 'tiles.json',
+          mimeType: 'application/json',
+          buffer: Buffer.from(manifest),
+        },
+        { name: 'tiny.glb', mimeType: 'model/gltf-binary', buffer: glb },
+      ]);
+      await page.waitForFunction(() =>
+        document.querySelector('#scanStatus').textContent.startsWith('1 scan'),
+      );
+      assert.ok(await page.isDisabled('#run'));
+      await page.selectOption('#view', 'Street');
+      await ready();
+      assert.match(await page.innerText('#scanStatus'), /^0 scan/);
+      await page.click('#unload');
+      assert.ok(await page.isEnabled('#run'));
       assert.deepEqual(errors, []);
       return;
     }
@@ -102,7 +188,7 @@ async function main() {
     await ready();
     assert.match(
       await page.innerText('#status'),
-      /[1-9]\d* clusters · [1-9]\d* tiles · 24 probes/,
+      /[1-9]\d* clusters · [1-9]\d* tiles · 32 probes/,
     );
     await page.uncheck('#detail');
     assert.match(await page.innerText('#status'), /0 clusters · 0 tiles/);

@@ -35,6 +35,8 @@ export function lightRoom(center, half, lights, boxes) {
   });
   return data;
 }
+export const loungeCenter = [0.85, 1.81, -4.61];
+export const loungeHalf = [3.79, 1.515, 3.03];
 export const ceilingLights = [-1.5, 0.1, 1.7].map((x) => ({
   position: [x, 2.63, -5],
   radius: 0.265,
@@ -48,6 +50,23 @@ export const roomGL = `
 uniform vec4 room[30];
 bool sheltered(vec3 p){
  return room[1].x>0.&&all(lessThan(abs(p-room[0].xyz),room[1].xyz));
+}
+// Intersect the reflected ray with the room envelope, then sample the
+// directional probe from its center. Rough surfaces approach the face mean.
+vec3 roomRadiance(vec3 p,vec3 r,float rough,vec3 fallback){
+ if(!sheltered(p)||probes[1].x<=0.)return fallback;
+ vec3 local=p-room[0].xyz;
+ vec3 t=(room[1].xyz-sign(r)*local)/max(abs(r),vec3(.00001));
+ vec3 d=normalize(local+r*min(t.x,min(t.y,t.z)));
+ vec3 w=mix(d*d,vec3(1./3.),rough*rough);
+ vec3 result=probes[d.x>=0.?26:27].rgb*w.x+probes[d.y>=0.?28:29].rgb*w.y+probes[d.z>=0.?30:31].rgb*w.z;
+ return mix(fallback,result,.8);
+}
+vec3 roomDiffuse(vec3 p){
+ vec3 f=clamp((p-room[0].xyz)/room[1].xyz*.625+.5,0.,1.);
+ vec3 low=mix(mix(probes[32],probes[33],f.x),mix(probes[34],probes[35],f.x),f.y).rgb;
+ vec3 high=mix(mix(probes[36],probes[37],f.x),mix(probes[38],probes[39],f.x),f.y).rgb;
+ return mix(low,high,f.z);
 }
 float contact(vec3 p,vec3 n){
  float a=1.;
@@ -97,6 +116,21 @@ export const roomGPU = `
 @group(0) @binding(3) var<uniform> room:array<vec4f,30>;
 fn sheltered(p:vec3f)->bool{
  return room[1].x>0.&&all(abs(p-room[0].xyz)<room[1].xyz);
+}
+fn roomRadiance(p:vec3f,r:vec3f,rough:f32,fallback:vec3f)->vec3f{
+ if(!sheltered(p)||probes[1].x<=0.){return fallback;}
+ let local=p-room[0].xyz;
+ let t=(room[1].xyz-sign(r)*local)/max(abs(r),vec3f(.00001));
+ let d=normalize(local+r*min(t.x,min(t.y,t.z)));
+ let w=mix(d*d,vec3f(1./3.),rough*rough);
+ let result=probes[select(27,26,d.x>=0.)].rgb*w.x+probes[select(29,28,d.y>=0.)].rgb*w.y+probes[select(31,30,d.z>=0.)].rgb*w.z;
+ return mix(fallback,result,.8);
+}
+fn roomDiffuse(p:vec3f)->vec3f{
+ let f=clamp((p-room[0].xyz)/room[1].xyz*.625+.5,vec3f(0.),vec3f(1.));
+ let low=mix(mix(probes[32],probes[33],f.x),mix(probes[34],probes[35],f.x),f.y).rgb;
+ let high=mix(mix(probes[36],probes[37],f.x),mix(probes[38],probes[39],f.x),f.y).rgb;
+ return mix(low,high,f.z);
 }
 fn contact(p:vec3f,n:vec3f)->f32{
  var a:f32=1.;

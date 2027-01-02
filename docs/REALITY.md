@@ -1,6 +1,6 @@
 # Wilder Reality Lab
 
-## Cedar Court v8
+## Cedar Court v9
 
 Serve the repository over HTTP and open [reality.html](../reality.html). One scene unit is one metre. The site spans −50 to +50 on X and Z, with Y up. It is an original synthetic scene for testing scale, materials, motion and browser performance. It has no surveyed counterpart.
 
@@ -10,9 +10,15 @@ Use **Play** to advance weather, traffic and the resident. **Save world** stores
 
 On WebGL2, compare **FXAA**, **Temporal AA** and **Temporal 1.5×** in **Walking camera** during playback. Read the actual internal and output dimensions in the status line. See the [20-priority review](ROADMAP.md) for current limitations.
 
+### Exposure and reflections
+
+**Exposure** adjusts the sky estimate by −2 to +2 stops. +1 EV doubles scene-linear light before tone mapping. Both renderers apply the same default white material multiplier, ACES approximation, vignette, saturation and sRGB transfer function. Bloom, ambient light and shadowing still differ. The renderers accept a manual EV100 through the atmosphere settings. With calibrated scene luminance, use `atmosphere.ev100 = ev100(4, 1/64, 100)` from `src/camera-response.js` for f/4, 1/64 s and ISO 100. Delete the property to restore sky adaptation. The synthetic lighting uses relative units. Browser output remains SDR.
+
+With **Indirect light** on, a 24-sample pavilion grid and an eight-sample lounge cell collect four diffuse bounces. A separate cell avoids interpolating across the walnut partition. Six directional samples at the room center reuse patch visibility. Reflected rays intersect the room box, then sample those lobes with roughness filtering. This approximates broad reflected light and cannot show sharp images of individual furnishings. The combined uniform block occupies 640 bytes. WebGL2 glass and WebGPU water refine candidate screen-space hits with four binary steps. Off-screen rays still require fallback lighting.
+
 ### Inspect interior lighting
 
-![Cedar Court lounge, WebGL2 at 846 × 476 in Chromium with SwiftShader](images/cedar-lounge.jpg)
+![Earlier v8 Cedar Court lounge, WebGL2 at 846 × 476 in Chromium with SwiftShader](images/cedar-lounge.jpg)
 
 Choose **Lounge** (20 mm) or **Table detail** (41 mm) in [WebGL2](../reality.html) or [WebGPU](../reality.html?backend=webgpu). Pause playback, reset time and turn off **Indirect light**. Toggle **Pendant lights** and inspect the table, vase, sofa and shadows underneath. Leave the pendants on and restore **Indirect light** to see the extra diffuse bounce. The WebGL2 setting also controls the solar flux map.
 
@@ -26,6 +32,19 @@ The furnishings use nine static batches and 8,648 triangles. Rounded edges and t
 2. The CPU projects a 25 cm error using vertical FOV, output height and bay distance. A sill becomes eligible at 1.25 pixels and a full frame above four pixels. Each cluster has up to 48 triangles. The renderer shares one indexed batch per refined lot. The 144 KiB estimate covers vertex and index streams, including WebGPU fallback UVs. CPU copies and transient replacements cost extra.
 3. Visible lots request 64, 128 and 256 pixel material detail levels by projected density. A 272 × 279 RGBA8 atlas holds the page table and 64 physical 32 × 32 tiles with one-texel gutters. Playback admits up to eight new tiles per draw. Paused views can populate all slots. The shaders use derivatives to choose a level, walk to coarser pages on misses and finally retain the base facade. The atlas adds procedural color variation and roughness. Its 303,552 bytes are separate from the lot budget.
 4. Choose **Gallery**, switch between Afternoon and Sunset and toggle **Indirect light**. A 4 × 2 × 3 grid collects light from floor, ceiling, wall and fixture patches. The solver caches static patch visibility, tests direct sun against building boxes and a metre-quantized vehicle box, and interpolates irradiance across the room. WebGL2 omits the first solar bounce from the grid when its flux map is active. Occlusion uses proxies, and interpolation may leak light across partitions.
+
+### Load a tiled scan
+
+Under **Local scan**, select a JSON manifest and all its self-contained GLB tiles together. Bake every tile into the same Y-up metre coordinate system as the scene. The center and range control residency only. For example, these two tiles load near the lounge and street cameras respectively.
+
+```json
+{"tiles":[
+  {"file":"table.glb","center":[0,1,-4],"range":6},
+  {"file":"curb.glb","center":[-12,2,13],"range":12}
+]}
+```
+
+The loader selects nearest tiles within a 32 MiB encoded-file budget and decodes one at a time using the existing model importer. CPU arrays, texture expansion, pending loads and GPU allocations can exceed that figure. Limits are 4,096 unique tiles and a 1 MiB manifest. This path consumes pre-tiled scans. It does not reconstruct scans from photos or generate LODs. **Unload scan** releases the pages and re-enables standard measurements. Device loss also unloads local files.
 
 ### Reproduce a comparison
 
@@ -42,7 +61,7 @@ Use **District drive** with **District** enabled to traverse the west sidewalk. 
 
 **Cancel measurement**, visibility changes, resizing and graphics loss abort the run. The page restores the previous simulation time. After graphics recovery it rebuilds the renderer, district and asphalt bindings and leaves playback paused. A failed recovery can require a reload. Save the world before long tests.
 
-Record device model, OS, power mode, refresh rate, browser version, build commit and thermal conditions alongside the JSON. Verify the active adapter independently. Compare at least three runs under equivalent conditions and retain the raw files. Compare like resolutions, light, view and shadow settings. Report 4K only for a measured 3840 × 2160 drawing buffer. The current page fits the viewport and caps device pixel ratio at two. Short samples do not establish sustained throughput. Use longer device tests to check heat, memory and recovery. SwiftShader only checks browser integration.
+Record device model, OS, power mode, refresh rate, browser version, build commit and thermal conditions alongside the JSON. Verify the active adapter independently. Compare at least three runs under equivalent conditions and retain the raw files. Compare like resolutions, light, view and shadow settings. Report 4K only for a measured 3840 × 2160 drawing buffer. The default fits the viewport and caps device pixel ratio at two. Select **Native 4K** to request a 3840 × 2160 buffer regardless of display size. This disables temporal upscaling. Check the on-screen dimensions and the exported report. High-resolution targets can exceed a mobile memory budget. Short samples do not establish sustained throughput. Use longer device tests to check heat, memory and recovery. SwiftShader only checks browser integration.
 
 ## Engineering direction
 
@@ -63,7 +82,7 @@ Start with material, lighting, nature, urban, character and performance checks a
 
 ### Check a frame-time regression
 
-Run `node tools/compare-reality.js baseline.json candidate.json 10` on two exported reports from the same device. Reports retain their original scene version. Version 8 checks that both runs used the same pendant light setting. The v7 comparison also checks detail settings, probe count, cluster and tile peaks, payload estimates and uploads. The v6 comparison adds sample count, device label, pixel ratio and streaming results to the v5 checks for weather, district settings and bytes, resolve mode and effective renderer settings. The tool recalculates p95 from the raw intervals. Exit code 1 flags a p95 increase above the supplied percentage (default 10). Exit code 2 indicates invalid input or mismatched recorded context. The threshold is a starting point for investigation. Confirm any regression across repeated runs. Browser identification strings may mask hardware differences.
+Run `node tools/compare-reality.js baseline.json candidate.json 10` on two exported reports from the same device. Reports retain their original scene version. Version 9 includes EV compensation, native 4K selection and the new probe count. Version 8 checks that both runs used the same pendant light setting. The v7 comparison also checks detail settings, probe count, cluster and tile peaks, payload estimates and uploads. The v6 comparison adds sample count, device label, pixel ratio and streaming results to the v5 checks for weather, district settings and bytes, resolve mode and effective renderer settings. The tool recalculates p95 from the raw intervals. Exit code 1 flags a p95 increase above the supplied percentage (default 10). Exit code 2 indicates invalid input or mismatched recorded context. The threshold is a starting point for investigation. Confirm any regression across repeated runs. Browser identification strings may mask hardware differences.
 
 ## Pool rendering study
 
@@ -119,6 +138,8 @@ node tools/smoke-reality.cjs
 node tools/smoke-reality.cjs --webgpu
 node tools/smoke-reality.cjs --lounge
 node tools/smoke-reality.cjs --lounge --webgpu
+node tools/smoke-reality.cjs --uhd
+node tools/smoke-reality.cjs --uhd --webgpu
 ```
 
-Set `CHROMIUM` for a different executable or `WILDER_URL` for a different local base URL. The checks force SwiftShader. The lounge runs check that switching on the lights increases mean brightness on the furniture in each view. The default runs exercise drive playback, cancellation, WebGL context loss or WebGPU device destruction, clock restoration, district eviction and a nonblank gallery capture. They are integration checks only.
+Set `CHROMIUM` for a different executable or `WILDER_URL` for a different local base URL. The checks force SwiftShader. The lounge runs verify brightness changes when switching lights and exposure, plus load and eviction of a generated GLB tile. The UHD runs read back one frame and check pixel dimensions and variation. The default runs exercise drive playback, cancellation, WebGL context loss or WebGPU device destruction, clock restoration, district eviction and a nonblank gallery capture. They are integration checks only.
