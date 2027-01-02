@@ -1,3 +1,4 @@
+import { historyFilter } from './temporal-history.js';
 import { GpuMotion } from './gpu-motion.js';
 import { invertMat4, multiplyMat4 } from './math3d.js';
 import { jitterProjection } from './temporal.js';
@@ -18,6 +19,7 @@ struct Frame { reprojection:mat4x4f, planes:vec4f }
 fn channels(c:vec3f)->vec3f{
   return vec3f(dot(c,vec3f(.25,.5,.25)),.5*(c.r-c.b),.5*c.g-.25*(c.r+c.b));
 }
+${historyFilter(true)}
 @fragment fn resolve(@builtin(position) p:vec4f)->@location(0) vec4f{
   let uv=p.xy/vec2f(textureDimensions(history));
   let size=vec2f(textureDimensions(raw));
@@ -43,14 +45,15 @@ fn channels(c:vec3f)->vec3f{
   if(prior.w<=0. || abs(prior.z)>prior.w){return current;}
   let oldUV=prior.xy/prior.w*vec2f(.5,-.5)+.5;
   if(any(oldUV<vec2f(0.)) || any(oldUV>vec2f(1.))){return current;}
-  let past=textureSampleLevel(history,linearFilter,oldUV,0.);
-  if(abs(past.a-prior.w)>.015*prior.w){return current;}
+  let past=gatherHistory(oldUV,prior.w);
+  if(past.a<=.00001){return current;}
   var center=channels(color);
   var lo=center;
   var hi=center;
-  var sum=vec3f(0.);
-  var squares=vec3f(0.);
+  var sum=center;
+  var squares=center*center;
   for(var y=-1;y<=1;y++){for(var x=-1;x<=1;x++){
+    if(x==0 && y==0){continue;}
     let c=channels(textureSampleLevel(raw,linearFilter,uv+vec2f(f32(x),f32(y))/size,0.).rgb);
     lo=min(lo,c);
     hi=max(hi,c);
@@ -61,9 +64,9 @@ fn channels(c:vec3f)->vec3f{
   let sigma=sqrt(max(vec3f(0.),squares/9.-mean*mean));
   let old=channels(past.rgb);
   let clipped=clamp(old,max(lo,mean-1.35*sigma),min(hi,mean+1.35*sigma));
-  let reactive=smoothstep(.08,.5,abs(old.x-clipped.x)/max(.02,center.x));
+  let reactive=smoothstep(.08,.5,length(old-clipped)/max(.02,center.x));
   if(frame.planes.w>0.){center.x=clamp(center.x+.22*(center.x-mean.x),lo.x,hi.x);}
-  let weight=.88*(1.-reactive)*exp(-.045*length((uv-oldUV)*size));
+  let weight=past.a*.88*(1.-reactive)*exp(-.045*length((uv-oldUV)*size));
   let c=mix(center,clipped,weight);
   return vec4f(max(vec3f(0.),vec3f(c.x+c.y-c.z,c.x+c.z,c.x-c.y-c.z)),metres);
 }`;

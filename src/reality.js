@@ -404,7 +404,7 @@ async function measure() {
     if (aborted) throw Error('Measurement cancelled.');
     const stats = pacingStats(intervals);
     const report = {
-      scene: 'cedar-v14',
+      scene: 'cedar-v15',
       occlusion: renderer.occlusion,
       feedback: renderer.textureFeedback,
       polish: $('polish').checked,

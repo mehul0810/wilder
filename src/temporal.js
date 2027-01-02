@@ -1,3 +1,4 @@
+import { historyFilter } from './temporal-history.js';
 // Eight centered Halton samples in pixel units.
 export function jitterProjection(matrix, frame, width, height) {
   const i = frame % 8;
@@ -17,6 +18,7 @@ vec3 toYCoCg(vec3 c){
   return vec3(dot(c,vec3(.25,.5,.25)),.5*(c.r-c.b),.5*c.g-.25*(c.r+c.b));
 }
 vec3 toRGB(vec3 c){return vec3(c.x+c.y-c.z,c.x+c.z,c.x-c.y-c.z);}
+${historyFilter(false)}
 void main(){
   vec3 color = texture(currentColor,vUv).rgb;
   float depth = texture(currentDepth,vUv).r;
@@ -34,11 +36,12 @@ void main(){
   bool upscale = textureSize(history,0).x > int(size.x);
   if(upscale) uv+=vUv-(vec2(pixel)+.5)/size;
   if(any(lessThan(uv,vec2(0))) || any(greaterThan(uv,vec2(1)))) return;
-  vec4 past = textureLod(history,uv,0.);
-  if(abs(prev.w-past.a) > .015*prev.w) return;
+  vec4 past = gatherHistory(uv,prev.w);
+  if(past.a<=.00001) return;
   vec3 center=toYCoCg(color), lo=center, hi=center;
-  vec3 sum=vec3(0.), squares=vec3(0.);
+  vec3 sum=center, squares=center*center;
   for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++){
+    if(x==0 && y==0){continue;}
     vec3 c=toYCoCg(textureLod(currentColor,vUv+vec2(x,y)/size,0.).rgb);
     lo=min(lo,c);
     hi=max(hi,c);
@@ -49,8 +52,8 @@ void main(){
   vec3 sigma=sqrt(max(vec3(0.),squares/9.-mean*mean));
   vec3 old=toYCoCg(past.rgb);
   vec3 clipped=clamp(old,max(lo,mean-1.35*sigma),min(hi,mean+1.35*sigma));
-  float reactive=smoothstep(.08,.5,abs(old.x-clipped.x)/max(.02,center.x));
+  float reactive=smoothstep(.08,.5,length(old-clipped)/max(.02,center.x));
   if(upscale) center.x=clamp(center.x+.22*(center.x-mean.x),lo.x,hi.x);
   float motion=length((uv-vUv)*size);
-  result.rgb=max(vec3(0.),toRGB(mix(center,clipped,.88*(1.-reactive)*exp(-.045*motion))));
+  result.rgb=max(vec3(0.),toRGB(mix(center,clipped,past.a*.88*(1.-reactive)*exp(-.045*motion))));
 }`;

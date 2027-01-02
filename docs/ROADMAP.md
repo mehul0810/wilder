@@ -1,4 +1,4 @@
-# Cedar Court v14 · four-phase implementation review
+# Cedar Court v15 · four-phase implementation review
 
 [Reality Lab](../reality.html) exercises a synthetic 100 × 100 m site. The table separates working features from remaining engineering and evidence. The scene is experimental. No physical-device performance or photographic match has been established.
 
@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | 1. Glass | Gallery shows the furnished interior. WebGL2 samples opaque color and depth using IOR, thickness and tint. | Resolve overlapping layers, measure refraction against calibrated glass and handle off-screen objects. |
 | 2. Reflections | Glass traces up to 18 screen-space samples with environment fallback. Both backends can mirror the pool or the polished lounge table. A six-direction probe supplies low-frequency lounge reflections. | Support multiple visible planes and transparent reflected surfaces. |
-| 3. Temporal AA | Walking camera exercises jitter, reprojection and neighborhood clamping. Both backends track skinned vertex positions. WebGPU also tracks tagged rigid meshes. | Wind motion on WebGPU and measured ghosting tests. |
+| 3. Temporal AA | Walking camera exercises jitter, reprojection and neighborhood clamping. Both backends track skinned vertex positions and reject depth mismatches per history sample. WebGPU also tracks tagged rigid meshes. | Wind motion on WebGPU and reference-sequence ghosting tests. |
 | 4. Temporal upscaling | Temporal 1.5× shades at two thirds of each output dimension with full-size history, subpixel reprojection and variance clipping. WebGL2 falls back to FXAA on unsupported targets. | Test reconstruction quality and sustained cost on device at 4K output. |
 | 5. Indirect light | Four volumes with 48 diffuse probes interpolate four diffuse bounces from 33 pavilion patches, with sun occlusion and emissive fixtures. Three disk lights add direct shading and approximate contact shadows. WebGL2 can source the first solar bounce from the reflective shadow map. Secondary cells follow wall proxies. | Automate imported scene extraction, reduce leakage at partitions and compare to path-traced reference frames. |
 | 6. Materials | Lounge fabric and travertine use filtered procedural finishes. Scalar glTF extension inputs drive glass, clearcoat, sheen and anisotropic highlight approximations. Skin and foliage use shared diffuse scattering approximations. | Extension textures, directional tangent-space anisotropy and calibrated skin scattering. |
@@ -116,3 +116,17 @@ For the seven facade clusters selected by the District drive start fixture at 44
 Linux Chromium 156 with SwiftShader ran a 65 × 65 depth fixture. Of six instances, one was outside the frustum. Three survived with the occluder present and five survived after clearing depth. At 244 × 137, District drive reported 29 distinct page requests in one sample. These checks establish functional behavior only.
 
 Next priorities include physical-device profiling at fixed output sizes, temporal error measurements against reference sequences and extraction of wall proxies for imported interiors.
+
+### v15 temporal edge checks
+
+Linux Chromium 156 with SwiftShader ran the same 4 × 4 RGBA16F test against v14 (7ea8b28) and v15. WebGL2 and WebGPU agreed to within 0.001. A grey pixel at depth 1 reprojects halfway between two history texels. The table shows the resolved linear red channel.
+
+| History samples | v14 | v15 |
+| --- | ---: | ---: |
+| Depths 0.5 and 1.5 | 0.680 | 0.250 |
+| Depths 1 and 1.5 with a bright highlight at 1.5 | 0.250 | 0.465 |
+| Both at depth 1 | 0.680 | 0.680 |
+| Both sky | 0.250 | 0.250 |
+| Both at depth 1 with incompatible chroma | 0.680 | 0.250 |
+
+Run `node tools/smoke-gpu.cjs` with the [browser test setup](REALITY.md#repeatable-graphics-recovery-test). The depth filter uses four explicit history reads in place of one hardware-filtered sample. It reuses the current colour in the variance calculation and allocates no extra targets. Measure bandwidth and frame pacing on physical devices before drawing performance conclusions. The fixture isolates an edge case. Full-scene temporal accuracy still needs reference sequences.

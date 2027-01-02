@@ -347,6 +347,11 @@ test('regression CLI recomputes p95 and rejects mismatched reports', async (t) =
     save(candidate, 20, [3840, 2160], { ...visibility, ...change });
     assert.equal(compare(), status);
   }
+  const temporal = { ...visibility, scene: 'cedar-v15' };
+  save(candidate, 20, [3840, 2160], temporal);
+  assert.equal(compare(), 2);
+  save(baseline, 20, [3840, 2160], temporal);
+  assert.equal(compare(), 0);
   const third = join(dir, 'third.json');
   const series = () =>
     spawnSync(process.execPath, [
