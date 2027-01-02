@@ -53,7 +53,7 @@ export function terrainTransport(height) {
 // Outdoor scenes have no indoor directional lobes. Reuse the free slots
 // 26..51 of the shared uniform block for a second 4x2x3 lattice.
 export function lakeLight() {
-  const pier = pierLight(),
+  const pier = pierLight(true),
     patches = [];
   for (let i = 0; i < 24; i++) {
     const a = (i * Math.PI) / 12,
@@ -83,14 +83,10 @@ export function lakeLight() {
       });
     }
   }
-  const valley = probeGrid(
-    [0, 15, 0],
-    [122, 24, 100],
-    patches,
-    [],
-    null,
-    terrainTransport((x, z) => sampleHeight(x, z, tarn)),
-  );
+  const valley = probeGrid([0, 15, 0], [122, 24, 100], patches, [], null, {
+    ...terrainTransport((x, z) => sampleHeight(x, z, tarn)),
+    directional: true,
+  });
   const round = (a) => a.map((x) => Math.round(64 * x) / 64);
   return {
     count: pier.count + valley.count,

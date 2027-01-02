@@ -155,27 +155,35 @@ export function sampleChannel({ times, values, path, interpolation }, t) {
             ((1 - u) * values[3 * a + 2 * n + k] - u * values[3 * b + k]),
       );
   } else {
-    let wa = 1 - u,
-      wb = u;
-    if (rotation) {
-      let dot = 0;
-      for (let k = 0; k < 4; k++) dot += values[a + k] * values[b + k];
-      if (Math.abs(dot) < 0.9995) {
-        const angle = Math.acos(Math.abs(dot));
-        wa = Math.sin((1 - u) * angle) / Math.sin(angle);
-        wb = Math.sin(u * angle) / Math.sin(angle);
-      }
-      if (dot < 0) wb = -wb;
-    }
-    for (let k = 0; k < n; k++)
-      out.push(wa * values[a + k] + wb * values[b + k]);
+    return interpolate(values, a, values, b, u, rotation);
   }
-  if (!rotation) return out;
+  return rotation ? unit(out) : out;
+}
+
+function interpolate(from, a, to, b, u, rotation) {
+  const out = [],
+    n = rotation ? 4 : 3;
+  let wa = 1 - u,
+    wb = u;
+  if (rotation) {
+    let dot = 0;
+    for (let k = 0; k < 4; k++) dot += from[a + k] * to[b + k];
+    if (Math.abs(dot) < 0.9995) {
+      const angle = Math.acos(Math.abs(dot));
+      wa = Math.sin((1 - u) * angle) / Math.sin(angle);
+      wb = Math.sin(u * angle) / Math.sin(angle);
+    }
+    if (dot < 0) wb = -wb;
+  }
+  for (let k = 0; k < n; k++) out.push(wa * from[a + k] + wb * to[b + k]);
+  return rotation ? unit(out) : out;
+}
+function unit(out) {
   const length = Math.hypot(...out);
   return length ? out.map((v) => v / length) : [0, 0, 0, 1];
 }
 
-export function poseModel(model, seconds = 0, clipIndex = -1) {
+export function poseModel(model, seconds = 0, clipIndex = -1, blend = null) {
   const motion = model.motion;
   if (!motion) return;
   const { nodes, parents, order, parts, skins, clips } = motion;
@@ -184,6 +192,34 @@ export function poseModel(model, seconds = 0, clipIndex = -1) {
   if (clip)
     for (const c of clip.channels)
       local[c.node][c.path] = sampleChannel(c, seconds);
+  // Resolve missing tracks against the authored rest pose. Blend before
+  // parent composition so interpolated rotations preserve bone lengths.
+  if (blend && blend.weight > 0) {
+    const second = clips[blend.clip];
+    const weight = Math.min(1, blend.weight);
+    const target = nodes.map((n) => ({ ...n }));
+    for (const c of second?.channels ?? [])
+      target[c.node][c.path] = sampleChannel(c, blend.time ?? seconds);
+    const rest = {
+      rotation: [0, 0, 0, 1],
+      translation: [0, 0, 0],
+      scale: [1, 1, 1],
+    };
+    for (const i of order)
+      for (const path of Object.keys(rest)) {
+        const a = local[i][path],
+          b = target[i][path];
+        if (a !== b)
+          local[i][path] = interpolate(
+            a ?? rest[path],
+            0,
+            b ?? rest[path],
+            0,
+            weight,
+            path === 'rotation',
+          );
+      }
+  }
   const world = [];
   for (const i of order) {
     const m = nodeMatrix(local[i]);

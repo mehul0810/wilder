@@ -1,6 +1,12 @@
 // Static geometry shares local bounds across instances and render passes.
 const bounds = new WeakMap();
 
+// Skinning mutates the same position buffer between frames. Populate the
+// cache in the existing vertex loop so all passes use the current pose.
+export function updateBounds(positions, min, max) {
+  bounds.set(positions, { min, max });
+}
+
 export function localBounds(positions) {
   if (bounds.has(positions)) return bounds.get(positions);
   const min = [Infinity, Infinity, Infinity];

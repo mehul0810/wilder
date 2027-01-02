@@ -2,7 +2,7 @@ import { probeGrid } from './probe-grid.js';
 
 // Survey coordinates in metres. The west wall, windows and jetty feed a
 // local four-bounce solve. Keep samples outside the cabin's solid volume.
-export function pierLight() {
+export function pierLight(directional = false) {
   const patches = [];
   for (const z of [51.65, 54, 56.35]) {
     patches.push({
@@ -41,9 +41,14 @@ export function pierLight() {
       });
     }
   }
-  const grid = probeGrid([-14, 2.4, 54], [4.4, 2.65, 8], patches, [
-    { min: [-9.55, 0.72, 50], max: [-2.45, 4, 58] },
-  ]);
+  const grid = probeGrid(
+    [-14, 2.4, 54],
+    [4.4, 2.65, 8],
+    patches,
+    [{ min: [-9.55, 0.72, 50], max: [-2.45, 4, 58] }],
+    null,
+    { directional },
+  );
   // Bound CPU solves while the sun and cloud attenuation drift.
   const quantize = (v) => v.map((x) => Math.round(x * 128) / 128);
   return {

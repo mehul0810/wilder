@@ -85,7 +85,7 @@ The camera requests coarse coverage before projected detail. The panel shows res
 
 ### Pack a scan and place it in the world
 
-For a static self-contained GLB with baked vertex colours, use Node 24.2 or newer. The last argument is the tile width in metres. Choose a new output directory.
+For a static self-contained GLB with embedded textures or vertex colours, use Node 24.2 or newer. The last argument is the tile width in metres. Choose a new output directory.
 
 ```sh
 node tools/pack-scan.js cliff.glb cliff-tiles 16
@@ -93,7 +93,9 @@ node tools/pack-scan.js cliff.glb cliff-tiles 16
 
 The offline tool groups triangles by their world-space XZ centroid and splits large groups to keep indices within 16 bits. It computes enclosing spheres from all vertices, preserves node transforms and normals and writes gzipped GLBs plus `scan.json`. Open boundaries stay fixed during simplification. A separate detail level is generated when triangle count falls by more than 15%. The default refinement threshold is 96 projected pixels. The tool holds the source and output in memory. Split very large surveys upstream.
 
-The packer targets opaque, unanimated geometry with basic metallic and roughness factors. Bake textures into linear RGB before packing, or supply authored self-contained textured tiles using the manifest above. The loader accepts floating-point and normalized unsigned 8- or 16-bit `COLOR_0` attributes. It uses RGB from VEC3 or VEC4. Opacity remains material-wide.
+The packer accepts opaque core metallic-roughness materials. Each level keeps the surviving vertices’ `TEXCOORD_0` coordinates and embeds original PNG/JPEG bytes for base colour, metallic-roughness, normal, occlusion and emissive maps. Shared channels reference one copy of the image per GLB. Tiling a single large atlas duplicates its bytes across files. Split large scans by atlas first or increase tile width. The packer limits each image to 16 MiB, each tile to 32 MiB compressed and 64 MiB expanded, and the compressed set to 256 MiB. GPU residency depends on decoded dimensions and device budgets. Bake unsupported material extensions and UV transforms before packing.
+
+The loader accepts floating-point and normalized unsigned 8- or 16-bit `COLOR_0` attributes. It uses RGB from VEC3 or VEC4. Opacity remains material-wide.
 
 1. In **Graphics**, select the manifest and all of its compressed tiles together.
 2. Expand **Place scan in world**. **Centre in view** moves the bounds centre to the camera target using the current yaw and scale. This point may be above the terrain. Adjust Y to seat the scan.

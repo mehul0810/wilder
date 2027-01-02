@@ -391,7 +391,7 @@ void main() {
     float path=waterDepth/sqrt(1.-(1.-pow(clamp(dot(wN,V),0.,1.),2.))/(1.333*1.333));
     vec3 absorb = exp(-vec3(0.32, 0.13, 0.085) * path);
     vec3 waterBody = mix(deepCol, shallowCol, absorb);
-    waterBody += probeLighting(worldPosition)*shallowCol/PI;
+    waterBody += probeLighting(worldPosition,wN)*shallowCol/PI;
 
     // Animated shoreline foam hugging shallow edges
     float foamZone = (1.0 - smoothstep(0.05, 1.85, waterDepth));
@@ -562,7 +562,7 @@ void main() {
   vec3 color = shadeEx(N, V, L, effLightColor, albedo, metal, rough, sh, ao) + emission;
   vec3 indirect = useBounce ? incidentBounce(N) * ao : bounced * .35;
   if(indoor)color+=diskLighting(worldPosition,N,V,albedo,rough,metal);
-  color+=(indoor ? roomDiffuse(worldPosition) : probeLighting(worldPosition))*ao*albedo*(1.-metal)/PI;
+  color+=(indoor ? roomDiffuse(worldPosition) : probeLighting(worldPosition,N))*ao*albedo*(1.-metal)/PI;
   float rim=pow(1.-clamp(dot(N,V),0.,1.),5.);
   if(optics.w>0.){
     float coat=optics.w*(.04+.96*rim);

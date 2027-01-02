@@ -56,7 +56,7 @@ export function probeGrid(
   patches,
   boxes = [],
   room = null,
-  { blocked, placeReceiver } = {},
+  { blocked, placeReceiver, directional = false } = {},
 ) {
   // Static sky visibility is invariant across weather and sun changes.
   const skyRays = [
@@ -80,7 +80,14 @@ export function probeGrid(
   function sampleWeights(point, normal, patches, boxes) {
     const receiver = placeReceiver?.(point) ?? point;
     origins.push(receiver);
-    return weights(receiver, normal, patches, boxes, blocked);
+    const links = weights(receiver, normal, patches, boxes, blocked);
+    if (directional && !room)
+      for (const link of links) {
+        const d = delta(receiver, patches[link.j].p);
+        const length = Math.hypot(...d);
+        link.dir = d.map((v) => v / length);
+      }
+    return links;
   }
   const samples = [];
   for (let z = 0; z < 3; z++)
@@ -134,6 +141,10 @@ export function probeGrid(
   const source = flux(),
     scratch = flux(),
     skyFlux = flux();
+  // First angular moment of incident luminance. Preserve cancellation
+  // from opposing sources and keep the existing vec4 uniform footprint.
+  const moments =
+    directional && !room ? new Float64Array(samples.length * 4) : null;
   let key = '';
   return {
     data,
@@ -158,6 +169,7 @@ export function probeGrid(
       if (signature === key) return data;
       key = signature;
       this.solves++;
+      moments?.fill(0);
       data.fill(0, 8, 56 * 4);
       // Mask cached links without redistributing blocked energy.
       const mask = (rows, points) =>
@@ -208,8 +220,17 @@ export function probeGrid(
             bounce === 1 && (i < 24 || i >= 30) && !firstBounce
               ? skyFlux
               : outgoing;
-          for (const { w, j } of receivers[i]) {
+          for (const { w, j, dir } of receivers[i]) {
             if (bounce === 1 && patches[j].disk) continue;
+            if (moments) {
+              const energy =
+                w *
+                (0.2126 * incoming[3 * j] +
+                  0.7152 * incoming[3 * j + 1] +
+                  0.0722 * incoming[3 * j + 2]);
+              for (let k = 0; k < 3; k++) moments[4 * i + k] += dir[k] * energy;
+              moments[4 * i + 3] += energy;
+            }
             for (let k = 0; k < 3; k++)
               data[8 + i * 4 + k] += w * incoming[3 * j + k];
           }
@@ -231,6 +252,14 @@ export function probeGrid(
         outgoing = next;
         next = swap;
       }
+      if (moments)
+        for (let i = 0; i < moments.length; i += 4) {
+          const sum = moments[i + 3];
+          if (sum > 0)
+            for (let k = 0; k < 3; k++)
+              data[11 + i] +=
+                Math.round(127 + (127 * moments[i + k]) / sum) * 256 ** k;
+        }
       return data;
     },
   };
@@ -320,10 +349,21 @@ function cellLookup(gpu) {
     })
     .join('\n');
 }
+function probeSample(gpu) {
+  const v = gpu ? 'vec3f' : 'vec3',
+    decl = gpu ? 'let' : v;
+  return `${gpu ? 'fn sampleProbe(p:vec4f,n:vec3f)->vec3f' : 'vec3 sampleProbe(vec4 p,vec3 n)'}{
+    if(p.a==0.){return p.rgb;}
+    ${decl} bytes=floor(${v}(p.a)/${v}(1.,256.,65536.));
+    ${decl} moment=(bytes-floor(bytes/256.)*256.-${v}(127.))/127.;
+    return p.rgb*clamp(1.+.85*dot(moment,n),.15,1.85);
+  }`;
+}
 // Identical trilinear reconstruction, including a fade at the volume edges.
 export const gridGL = `
 uniform vec4 probes[60];
-vec3 volumeLight(vec3 world,int base){
+${probeSample(false)}
+vec3 volumeLight(vec3 world,int base,vec3 normal){
  vec3 p=(world-probes[base].xyz)/probes[base+1].xyz;
  float edge=max(max(abs(p.x),abs(p.y)),abs(p.z));
  if(edge>=1.1)return vec3(0.);
@@ -331,20 +371,21 @@ vec3 volumeLight(vec3 world,int base){
  ivec3 a=min(ivec3(q),ivec3(2,0,1));
  vec3 f=q-vec3(a);
  int i=base+2+a.x+4*a.y+8*a.z;
- vec3 low=mix(mix(probes[i],probes[i+1],f.x),mix(probes[i+4],probes[i+5],f.x),f.y).rgb;
+ vec3 low=mix(mix(sampleProbe(probes[i],normal),sampleProbe(probes[i+1],normal),f.x),mix(sampleProbe(probes[i+4],normal),sampleProbe(probes[i+5],normal),f.x),f.y).rgb;
  i+=8;
- vec3 high=mix(mix(probes[i],probes[i+1],f.x),mix(probes[i+4],probes[i+5],f.x),f.y).rgb;
+ vec3 high=mix(mix(sampleProbe(probes[i],normal),sampleProbe(probes[i+1],normal),f.x),mix(sampleProbe(probes[i+4],normal),sampleProbe(probes[i+5],normal),f.x),f.y).rgb;
  return mix(low,high,f.z)*(1.-smoothstep(.94,1.1,edge));
 }
-vec3 probeLighting(vec3 world){
+vec3 probeLighting(vec3 world,vec3 normal){
  if(probes[1].x<=0.)return vec3(0.);
  ${cellLookup(false)}
- if(probes[0].w>0.){return volumeLight(world,0)+volumeLight(world,26);}
- return volumeLight(world,0);
+ if(probes[0].w>0.){return volumeLight(world,0,normal)+volumeLight(world,26,normal);}
+ return volumeLight(world,0,normal);
 }`;
 export const gridGPU = `
 @group(0) @binding(2) var<uniform> probes:array<vec4f,60>;
-fn volumeLight(world:vec3f,base:i32)->vec3f{
+${probeSample(true)}
+fn volumeLight(world:vec3f,base:i32,normal:vec3f)->vec3f{
  let p=(world-probes[base].xyz)/probes[base+1].xyz;
  let edge=max(max(abs(p.x),abs(p.y)),abs(p.z));
  if(edge>=1.1){return vec3f(0.);}
@@ -352,14 +393,14 @@ fn volumeLight(world:vec3f,base:i32)->vec3f{
  let a=min(vec3i(q),vec3i(2,0,1));
  let f=q-vec3f(a);
  var i=base+2+a.x+4*a.y+8*a.z;
- let low=mix(mix(probes[i],probes[i+1],f.x),mix(probes[i+4],probes[i+5],f.x),f.y).rgb;
+ let low=mix(mix(sampleProbe(probes[i],normal),sampleProbe(probes[i+1],normal),f.x),mix(sampleProbe(probes[i+4],normal),sampleProbe(probes[i+5],normal),f.x),f.y).rgb;
  i+=8;
- let high=mix(mix(probes[i],probes[i+1],f.x),mix(probes[i+4],probes[i+5],f.x),f.y).rgb;
+ let high=mix(mix(sampleProbe(probes[i],normal),sampleProbe(probes[i+1],normal),f.x),mix(sampleProbe(probes[i+4],normal),sampleProbe(probes[i+5],normal),f.x),f.y).rgb;
  return mix(low,high,f.z)*(1.-smoothstep(.94,1.1,edge));
 }
-fn probeLighting(world:vec3f)->vec3f{
+fn probeLighting(world:vec3f,normal:vec3f)->vec3f{
  if(probes[1].x<=0.){return vec3f(0.);}
  ${cellLookup(true)}
- if(probes[0].w>0.){return volumeLight(world,0)+volumeLight(world,26);}
- return volumeLight(world,0);
+ if(probes[0].w>0.){return volumeLight(world,0,normal)+volumeLight(world,26,normal);}
+ return volumeLight(world,0,normal);
 }`;

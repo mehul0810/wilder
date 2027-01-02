@@ -1,3 +1,4 @@
+import { updateBounds } from './frustum.js';
 import { multiplyMat4, nodeMatrix } from './math3d.js';
 
 // Parent-first joints with optional inverse bind transforms. Blend local
@@ -24,6 +25,8 @@ export function jointPalette(joints, a, b = a, weight = 0) {
   });
 }
 export function skin(mesh, bind, indices, weights, palette, normalPalette) {
+  const min = [Infinity, Infinity, Infinity],
+    max = [-Infinity, -Infinity, -Infinity];
   for (let i = 0; i < bind.positions.length / 3; i++) {
     const j = i * 3;
     let x = 0,
@@ -55,10 +58,15 @@ export function skin(mesh, bind, indices, weights, palette, normalPalette) {
     mesh.positions[j] = x;
     mesh.positions[j + 1] = y;
     mesh.positions[j + 2] = z;
+    for (let a = 0; a < 3; a++) {
+      min[a] = Math.min(min[a], mesh.positions[j + a]);
+      max[a] = Math.max(max[a], mesh.positions[j + a]);
+    }
     mesh.normals[j] = nx / l;
     mesh.normals[j + 1] = ny / l;
     mesh.normals[j + 2] = nz / l;
   }
+  updateBounds(mesh.positions, min, max);
   mesh.skinned = true;
   mesh.revision = (mesh.revision ?? 0) + 1;
 }

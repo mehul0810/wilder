@@ -216,7 +216,7 @@ fn fs(in : VSOut) -> @location(0) vec4<f32> {
   col+=albedo*obj.fabric.x*pow(1.-min(nv,1.),5.)*frame.lightColor.rgb*lit;
   if(indoor){col+=diskLighting(in.worldPos,N,V,albedo,mr.x,mr.y);}
   var irradiance:vec3f;
-  if(indoor){irradiance=roomDiffuse(in.worldPos);}else{irradiance=probeLighting(in.worldPos);}
+  if(indoor){irradiance=roomDiffuse(in.worldPos);}else{irradiance=probeLighting(in.worldPos,N);}
   col+=irradiance*ao*albedo*(1.-mr.y)/3.14159;
   let coat=obj.emission.w*(.04+.96*pow(1.-min(nv,1.),5.));
   col=mix(col,env+lit*frame.lightColor.rgb*pow(nh,180.),coat);

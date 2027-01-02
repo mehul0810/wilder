@@ -1,3 +1,4 @@
+import { localBounds } from './frustum.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { GltfLoader } from './gltf-loader.js';
@@ -114,4 +115,38 @@ test('STEP, shortest-arc quaternion and cubic interpolation', () => {
     ),
     [1.5, 0, 0],
   );
+});
+
+test('mix local joint tracks with separate clocks, missing channels and antipodal rotations', () => {
+  const { json, buffers } = fixture();
+  const model = new GltfLoader().parse(json, buffers);
+  const { clips } = model.motion;
+  const rotation = {
+    node: 1,
+    path: 'rotation',
+    times: [0],
+    values: [0, 0, 1, 0],
+  };
+  clips[0].channels.push(rotation);
+  clips.push({ channels: [{ ...rotation, values: [0, 0, -1, 0] }] });
+  const { mesh } = model.entities[0];
+  poseModel(model, 2, 0, { clip: 1, time: 0, weight: 0.5 });
+  assert.deepEqual([...mesh.positions.slice(0, 6)], [4, 2, 0, 3, 2, 0]);
+  poseModel(model, 0, 1, { clip: 0, time: 1, weight: 1 });
+  assert.deepEqual([...mesh.positions.slice(0, 3)], [4, 2, 0]);
+  poseModel(model, 0, 1, { clip: -1, weight: 1 });
+  assert.deepEqual([...mesh.positions.slice(0, 3)], [2, 0, 0]);
+});
+
+test('culling bounds follow a skin moving out of its original box and back', () => {
+  const { json, buffers } = fixture();
+  const model = new GltfLoader().parse(json, buffers);
+  const { positions } = model.entities[0].mesh;
+  assert.equal(localBounds(positions).min[1], 0);
+  poseModel(model, 2, 0);
+  assert.equal(localBounds(positions).min[1], 4);
+  poseModel(model, 2, 0, { weight: 0.5, clip: -1 });
+  assert.equal(localBounds(positions).max[1], 3);
+  poseModel(model);
+  assert.equal(localBounds(positions).max[1], 1);
 });

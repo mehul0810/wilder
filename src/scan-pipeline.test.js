@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { encodeTile, packScan } from '../tools/pack-scan.js';
+import { encodeTile, packScan, packTexturedScan } from '../tools/pack-scan.js';
 import { nodeMatrix } from './math3d.js';
 import { GltfLoader } from './gltf-loader.js';
 import { Scene } from './engine.js';
@@ -154,4 +154,56 @@ test('normalized glTF vertex colours decode to linear RGB and reject invalid acc
   );
   json.accessors[1].normalized = false;
   await assert.rejects(load(), /COLOR_0/);
+});
+
+test('atlas bytes, UVs, shared ORM and sampler settings survive both detail levels', async () => {
+  const mesh = grid();
+  mesh.uvs = Float32Array.from(mesh.positions.filter((_, i) => i % 3 !== 1));
+  const loader = new GltfLoader();
+  const model = await loader.loadFile(
+    new File([encodeTile(mesh, nodeMatrix(), {})], 'source.glb'),
+  );
+  const material = (model.entities[0].material = {
+    ...model.entities[0].material,
+  });
+  const map = { uri: 'atlas', wrapS: 33071, wrapT: 33648 };
+  material.textures = {
+    baseColor: map,
+    occlusion: map,
+    metallicRoughness: map,
+    normal: map,
+  };
+  material.normalScale = 0.3;
+  material.occlusionStrength = 0.8;
+  const png = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    'base64',
+  );
+  model.images.set('atlas', new Blob([png], { type: 'image/png' }));
+  const files = await packTexturedScan(model, 1);
+  assert.equal(files.size, 5);
+  for (const [name, bytes] of files) {
+    if (name === 'scan.json') continue;
+    const tile = await loader.loadFile(
+      await expandTile(new File([bytes], name)),
+    );
+    const { mesh: m, material: p } = tile.entities[0];
+    assert.deepEqual(
+      m.uvs,
+      m.positions.filter((_, i) => i % 3 !== 1),
+    );
+    assert.equal(p.textures.baseColor.encoding, 'srgb');
+    assert.equal(p.textures.normal.encoding, 'linear');
+    assert.equal(p.textures.occlusion.wrapT, 33648);
+    assert.equal(p.textures.metallicRoughness.wrapS, 33071);
+    assert.equal(p.normalScale, 0.3);
+    assert.equal(p.occlusionStrength, 0.8);
+    assert.equal(tile.images.size, 1);
+    assert.deepEqual(
+      Buffer.from(await tile.images.values().next().value.arrayBuffer()),
+      png,
+    );
+  }
+  model.images.clear();
+  await assert.rejects(packTexturedScan(model), /embedded/);
 });

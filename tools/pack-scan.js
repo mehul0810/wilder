@@ -13,11 +13,13 @@ function compact(mesh, indices) {
     return lookup.get(i);
   });
   const result = { indices: faces };
-  for (const key of ['positions', 'normals', 'colors']) {
+  for (const key of ['positions', 'normals', 'colors', 'uvs']) {
     if (!mesh[key]) continue;
-    const values = (result[key] = new Float32Array(lookup.size * 3));
+    const stride = key === 'uvs' ? 2 : 3;
+    const values = (result[key] = new Float32Array(lookup.size * stride));
     for (const [old, id] of lookup)
-      for (let k = 0; k < 3; k++) values[3 * id + k] = mesh[key][old * 3 + k];
+      for (let k = 0; k < stride; k++)
+        values[stride * id + k] = mesh[key][old * stride + k];
   }
   return result;
 }
@@ -32,7 +34,13 @@ function limits(points) {
   }
   return { min, max };
 }
-export function encodeTile(mesh, matrix, pbr) {
+export function encodeTile(
+  mesh,
+  matrix,
+  pbr,
+  material = {},
+  assets = new Map(),
+) {
   const views = [],
     accessors = [],
     parts = [];
@@ -45,10 +53,11 @@ export function encodeTile(mesh, matrix, pbr) {
     const pad = (4 - (bytes % 4)) % 4;
     if (pad) parts.push(Buffer.alloc(pad));
     bytes += pad;
+    if (!type) return i; // Raw encoded image view
     accessors.push({
       bufferView: i,
       type,
-      count: array.length / (type === 'VEC3' ? 3 : 1),
+      count: array.length / { VEC3: 3, VEC2: 2, SCALAR: 1 }[type],
       componentType: type === 'SCALAR' ? 5123 : 5126,
       ...extra,
     });
@@ -59,14 +68,47 @@ export function encodeTile(mesh, matrix, pbr) {
     NORMAL: append(mesh.normals, 'VEC3'),
   };
   if (mesh.colors) attributes.COLOR_0 = append(mesh.colors, 'VEC3');
+  if (mesh.uvs) attributes.TEXCOORD_0 = append(mesh.uvs, 'VEC2');
   const indices = append(mesh.indices, 'SCALAR');
+  const images = [],
+    textures = [],
+    samplers = [],
+    sources = new Map();
+  const output = {
+    pbrMetallicRoughness: { ...pbr },
+    emissiveFactor: material.emissiveFactor,
+  };
+  for (const [slot, { uri, wrapS, wrapT }] of Object.entries(
+    material.textures ?? {},
+  )) {
+    if (!mesh.uvs || !assets.has(uri))
+      throw Error(
+        'Expected UVs and embedded PNG/JPEG images. Use packTexturedScan',
+      );
+    if (!sources.has(uri)) {
+      const { data, mimeType } = assets.get(uri);
+      sources.set(uri, images.length);
+      images.push({ bufferView: append(data), mimeType });
+    }
+    const ref = { index: textures.length };
+    textures.push({ source: sources.get(uri), sampler: samplers.length });
+    samplers.push({ wrapS: wrapS ?? 10497, wrapT: wrapT ?? 10497 });
+    if (slot === 'normal') ref.scale = material.normalScale;
+    if (slot === 'occlusion') ref.strength = material.occlusionStrength;
+    const dest =
+      slot === 'baseColor' || slot === 'metallicRoughness'
+        ? output.pbrMetallicRoughness
+        : output;
+    dest[slot + 'Texture'] = ref;
+  }
   const json = JSON.stringify({
     asset: { version: '2.0', generator: 'Wilder' },
     scene: 0,
     scenes: [{ nodes: [0] }],
     nodes: [{ mesh: 0, matrix: [...matrix] }],
     meshes: [{ primitives: [{ attributes, indices, material: 0 }] }],
-    materials: [{ pbrMetallicRoughness: pbr }],
+    materials: [output],
+    ...(images.length ? { images, textures, samplers } : {}),
     accessors,
     bufferViews: views,
     buffers: [{ byteLength: bytes }],
@@ -97,7 +139,26 @@ function worldPoints(points, m) {
   return out;
 }
 
-export function packScan(model, metres = 16) {
+// Preserve encoded atlas bytes, with one copy per independently loadable
+// GLB even when several channels reference the same packed image.
+export async function packTexturedScan(model, metres = 16) {
+  const assets = new Map();
+  for (const [uri, image] of model.images ?? []) {
+    if (
+      !['image/png', 'image/jpeg'].includes(image.type) ||
+      !image.size ||
+      image.size > 16 * 1024 ** 2
+    )
+      throw Error('Use embedded PNG or JPEG up to 16 MiB per image');
+    assets.set(uri, {
+      mimeType: image.type,
+      data: Buffer.from(await image.arrayBuffer()),
+    });
+  }
+  return packScan(model, metres, assets);
+}
+export function packScan(model, metres = 16, assets = new Map()) {
+  let total = 0;
   if (!Number.isFinite(metres) || metres <= 0)
     throw Error('Invalid tile width');
   if (model.motion || !model.entities.length)
@@ -106,12 +167,13 @@ export function packScan(model, metres = 16) {
     files = new Map();
   for (const { mesh, material, modelMatrix: m } of model.entities) {
     if (
-      Object.keys(material.textures).length ||
       material.alphaMode !== 'OPAQUE' ||
-      material.emissiveFactor.some(Boolean) ||
+      material.clearcoat ||
+      material.anisotropy ||
+      material.sheen ||
       material.transmission
     )
-      throw Error('Bake sources to opaque vertex colours before tiling');
+      throw Error('Use opaque core PBR materials before tiling');
     const { baseColorFactor, roughnessFactor, metallicFactor } = material;
     const pbr = { baseColorFactor, roughnessFactor, metallicFactor };
     const points = worldPoints(mesh.positions, m);
@@ -143,7 +205,16 @@ export function packScan(model, metres = 16) {
         const base = 'tile-' + tiles.length;
         const save = (name, data) => {
           const file = name + '.glb.gz';
-          files.set(file, gzipSync(encodeTile(data, m, pbr)));
+          const raw = encodeTile(data, m, pbr, material, assets);
+          if (raw.length > 64 * 1024 ** 2)
+            throw Error('Expanded tile exceeds 64 MiB');
+          const bytes = gzipSync(raw, { level: 3 });
+          total += bytes.length;
+          if (bytes.length > 32 * 1024 ** 2 || total > 256 * 1024 ** 2)
+            throw Error(
+              'Reduce atlas size or increase tile width to fit scan budgets',
+            );
+          files.set(file, bytes);
           return file;
         };
         const range = Math.max(160, 12 * radius);
@@ -181,7 +252,10 @@ if (import.meta.main) {
   const model = await new GltfLoader().loadFile(
     new File([readFileSync(input)], 'scan.glb'),
   );
-  const files = packScan(model, metres === undefined ? 16 : Number(metres));
+  const files = await packTexturedScan(
+    model,
+    metres === undefined ? 16 : Number(metres),
+  );
   mkdirSync(output);
   for (const [name, data] of files)
     writeFileSync(join(output, name), data, { flag: 'wx' });

@@ -6,6 +6,12 @@ Wilder explores a modular, AI-native, hardware-adaptive game engine for browser 
 
 Serve this folder with any static HTTP server and open `index.html`. The reference scene uses Canvas 2D so it remains runnable without a rendering dependency. The 3D examples below use the WebGL2 and WebGPU renderers.
 
+## World editor
+
+Open [World Editor](editor.html) or [World Editor with WebGPU](editor.html?backend=webgpu) on localhost or HTTPS. Scrub to 3 seconds and choose **Storm**, then press **Preview** to see the camera and sky transition through your new key. Press Escape to edit again.
+
+Place scenery, import a textured GLB or a skinned actor, and save a local project. The [editor guide](docs/EDITOR.md) explains controls, animation blending, project files, lighting and verification.
+
 ## Glass Tarn survey
 
 Open [Play Glass Tarn](survey.html) with WebGL2 or try the [WebGPU survey](survey.html?backend=webgpu) over HTTPS or localhost. Launch at Cedar Pier, follow the arrow to four buoys in order and return to the dock. Stop within 5 m for 1.5 seconds to record each reading. The last leg directs you around the pier before docking.
