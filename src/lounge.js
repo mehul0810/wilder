@@ -9,6 +9,10 @@ import {
 } from './interior-light.js';
 
 export function furnish(scene) {
+  scene.tableBounds = {
+    min: [-1.18, 0.775, -5.155],
+    max: [1.38, 0.775, -4.145],
+  };
   const { cushion, turn, surface, flush } = finishMesh(scene);
   const g = siteGeometry({
     add: (e) =>

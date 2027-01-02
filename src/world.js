@@ -207,6 +207,7 @@ export class WorldStreamer {
     this.chunks = new Map();
     this.pending = new Map(); // key -> job meta
     this.evictedCount = 0;
+    this.staleResults = 0;
     this.lastBuildMs = 0;
     this.jobSeq = 0;
     this.worker = null;
@@ -253,7 +254,10 @@ export class WorldStreamer {
     this.inFlight.delete(msg.id);
     const key = this.key(msg.cx, msg.cz);
     const job = this.pending.get(key);
-    if (!job || job.id !== msg.id || job.generation !== this.generation) return;
+    if (!job || job.id !== msg.id || job.generation !== this.generation) {
+      this.staleResults++;
+      return;
+    }
     this.pending.delete(key);
 
     const existing = this.chunks.get(key);
@@ -274,6 +278,7 @@ export class WorldStreamer {
       cz: msg.cz,
       lod: msg.lod,
       distance: job.dist,
+      prefetched: job.prefetch,
       mesh,
       bounds: mesh.bounds,
       props,
@@ -296,6 +301,7 @@ export class WorldStreamer {
       propDensity = 0.85,
       propDistance = 195,
       immediate = false,
+      velocity = [0, 0],
     } = {},
   ) {
     const t0 = typeof performance !== 'undefined' ? performance.now() : 0;
@@ -332,6 +338,50 @@ export class WorldStreamer {
         Number(b.key === centerKey) - Number(a.key === centerKey),
     );
 
+    // Predict up to two seconds of travel, capped at one tile. Only idle
+    // worker capacity can be spent on speculative meshes. Never build props.
+    const speed = Math.hypot(...velocity);
+    if (this.worker && !immediate && Number.isFinite(speed) && speed >= 1) {
+      const lead = Math.min(2, this.chunkSize / speed);
+      const reach = viewRadius + 1;
+      const ahead = [];
+      for (let dz = -reach; dz <= reach; dz++) {
+        for (let dx = -reach; dx <= reach; dx++) {
+          const cx = centerX + dx,
+            cz = centerZ + dz;
+          const x = (cx + 0.5) * this.chunkSize - camX;
+          const z = (cz + 0.5) * this.chunkSize - camZ;
+          const dist = Math.hypot(x, z);
+          const radius = (viewRadius + 0.65) * this.chunkSize;
+          if (
+            Math.abs(dx) <= viewRadius &&
+            Math.abs(dz) <= viewRadius &&
+            dist <= radius
+          )
+            continue;
+          const future = Math.hypot(
+            x - velocity[0] * lead,
+            z - velocity[1] * lead,
+          );
+          if (future > radius || future >= dist) continue;
+          const key = this.key(cx, cz);
+          const existing = this.chunks.get(key);
+          if (existing && !existing.prefetched) continue;
+          ahead.push({
+            cx,
+            cz,
+            key,
+            dist,
+            future,
+            lod: chooseChunkLod(dist, lodScale),
+            prefetch: true,
+          });
+        }
+      }
+      ahead.sort((a, b) => a.future - b.future);
+      needed.push(...ahead.slice(0, 3));
+    }
+
     const budget = immediate ? Infinity : this.maxBuildsPerFrame;
     let built = 0;
     const activeKeys = new Set();
@@ -340,7 +390,8 @@ export class WorldStreamer {
     // Reserve the nearest tiles first. Keep an old LOD visible until its replacement arrives.
     for (const item of needed) {
       const existing = this.chunks.get(item.key);
-      item.wantsProps = item.dist <= propDistance + this.chunkSize * 1.4;
+      item.wantsProps =
+        !item.prefetch && item.dist <= propDistance + this.chunkSize * 1.4;
       const bytes = Math.max(
         tileBudget(item.lod, item.wantsProps),
         existing ? tileBudget(existing.lod, !!existing.props) : 0,
@@ -375,14 +426,23 @@ export class WorldStreamer {
       const existing = this.chunks.get(item.key);
       const wantsProps = item.wantsProps;
       const pending = this.pending.get(item.key);
+      // If props become necessary during a mesh-only fetch, display the
+      // incoming mesh first and request just its props on the next update.
+      if (pending?.prefetch && !item.prefetch && pending.lod === item.lod) {
+        pending.prefetch = false;
+        pending.dist = item.dist;
+        pending.meshOnly = true;
+      }
       if (
         pending &&
         (pending.lod !== item.lod ||
-          pending.wantsProps !== wantsProps ||
-          (wantsProps && pending.densityKey !== densityKey))
+          (!pending.meshOnly && pending.wantsProps !== wantsProps) ||
+          (pending.wantsProps && pending.densityKey !== densityKey))
       )
         this.pending.delete(item.key);
+      if (pending) pending.prefetch = !!item.prefetch;
       if (existing) {
+        existing.prefetched = !!item.prefetch;
         existing.distance = item.dist;
         if (!wantsProps && existing.props) {
           existing.props = null;
@@ -397,7 +457,11 @@ export class WorldStreamer {
       }
       if (built >= budget) continue;
       if (this.worker && !immediate) {
-        if (this.pending.has(item.key) || this.inFlight.size >= 8) continue;
+        if (
+          this.pending.has(item.key) ||
+          this.inFlight.size >= (item.prefetch ? 6 : 8)
+        )
+          continue;
         const id = ++this.jobSeq;
         this.inFlight.add(id);
         this.pending.set(item.key, {
@@ -405,6 +469,7 @@ export class WorldStreamer {
           id,
           generation: this.generation,
           dist: item.dist,
+          prefetch: !!item.prefetch,
           wantsProps,
           densityKey,
         });
@@ -476,7 +541,9 @@ export class WorldStreamer {
     let triangles = 0;
     let instances = 0;
     let bytes = 0;
+    let prefetched = 0;
     for (const c of this.chunks.values()) {
+      if (c.prefetched) prefetched++;
       lodCounts[c.lod]++;
       triangles += c.triangles;
       bytes +=
@@ -503,6 +570,8 @@ export class WorldStreamer {
       lastBuildMs: Number(this.lastBuildMs.toFixed(2)),
       workerActive: !!this.worker,
       pendingJobs: this.pending.size,
+      prefetched,
+      staleResults: this.staleResults,
     };
   }
 

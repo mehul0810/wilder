@@ -1,4 +1,4 @@
-# Cedar Court v10 · four-phase implementation review
+# Cedar Court v11 · four-phase implementation review
 
 [Reality Lab](../reality.html) exercises a synthetic 100 × 100 m site. The table separates working features from remaining engineering and evidence. The scene is experimental. No physical-device performance or photographic match has been established.
 
@@ -7,9 +7,9 @@
 | Priority | Available now | Remaining work |
 | --- | --- | --- |
 | 1. Glass | Gallery shows the furnished interior. WebGL2 samples opaque color and depth using IOR, thickness and tint. | Resolve overlapping layers, measure refraction against calibrated glass and handle off-screen objects. |
-| 2. Reflections | Glass traces up to 18 screen-space samples with environment fallback. Both backends render the pool from a mirrored camera. A six-direction probe supplies low-frequency lounge reflections. | Capture higher-frequency room reflections and handle dynamic objects. |
+| 2. Reflections | Glass traces up to 18 screen-space samples with environment fallback. Both backends can mirror the pool or the polished lounge table. A six-direction probe supplies low-frequency lounge reflections. | Support multiple visible planes and transparent reflected surfaces. |
 | 3. Temporal AA | Walking camera exercises jitter, reprojection and neighborhood clamping. Glass, water and deforming meshes reject stale background or rigid motion. | Accurate per-vertex motion and measured ghosting tests. |
-| 4. Temporal upscaling | Temporal 1.5× shades at two thirds of each output dimension with full-size history. Unsupported targets fall back to native FXAA. | Test reconstruction quality and sustained cost on device at 4K output. |
+| 4. Temporal upscaling | Temporal 1.5× shades at two thirds of each output dimension with full-size history, subpixel reprojection and variance clipping. Unsupported targets fall back to native FXAA. | Test reconstruction quality and sustained cost on device at 4K output. |
 | 5. Indirect light | Two volumes with 32 total probes interpolate four diffuse bounces from 33 pavilion patches, with sun occlusion and emissive fixtures. Three disk lights add direct shading and approximate contact shadows. WebGL2 can source the first solar bounce from the reflective shadow map. | Automate scene extraction, improve leakage at partitions, support multiple volumes and compare to path-traced reference frames. |
 | 6. Materials | Lounge fabric and travertine use filtered procedural finishes. Scalar glTF extension inputs drive glass, clearcoat, sheen and anisotropic highlight approximations. | Extension textures, directional tangent-space anisotropy and calibrated skin scattering. |
 
@@ -87,3 +87,12 @@ Chromium 156.0.8078.79 on Debian 13 with SwiftShader returned one nonblank 3840 
 Linux Chromium 156 with SwiftShader at 244 × 137 produced pixel changes for pool reflections, f/1.4 focus, volumetric fog and camera shutter on WebGL2 and WebGPU. The Pool view submitted 47 mirrored draws on WebGL2 and 50 on WebGPU. Table detail submitted zero on both. These checks exercise rendering and culling. They do not quantify image quality or hardware speed.
 
 Next, measure sustained runs on physical adapters and compare the lens pass to a matched offline shot. Remaining limits include foreground blur, object motion, coarse shadow sampling, transparent reflection layers and decoded scan memory. The series tool reports the median and worst p95 across matching device runs.
+
+
+### v11 rendering and world checks
+
+The [comparison frames and test steps](REALITY.md#indoor-reflections-and-independent-motion) cover the lounge reflection and independent vehicle motion. Linux Chromium 156 with SwiftShader at 244 × 137 showed pixel changes for both controls on WebGL2 and WebGPU. WebGL2 also played the Traffic shot using 163 × 91 input. The next quality checks are motion trails around wheels, foreground edges and temporal stability at 4K on physical devices.
+
+In [World](../world.html), grass now varies in curvature, width and color at 18 triangles per tuft. WebGPU terrain shades shoreline, meadow, rock and snow before lighting. Both renderers fade small ground details with pixel footprint.
+
+With a worker, the streamer predicts up to two seconds of travel, capped at one chunk. Up to three candidate meshes follow visible requests in each update. They share the existing byte and build budgets and leave two of eight worker slots available. The HUD counts resident speculative meshes as **ahead**. Props, colliders and draws wait for promotion. Unit tests cover direction changes, late replies, promotion and budget pressure. Production qualification still needs long traversals with measured memory, frame stalls and network-backed assets.

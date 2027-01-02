@@ -12,6 +12,11 @@ uniform highp sampler2D currentColor, currentDepth, history, motionMap;
 uniform mat4 inverseVP, previousVP;
 uniform bool valid;
 out vec4 result;
+// Luma and two signed chroma channels, in linear HDR.
+vec3 toYCoCg(vec3 c){
+  return vec3(dot(c,vec3(.25,.5,.25)),.5*(c.r-c.b),.5*c.g-.25*(c.r+c.b));
+}
+vec3 toRGB(vec3 c){return vec3(c.x+c.y-c.z,c.x+c.z,c.x-c.y-c.z);}
 void main(){
   vec3 color = texture(currentColor,vUv).rgb;
   float depth = texture(currentDepth,vUv).r;
@@ -23,16 +28,29 @@ void main(){
   vec4 prev = texelFetch(motionMap,pixel,0);
   if(prev.w <= 0. || abs(prev.z)>prev.w) return;
   vec2 uv = prev.xy/prev.w*.5+.5;
-  if(any(lessThan(uv,vec2(0))) || any(greaterThan(uv,vec2(1)))) return;
-  vec4 past = texture(history,uv);
-  if(abs(prev.w-past.a) > .015*prev.w) return;
+  // The motion buffer represents pixel centres at the internal resolution.
+  // Carry each output sample's fractional offset into the full-size history.
   vec2 size = vec2(textureSize(currentColor,0));
-  vec3 lo=color, hi=color;
+  bool upscale = textureSize(history,0).x > int(size.x);
+  if(upscale) uv+=vUv-(vec2(pixel)+.5)/size;
+  if(any(lessThan(uv,vec2(0))) || any(greaterThan(uv,vec2(1)))) return;
+  vec4 past = textureLod(history,uv,0.);
+  if(abs(prev.w-past.a) > .015*prev.w) return;
+  vec3 center=toYCoCg(color), lo=center, hi=center;
+  vec3 sum=vec3(0.), squares=vec3(0.);
   for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++){
-    vec3 c=texture(currentColor,vUv+vec2(x,y)/size).rgb;
+    vec3 c=toYCoCg(textureLod(currentColor,vUv+vec2(x,y)/size,0.).rgb);
     lo=min(lo,c);
     hi=max(hi,c);
+    sum+=c;
+    squares+=c*c;
   }
+  vec3 mean=sum/9.;
+  vec3 sigma=sqrt(max(vec3(0.),squares/9.-mean*mean));
+  vec3 old=toYCoCg(past.rgb);
+  vec3 clipped=clamp(old,max(lo,mean-1.35*sigma),min(hi,mean+1.35*sigma));
+  float reactive=smoothstep(.08,.5,abs(old.x-clipped.x)/max(.02,center.x));
+  if(upscale) center.x=clamp(center.x+.22*(center.x-mean.x),lo.x,hi.x);
   float motion=length((uv-vUv)*size);
-  result.rgb=mix(color,clamp(past.rgb,lo,hi),.88*exp(-.045*motion));
+  result.rgb=max(vec3(0.),toRGB(mix(center,clipped,.88*(1.-reactive)*exp(-.045*motion))));
 }`;

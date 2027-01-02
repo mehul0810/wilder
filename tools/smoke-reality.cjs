@@ -59,13 +59,19 @@ async function main() {
     };
     await ready();
     assert.match(await page.innerText('#status'), /20 lots/);
-    if (process.argv.includes('--cinema')) {
-      for (const [view, id, setting] of [
-        ['Pool', 'reflection', true],
-        ['Table detail', 'lens', '1.4'],
-        ['Street', 'shaftFog', true],
-        ['Walking camera', 'shutter', true],
-      ]) {
+    const layers = process.argv.includes('--layers');
+    if (layers || process.argv.includes('--cinema')) {
+      for (const [view, id, setting] of layers
+        ? [
+            ['Table detail', 'polish', true],
+            ['Traffic', 'objects', true],
+          ]
+        : [
+            ['Pool', 'reflection', true],
+            ['Table detail', 'lens', '1.4'],
+            ['Street', 'shaftFog', true],
+            ['Walking camera', 'shutter', true],
+          ]) {
         await page.selectOption('#view', view);
         await ready();
         const result = await page.evaluate(
@@ -101,9 +107,21 @@ async function main() {
           { id, setting },
         );
         console.log(view, id, result.sum);
-        if (id === 'reflection')
+        if (id === 'reflection' || id === 'polish')
           assert.match(result.status, /[1-9]\d* mirror draws/);
         assert.ok(result.sum > 0, 'No change from ' + id);
+      }
+      if (layers && !gpu) {
+        await page.selectOption('#resolve', 'up');
+        await ready();
+        assert.match(await page.innerText('#status'), /→ temporal/);
+        await page.click('#play');
+        await page.waitForFunction(
+          () =>
+            !document.querySelector('#status').textContent.includes('0.00 s'),
+        );
+        await page.click('#play');
+        await ready();
       }
       assert.deepEqual(errors, []);
       return;

@@ -1,12 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULT_WORLD_CONFIG } from './noise.js';
-import { scatterChunkProps } from './props.js';
+import { createGrassMesh, scatterChunkProps } from './props.js';
 import {
   buildChunkMesh,
   buildHeightmapRGBA,
   chooseChunkLod,
   LOD_SEGMENTS,
+  tileBudget,
   WorldStreamer,
 } from './world.js';
 
@@ -127,4 +128,73 @@ test('LOD hysteresis holds the current mesh during small boundary crossings', ()
   const far = sample(100);
   assert.notEqual(far, near);
   assert.equal(sample(91), far);
+});
+
+test('grass curves deterministically at a fixed triangle budget', () => {
+  const mesh = createGrassMesh();
+  assert.deepEqual(mesh, createGrassMesh());
+  assert.equal(mesh.indices.length, 18 * 3);
+  const heights = new Set();
+  for (let i = 0; i < mesh.normals.length; i += 3) {
+    assert.ok(Math.abs(Math.hypot(...mesh.normals.slice(i, i + 3)) - 1) < 1e-6);
+    if (i % 15 === 12) heights.add(mesh.positions[i + 1]);
+  }
+  assert.equal(heights.size, 6);
+});
+
+test('worker prefetch follows travel and promotes meshes without rebuilding them', () => {
+  const s = new WorldStreamer();
+  const jobs = [];
+  s.worker = { postMessage: (job) => jobs.push(job) };
+  const settings = { viewRadius: 0, propDistance: -200, velocity: [35, 0] };
+  s.update(32, 32, settings);
+  assert.deepEqual(
+    jobs.map((j) => j.cx),
+    [0, 1],
+  );
+  assert.equal(jobs[1].wantsProps, false);
+  for (const j of jobs)
+    s.handleWorkerResult({ ...j, mesh: buildChunkMesh(j.cx, j.cz, 64, 6) });
+  assert.equal(s.stats().prefetched, 1);
+  const mesh = s.chunks.get('1,0').mesh;
+  s.update(96, 32, settings);
+  assert.equal(s.chunks.get('1,0').mesh, mesh);
+  assert.equal(s.stats().prefetched, 0);
+  const ahead = jobs.at(-1);
+  assert.equal(ahead.cx, 2);
+  s.update(96, 32, { ...settings, velocity: [-35, 0] });
+  s.handleWorkerResult(ahead);
+  assert.equal(s.stats().staleResults, 1);
+  assert.ok(!s.chunks.has('2,0'));
+});
+
+test('speculation leaves room for visible work and respects resident budget', () => {
+  for (const constrained of [true, false]) {
+    const s = new WorldStreamer(
+      constrained ? { maxResidentBytes: tileBudget(0, true) } : {},
+    );
+    const jobs = [];
+    s.worker = { postMessage: (j) => jobs.push(j) };
+    if (!constrained) for (let i = 0; i < 5; i++) s.inFlight.add(-i);
+    s.update(32, 32, { viewRadius: 0, velocity: [80, 0] });
+    assert.deepEqual(
+      jobs.map((j) => j.cx),
+      [0],
+    );
+  }
+});
+
+test('an in-flight prefetch stays useful when props become visible', () => {
+  const s = new WorldStreamer();
+  const jobs = [];
+  s.worker = { postMessage: (j) => jobs.push(j) };
+  s.update(32, 32, { viewRadius: 0, velocity: [40, 0] });
+  const ahead = jobs[1];
+  s.update(96, 32, { viewRadius: 0 });
+  assert.equal(jobs.length, 2);
+  s.handleWorkerResult({ ...ahead, mesh: buildChunkMesh(1, 0, 64, 6) });
+  assert.equal(s.chunks.get('1,0').prefetched, false);
+  s.update(96, 32, { viewRadius: 0 });
+  assert.equal(jobs[2].needMesh, false);
+  assert.equal(jobs[2].wantsProps, true);
 });

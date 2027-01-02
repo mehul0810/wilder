@@ -221,6 +221,8 @@ uniform int uSurfaceMode; // 0 = standard PBR, 1 = procedural terrain, 2 = anima
 uniform float uWaterLevel;
 uniform bool uMirrored;
 uniform bool uPlanar;
+uniform bool tableCapture;
+uniform float motionGroup;
 uniform sampler2D uReflection;
 uniform vec2 uPixelSize;
 uniform float uFoliageWrap;
@@ -483,6 +485,9 @@ void main() {
     float rockMask = smoothstep(0.14, 0.32, slope + (detail - 0.5) * 0.09);
     col = mix(col, granite, rockMask);
 
+    // Fade the fine grain before a screen pixel covers half a noise cell.
+    float grit = 1. - smoothstep(.025,.08,max(length(dx),length(dy)));
+    if(grit>0.) col *= 1.+grit*.44*(skyNoise(worldPosition.xz*6.)-.5);
     float snowHeight = smoothstep(23.5, 33.5, h + (macro - 0.5) * 7.5);
     float snowSlope = 1.0 - smoothstep(0.32, 0.56, slope);
     float snowMask = clamp(snowHeight * snowSlope + uWetness * 0.0, 0.0, 1.0);
@@ -595,7 +600,14 @@ void main() {
   }
   // A fully opaque motion marker replaces the background even with blending.
   motion = previousClip.w == 0. ? vec4(0.,0.,-2.,1.) : previousClip;
-  outColor = vec4(color, alphaOut);
+  if(tableCapture && uSurfaceMode==6 && N.y>.995){
+    vec2 uv=gl_FragCoord.xy*uPixelSize;
+    vec2 r=uPixelSize*2.;
+    vec3 reflected=(textureLod(uReflection,uv+r,0.).rgb+textureLod(uReflection,uv-r,0.).rgb+
+      textureLod(uReflection,uv+vec2(r.x,-r.y),0.).rgb+textureLod(uReflection,uv+vec2(-r.x,r.y),0.).rgb)*.25;
+    color=mix(color,reflected,.04+.64*rim);
+  }
+  outColor = vec4(color, motionGroup>0.?1.+motionGroup:alphaOut);
 }`;
 
 const depthVertex = `#version 300 es
@@ -755,7 +767,7 @@ export class WebGL2Renderer {
       'blockerCount', 'blockerCenter[0]', 'blockerExtent[0]', 'blockerColor[0]',
       'occlusionMap', 'occlusionStrength', 'useBounce', 'softShadows', 'lightToWorld', 'shadowSpan', 'fluxMap',
       'opaqueColor','opaqueDepth','opticsVP','optics','fabric',
-      'uMirrored', 'uPlanar', 'uReflection', 'uPixelSize',
+      'tableCapture','motionGroup','uMirrored', 'uPlanar', 'uReflection', 'uPixelSize',
       'room[0]','probes[0]','pageAtlas','facadeId','uSnowDepth','uSurfaceMode', 'uWaterLevel', 'uFoliageWrap', 'uWetness', 'uSunDim',
       'uAlphaCutoff', 'uNormalScale', 'uSnowCap','uShaftFog', 'uApplyFog', 'uUseDither',
       'uSunDir', 'uLightDir', 'uLightColor', 'uSkyZenith', 'uSkyHorizon',
@@ -1146,7 +1158,7 @@ export class WebGL2Renderer {
     this.post?.invalidateHistory();
   }
 
-  drawOpaque(scene, { projection, view, viewProjection, invViewProj, eye, sun, time, lightVP0, lightVP1, nearExtent, nearDepth, detail, mirrored }) {
+  drawOpaque(scene, { projection, view, viewProjection, invViewProj, eye, sun, time, lightVP0, lightVP1, nearExtent, nearDepth, detail, mirrored, tabletop=false, motionCount=0 }) {
     const gl = this.gl;
     gl.clearColor(sun.horizon[0], sun.horizon[1], sun.horizon[2], 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -1192,8 +1204,10 @@ export class WebGL2Renderer {
     if (flux) gl.uniformMatrix4fv(this.locations.lightToWorld, false, invertMat4(lightVP0));
     gl.uniform1i(this.locations.uMirrored, mirrored);
     gl.uniform1i(this.locations.uPlanar, 0);
+    gl.uniform1i(this.locations.tableCapture,tabletop);
     gl.activeTexture(gl.TEXTURE8);
-    gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.bindTexture(gl.TEXTURE_2D, tabletop?this.post.targets.bloomB.tex:null);
+    if(tabletop)gl.uniform2f(this.locations.uPixelSize,1/this.post.width,1/this.post.height);
     gl.uniformMatrix4fv(this.locations.projection, false, projection);
     gl.uniformMatrix4fv(this.locations.view, false, view);
     gl.uniformMatrix4fv(this.locations.lightVP0, false, lightVP0);
@@ -1201,7 +1215,7 @@ export class WebGL2Renderer {
     gl.uniform3fv(this.locations.eye, eye);
     gl.uniform1i(this.locations.shadowsEnabled, this.shadows && this.shadowCascades ? 1 : 0);
     gl.uniform1f(this.locations.uWindSpeed, this.atmosphere.windSpeed ?? 1.0);
-    gl.uniform1f(this.locations.uWaterLevel, this.atmosphere.waterLevel ?? 0.0);
+    gl.uniform1f(this.locations.uWaterLevel, mirrored && scene.tableMirror ? scene.tableMirror.min[1] : this.atmosphere.waterLevel ?? 0.0);
     gl.uniform1f(this.locations.uSnowDepth,this.atmosphere.snowDepth??0);
     gl.uniform1f(this.locations.uWetness, this.atmosphere.wetness ?? 0.0);
     gl.uniform1f(this.locations.uSunDim, this.atmosphere.sunDim ?? 1.0);
@@ -1247,6 +1261,7 @@ export class WebGL2Renderer {
         blendEntities.push(e);
         continue;
       }
+      gl.uniform1f(this.locations.motionGroup,e.motionGroup<=motionCount?e.motionGroup:0);
       gl.uniform1i(this.locations.facadeId,scene.virtualAtlas?(e.material.facadeId??-1):-1)
       gl.uniform4f(this.locations.optics,0,1,0,e.material.clearcoat??0);
       gl.uniform3f(this.locations.fabric,e.material.sheen??0,e.material.anisotropy??0,e.material.skin??0);
@@ -1417,8 +1432,8 @@ export class WebGL2Renderer {
 
     const common = { projection, sun, time, lightVP0, lightVP1, nearExtent, nearDepth, detail };
     const target = this.post.targets.bloomB;
-    const level = this.atmosphere.waterLevel ?? 0;
-    const bounds = this.planarWater && scene.waterBounds;
+    const level = scene.tableMirror?.min[1] ?? this.atmosphere.waterLevel ?? 0;
+    const bounds = scene.tableMirror ?? (this.planarWater && scene.waterBounds);
     const region = bounds && c.position[1] > level && bounds.min[1] === level &&
       waterRegion(bounds, viewProjection, target.width, target.height);
     let reflected = null;
@@ -1437,7 +1452,7 @@ export class WebGL2Renderer {
     }
     this.post.bindScene();
     let { drawCalls, triangles, instances, culled, waterEntities, blendEntities } =
-      this.drawOpaque(scene, { ...common, view, viewProjection, invViewProj, eye: c.position, mirrored: false });
+      this.drawOpaque(scene, { ...common, view, viewProjection, invViewProj, eye: c.position, mirrored: false, tabletop:!!(scene.tableMirror && reflected),motionCount:c.velocities?.length??0 });
     this.renderStats.reflectionTriangles = reflected?.triangles ?? 0;
     this.renderStats.reflectionDraws = reflected?.drawCalls ?? 0;
     this.renderStats.reflectionPixels = reflected ? region[2] * region[3] : 0;
@@ -1471,6 +1486,7 @@ export class WebGL2Renderer {
         gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
         gl.uniformMatrix4fv(this.locations.previousMVP, false, new Float32Array(16));
       }
+      gl.uniform1f(this.locations.motionGroup,0);
       gl.uniform1i(this.locations.facadeId,-1)
       for (const e of blendEntities) {
         const mat=e.material;
@@ -1497,7 +1513,7 @@ export class WebGL2Renderer {
         triangles += m.count / 3;
       }
       for (const e of waterEntities) {
-        gl.uniform1i(this.locations.uPlanar, reflected && e.material.planar ? 1 : 0);
+        gl.uniform1i(this.locations.uPlanar, reflected && !scene.tableMirror && e.material.planar ? 1 : 0);
         const model = this.model(e);
         const m = this.bindGeometry(e.mesh, this.locations, null);
         gl.uniform1i(this.locations.uInstanced, 0);

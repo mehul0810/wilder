@@ -29,7 +29,7 @@ fn reflectWater(uv:vec2f,base:vec3f)->vec3f{
   let v=normalize(ray);
   let dir=reflect(v,n);
   let fresnel=.02+.98*pow(1.-clamp(dot(-v,n),0.,1.),5.);
-  if(camera.horizon.w>0.){
+  if(camera.horizon.w==1.){
     let reflected=textureSampleLevel(mirrorMap,linearSampler,clamp(uv+n.xz*.23,vec2f(0.),vec2f(1.)),0.).rgb;
     return mix(base,reflected,fresnel);
   }
@@ -84,6 +84,16 @@ struct Quad { @builtin(position) p:vec4f, @location(0) uv:vec2f }
   let pixel=textureSample(scene,linearSampler,q.uv);
   var c=pixel.rgb;
   if(pixel.a<.5 && options.z>0.){c=reflectWater(q.uv,c);}
+  if(camera.horizon.w==2. && abs(pixel.a-.75)<.01){
+    let rows=transpose(camera.vp);
+    let ndc=q.uv*vec2f(2.,-2.)+vec2f(-1.,1.);
+    let ray=normalize(rows[3].xyz+rows[0].xyz*ndc.x/dot(rows[0].xyz,rows[0].xyz)+rows[1].xyz*ndc.y/dot(rows[1].xyz,rows[1].xyz));
+    let r=1./vec2f(textureDimensions(mirrorMap));
+    let other=vec2f(r.x,-r.y);
+    let reflected=(textureSampleLevel(mirrorMap,linearSampler,q.uv+r,0.).rgb+textureSampleLevel(mirrorMap,linearSampler,q.uv-r,0.).rgb+
+      textureSampleLevel(mirrorMap,linearSampler,q.uv+other,0.).rgb+textureSampleLevel(mirrorMap,linearSampler,q.uv-other,0.).rgb)*.25;
+    c=mix(c,reflected,.04+.64*pow(1.-abs(ray.y),5.));
+  }
   if(lens.params.z>0.){c=lensColor(q.uv,c);}
   if(options.y>0.){
     let step=1.5/vec2f(textureDimensions(glow));
@@ -120,7 +130,7 @@ export class GpuPost {
       minFilter: 'linear',
       magFilter: 'linear',
     });
-    this.lens=device.createBuffer({size:80,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
+    this.lens=device.createBuffer({size:208,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
     this.options = device.createBuffer({
       size: 16,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,

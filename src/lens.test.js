@@ -73,3 +73,21 @@ test('post pass detaches depth from the shared material sampler after drawing', 
   post.compose({ bloomEnabled: false, lens: new Float32Array(20) });
   assert.equal(bindings.get(2), null);
 });
+
+test('object velocities use independent previous clip offsets over 1/120 second', () => {
+  const eye = { position: [0, 0, 5], target: [0, 0, 0], fov: 60 };
+  const frame = (velocities) =>
+    lensFrame({ ...eye, velocities }, 800, 450, 0.25, 210);
+  const lens = frame([
+    [12, 0, 0],
+    [0, 0, -6],
+  ]);
+  assert.equal(lens.byteLength, 208);
+  assert.ok(
+    Math.abs(lens[20] + 0.1 * perspective(60, 800 / 450, 0.25, 210)[0]) < 1e-6,
+  );
+  assert.ok(Math.abs(lens[27] + 0.05) < 1e-6);
+  assert.ok(lens.slice(28).every((n) => n === 0));
+  assert.throws(() => frame([[NaN, 0, 0]]), RangeError);
+  assert.throws(() => frame(Array(9).fill([0, 0, 0])), RangeError);
+});

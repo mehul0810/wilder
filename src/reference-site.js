@@ -467,7 +467,10 @@ export function buildSite(scene) {
       translation: [-19.3, car?.heave ?? 0, car?.z ?? 6],
       rotation: [0, 1, 0, 0],
     });
-    for (const e of moving) e.modelMatrix = matrix;
+    for (const e of moving) {
+      e.modelMatrix = matrix;
+      e.motionGroup = 1;
+    }
     buoy.position[1] = life?.float.y ?? 0.28;
     lamp.emissiveFactor = t % 18 < 7 ? [3, 0.02, 0.01] : [0.02, 2, 0.08];
     flowers.material.baseColorFactor = [

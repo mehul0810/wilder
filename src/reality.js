@@ -27,6 +27,7 @@ const views = [
   [[-15, 2.8, 38], [-25, 3, 32], 25],
   [[0.18, 1.49, -1.9], [0.06, 1.51, -6.36], 20],
   [[-1.44, 1.1, -3.23], [0.29, 0.93, -4.94], 41],
+  [[-16.7, 1.2, 6], [-11.7, 0.91, 6], 32],
 ];
 const scene = new Scene(),
   camera = {},
@@ -149,6 +150,13 @@ function draw() {
   sky.time = time;
   sky.compensationEV = Number($('ev').value);
   pose(time, life);
+  scene.tableMirror =
+    $('polish').checked && ['Lounge', 'Table detail'].includes($('view').value)
+      ? scene.tableBounds
+      : null;
+  camera.velocities = $('objects').checked
+    ? [[0, life.traffic.velocity, -life.traffic.speed]]
+    : [];
   road.material = $('asphalt').checked ? asphalt : roadFallback;
   road.bounceColor = road.material === asphalt ? [0.11, 0.11, 0.1] : null;
   renderer.planarWater = $('reflection').checked;
@@ -369,7 +377,9 @@ async function measure() {
     if (aborted) throw Error('Measurement cancelled.');
     const stats = pacingStats(intervals);
     const report = {
-      scene: 'cedar-v10',
+      scene: 'cedar-v11',
+      polish: $('polish').checked,
+      objects: $('objects').checked,
       shutter: $('shutter').checked,
       native4K: $('uhd').checked,
       lamps: scene.lamps,
@@ -557,6 +567,8 @@ async function start() {
   };
   $('lens').onchange =
     $('focus').onchange =
+    $('polish').onchange =
+    $('objects').onchange =
     $('shutter').onchange =
     $('shaftFog').onchange =
     $('ev').onchange =

@@ -177,6 +177,8 @@ export class PostProcessor {
       direction: gl.getUniformLocation(this.blurProg, 'uDirection'),
     };
     this.compLocs = {
+      objectIds:gl.getUniformLocation(this.compProg,'objectIds'),
+      travel:gl.getUniformLocation(this.compProg,'travel[0]'),
       lens:gl.getUniformLocation(this.compProg,'lens'),
       depth:gl.getUniformLocation(this.compProg,'lensDepth'),
       shutter:gl.getUniformLocation(this.compProg,'shutter'),
@@ -429,9 +431,13 @@ export class PostProcessor {
     gl.activeTexture(gl.TEXTURE2);
     gl.bindTexture(gl.TEXTURE_2D,scene.depth);
     gl.uniform1i(this.compLocs.depth,2);
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D,scene.tex);
+    gl.uniform1i(this.compLocs.objectIds,3);
     if(lens){
       gl.uniform4fv(this.compLocs.lens,lens.subarray(0,4));
-      gl.uniformMatrix4fv(this.compLocs.shutter,false,lens.subarray(4));
+      gl.uniformMatrix4fv(this.compLocs.shutter,false,lens.subarray(4,20));
+      if(lens.length>20)gl.uniform4fv(this.compLocs.travel,lens.subarray(20));
     }else gl.uniform4f(this.compLocs.lens,0,0,0,0);
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, bloomA.tex);
@@ -445,6 +451,8 @@ export class PostProcessor {
     gl.uniform1f(this.compLocs.shaftStrength, shaftStrength);
     gl.uniform3fv(this.compLocs.shaftTint, shaftTint);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D,null);
     // The next opaque pass writes this depth attachment. Unit 2 is also
     // a material sampler and must never retain the depth texture.
     gl.activeTexture(gl.TEXTURE2);

@@ -14,19 +14,36 @@ export function lensGain(mm, focus, aperture, width) {
 // cadence. A still or cut has no earlier pose and hence no motion trails.
 export function lensFrame(camera, width, height, near, far) {
   const { focus, aperture, shutterPose } = camera;
-  if (!aperture && !shutterPose) return null;
-  const data = new Float32Array(20);
+  const velocities = camera.velocities ?? [];
+  if (!aperture && !shutterPose && !velocities.length) return null;
+  if (velocities.length > 8)
+    throw RangeError('Eight independent motion groups supported');
+  const data = new Float32Array(velocities.length ? 52 : 20);
   data.set([
     focus ?? 1,
     aperture ? lensGain(camera.mm, focus, aperture, width) : 0,
     near,
     far,
   ]);
-  if (shutterPose) {
+  if (shutterPose || velocities.length) {
     const projection = perspective(camera.fov, width / height, near, far);
     const vp = (pose) =>
       multiplyMat4(projection, lookAt(pose.position, pose.target));
-    data.set(multiplyMat4(vp(shutterPose), invertMat4(vp(camera))), 4);
+    const previous = vp(shutterPose ?? camera);
+    data.set(multiplyMat4(previous, invertMat4(vp(camera))), 4);
+    // Translate by the distance traveled during a 1/120 second exposure.
+    // Clip-space offsets are divided by current view depth in the shader.
+    velocities.forEach((velocity, i) => {
+      if (velocity.length !== 3 || !velocity.every(Number.isFinite))
+        throw RangeError('Invalid velocity');
+      for (let row = 0; row < 4; row++)
+        data[20 + 4 * i + row] =
+          -(
+            previous[row] * velocity[0] +
+            previous[row + 4] * velocity[1] +
+            previous[row + 8] * velocity[2]
+          ) / 120;
+    });
   }
   return data;
 }
@@ -35,12 +52,16 @@ export const lensGL = `
 uniform highp sampler2D lensDepth;
 uniform vec4 lens;
 uniform mat4 shutter;
+uniform highp sampler2D objectIds;
+uniform vec4 travel[8];
 float metres(float z){return lens.z/(1.-z*(1.-lens.z/lens.w));}
 vec3 lensColor(vec2 uv,vec3 base,out bool blurred){
   float z=textureLod(lensDepth,uv,0.).r;
   float depth=metres(z);
   float radius=min(14.,lens.y*abs(1.-lens.x/depth));
   vec4 prior=shutter*vec4(uv*2.-1.,z*2.-1.,1.);
+  int groupId=int(round(texelFetch(objectIds,ivec2(uv*vec2(textureSize(objectIds,0))),0).a))-2;
+  if(groupId>=0 && groupId<8)prior+=travel[groupId]/depth;
   vec2 size=vec2(textureSize(uScene,0));
   vec2 motion=vec2(0.);
   if(prior.w>.001) motion=(prior.xy/prior.w*.5+.5-uv)*size;
@@ -63,7 +84,7 @@ vec3 lensColor(vec2 uv,vec3 base,out bool blurred){
 }`;
 
 export const lensGPU = `
-struct Lens { params:vec4f, shutter:mat4x4f }
+struct Lens { params:vec4f, shutter:mat4x4f, travel:array<vec4f,8> }
 @group(0) @binding(7) var<uniform> lens:Lens;
 fn metres(z:f32)->f32{return lens.params.z/(1.-z*(1.-lens.params.z/lens.params.w));}
 fn lensColor(uv:vec2f,base:vec3f)->vec3f{
@@ -71,7 +92,9 @@ fn lensColor(uv:vec2f,base:vec3f)->vec3f{
   let z=textureLoad(depthMap,vec2i(uv*size),0);
   let depth=metres(z);
   let radius=min(14.,lens.params.y*abs(1.-lens.params.x/depth));
-  let prior=lens.shutter*vec4f(uv*vec2f(2.,-2.)+vec2f(-1.,1.),z*2.-1.,1.);
+  var prior=lens.shutter*vec4f(uv*vec2f(2.,-2.)+vec2f(-1.,1.),z*2.-1.,1.);
+  let groupId=i32(round(textureLoad(scene,vec2i(uv*size),0).a))-2;
+  if(groupId>=0 && groupId<8){prior+=lens.travel[groupId]/depth;}
   var motion=vec2f(0.);
   if(prior.w>.001){motion=(prior.xy/prior.w*vec2f(.5,-.5)+.5-uv)*size;}
   motion*=min(1.,24./max(.001,length(motion)));

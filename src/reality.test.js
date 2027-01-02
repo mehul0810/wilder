@@ -273,6 +273,23 @@ test('regression CLI recomputes p95 and rejects mismatched reports', async (t) =
     sky: { ...high.sky, shaftFog: true },
     renderer: { ...high.renderer, software: false, gpu: 'Fixture adapter' },
   };
+  const layers = {
+    ...cinema,
+    scene: 'cedar-v11',
+    polish: true,
+    objects: false,
+  };
+  save(baseline, 20, [3840, 2160], layers);
+  for (const [changes, status] of [
+    [{}, 0],
+    [{ polish: false }, 2],
+    [{ objects: true }, 2],
+    [{ objects: undefined }, 2],
+    [{ polish: 1 }, 2],
+  ]) {
+    save(candidate, 20, [3840, 2160], { ...layers, ...changes });
+    assert.equal(compare(), status);
+  }
   const third = join(dir, 'third.json');
   const series = () =>
     spawnSync(process.execPath, [

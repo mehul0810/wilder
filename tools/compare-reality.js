@@ -21,7 +21,8 @@ function readRun(path) {
     intervals,
   } = report;
   const { gpu, software, shadowSize, hdr } = renderer;
-  const cinema = scene === 'cedar-v10';
+  const layers = scene === 'cedar-v11';
+  const cinema = layers || scene === 'cedar-v10';
   const calibrated = cinema || scene === 'cedar-v9';
   const lounge = calibrated || scene === 'cedar-v8';
   const virtual = lounge || scene === 'cedar-v7';
@@ -29,6 +30,9 @@ function readRun(path) {
   const current = sustained || scene === 'cedar-v5';
   const gl = backend === 'webgl2';
   if (
+    (layers &&
+      (typeof report.polish !== 'boolean' ||
+        typeof report.objects !== 'boolean')) ||
     (cinema &&
       (typeof report.shutter !== 'boolean' ||
         typeof sky?.shaftFog !== 'boolean' ||
@@ -102,6 +106,7 @@ function readRun(path) {
       'cedar-v8',
       'cedar-v9',
       'cedar-v10',
+      'cedar-v11',
     ].includes(scene) ||
     (scene !== 'cedar-v1' && typeof report.planarWater !== 'boolean') ||
     ((current || scene === 'cedar-v4') &&
@@ -126,6 +131,7 @@ function readRun(path) {
   }
   return {
     context: {
+      ...(layers ? { polish: report.polish, objects: report.objects } : {}),
       ...(cinema ? { shutter: report.shutter } : {}),
       ...(calibrated ? { native4K: report.native4K } : {}),
       ...(lounge ? { lamps: report.lamps } : {}),

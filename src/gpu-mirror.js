@@ -59,7 +59,7 @@ export class PoolCapture {
     cull,
     draw,
   ) {
-    const level = scene.waterBounds.min[1];
+    const level = (scene.tableMirror ?? scene.waterBounds).min[1];
     const mirrored = reflectedView(view, eye, level);
     const matrix = multiplyMat4(projection, mirrored.view);
     const data = frameData.slice();

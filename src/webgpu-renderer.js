@@ -68,7 +68,7 @@ fn vs(@location(0) position : vec3<f32>, @location(1) normal : vec3<f32>, @locat
   let rot = mat3x3f(vec3f(c,0,s),vec3f(0,1,0),vec3f(-s,0,c));
   var local = position * pose.w;
   let phase = pose.x*.13 + pose.z*.17;
-  local.x += sin(frame.weather.x*1.7+phase+position.y*.55)*max(local.y,0.)*obj.surface.y*frame.weather.y*.12;
+  local.x += sin(frame.weather.x*1.7+phase+position.y*.55)*max(local.y,0.)*select(obj.surface.y,0.,obj.surface.z==1.)*frame.weather.y*.12;
   let wp = obj.model * vec4f(rot * local + pose.xyz, 1.);
   out.tint = tint.yzw * color;
   out.pos = frame.vp * wp;
@@ -123,11 +123,33 @@ fn fs(in : VSOut) -> @location(0) vec4<f32> {
   let amb = mix(frame.skyHorizon.rgb, frame.skyZenith.rgb, skyMix) * 0.55;
   let indoor=sheltered(in.worldPos);
   if(indoor){ao*=contact(in.worldPos,N);}
-  let exposed=select(1.,0.,indoor)*smoothstep(.25,.92,N.y)*(1.-obj.surface.x);
+  let exposed=select(1.,0.,indoor)*smoothstep(.25,.92,N.y)*(1.-max(0.,obj.surface.x));
   let snow=frame.eye.w*exposed;
   let wet=frame.lightColor.w*exposed*(1.-snow);
   var albedo=mix(in.tint*base.rgb*(1.-.27*wet),vec3f(.82,.87,.94),snow);
   mr=mix(vec2f(mix(mr.x,.15,wet),mr.y),vec2f(.86,0.),snow);
+  // Terrain uses the wind slot for the local sea level.
+  if (obj.surface.z == 1.) {
+    let p=in.worldPos;
+    let h=p.y-obj.surface.y;
+    let slope=1.-clamp(N.y,0.,1.);
+    let region=cloudNoise(p.xz*.022);
+    let weights=abs(N* N);
+    let grain=dot(weights,vec3f(cloudNoise(p.yz*.18),cloudNoise(p.xz*.18),cloudNoise(p.xy*.18)));
+    let cliff=smoothstep(.14,.32,slope+(grain-.5)*.09);
+    let shoreline=1.-smoothstep(-.1,1.4,h);
+    let frost=max(snow,smoothstep(23.5,33.5,h+(region-.5)*7.5)*(1.-smoothstep(.32,.56,slope)));
+    let grass=mix(vec3f(.09,.19,.045),vec3f(.19,.27,.075),region);
+    let sand=mix(vec3f(.34,.29,.2),vec3f(.11,.09,.065),shoreline);
+    let rock=mix(vec3f(.11,.12,.135),vec3f(.29,.27,.25),grain);
+    let land=mix(sand,grass,smoothstep(.95,3.2,h));
+    albedo=mix(land,rock,max(cliff,.65*smoothstep(15.,26.,h)));
+    let grit=1.-smoothstep(.025,.09,worldPixel);
+    if(grit>0.){albedo*=1.+grit*.44*(cloudNoise(p.xz*6.)-.5);}
+    albedo=mix(albedo*(1.-.27*wet),vec3f(.85,.89,.95),frost);
+    mr.x=mix(mix(.89,.21,max(shoreline,wet)),.86,frost);
+    ao*=.72+.28*grain;
+  }
   if (obj.surface.z == 4.) {
     let across = dot(in.worldPos.xz,vec2f(1.,.64));
     let knot = cloudNoise(vec2f(across*3.8,in.worldPos.y*1.6));
@@ -158,10 +180,6 @@ fn fs(in : VSOut) -> @location(0) vec4<f32> {
   col+=irradiance*ao*albedo*(1.-mr.y)/3.14159;
   let coat=obj.emission.w*(.04+.96*pow(1.-min(nv,1.),5.));
   col=mix(col,env+lit*frame.lightColor.rgb*pow(nh,180.),coat);
-  if (obj.surface.z == 1.) {
-    let grass = mix(vec3f(.09,.18,.04),vec3f(.3,.26,.22),smoothstep(.1,.55,1.-N.y));
-    col *= mix(grass,vec3f(.89,.93,.98),smoothstep(56.,85.,in.worldPos.y)*smoothstep(.5,.95,N.y));
-  }
   let delta = frame.eye.xyz-in.worldPos;
   if (obj.surface.x > 0.5) {
     let wave = in.worldPos.xz * vec2f(.67,.91) + frame.weather.x * vec2f(.8,-1.2);
@@ -169,7 +187,7 @@ fn fs(in : VSOut) -> @location(0) vec4<f32> {
     let v = normalize(delta);
     let fresnel = .02+.98*pow(1.-clamp(dot(n,v),0.,1.),5.);
     let sky = mix(frame.skyHorizon.rgb,frame.skyZenith.rgb,max(reflect(-v,n).y,0.));
-    col = mix(col,sky,select(fresnel,0.,frame.skyHorizon.w>0.))+lit*frame.lightColor.rgb*pow(max(dot(reflect(-v,n),L),0.),180.);
+    col = mix(col,sky,select(fresnel,0.,frame.skyHorizon.w==1.))+lit*frame.lightColor.rgb*pow(max(dot(reflect(-v,n),L),0.),180.);
   }
   if(frame.skyHorizon.w>=0. && frame.skyZenith.w>0.){
     let stepM=length(delta)/6.;
@@ -189,6 +207,9 @@ fn fs(in : VSOut) -> @location(0) vec4<f32> {
     let phase=.64/(12.56637*pow(1.36-1.2*clamp(dot(-V,L),-1.,1.),1.5));
     col=col*trans+frame.skyHorizon.rgb*(1.-trans)*.7+frame.lightColor.rgb*litFog*phase;
   }else{col = mix(frame.skyHorizon.rgb,col,exp(-length(delta)*frame.weather.z));}
+  if(frame.skyHorizon.w==2. && obj.surface.z==6. && N.y>.995){
+    return vec4f(col,.75);
+  }
   return vec4f(col,1.-obj.surface.x);
 }
 `;
@@ -522,7 +543,7 @@ export class WebGPURenderer {
     const projection=perspective(c.fov,this.canvas.width/this.canvas.height,near,far);
     const view=lookAt(c.position,c.target);
     const vp=multiplyMat4(projection,view);
-    const region=this.pool.plan(this.planarWater && scene.waterBounds,vp,c.position,this.canvas.width,this.canvas.height);
+    const region=this.pool.plan(scene.tableMirror ?? (this.planarWater && scene.waterBounds),vp,c.position,this.canvas.width,this.canvas.height);
     this.post.bindMirror(region ? this.pool.view : null);
     this.bindAtlas(scene.virtualAtlas)
     const probe=this.indirectLight&&scene.probe
@@ -535,7 +556,7 @@ export class WebGPURenderer {
     frameData.set([...sun.activeLightDir, Number(this.renderStats.softShadows)], 16);
     frameData.set([...sun.lightColor, this.atmosphere.wetness ?? 0], 20);
     frameData.set([...sun.zenith, this.atmosphere.shaftFog ? 1 : 0], 24);
-    frameData.set([...sun.horizon, region ? 1 : 0], 28);
+    frameData.set([...sun.horizon, region ? (scene.tableMirror?2:1) : 0], 28);
     frameData.set([...c.position, this.atmosphere.snowDepth ?? 0], 32);
     frameData.set(
       [
@@ -626,9 +647,9 @@ export class WebGPURenderer {
         obj.frame = frameData;
         obj.data.set(model);
         obj.data.set(e.material.baseColorFactor ?? [1, 1, 1, 1], 16);
-        obj.data[20] = e.material.water ? 1 : 0;
+        obj.data[20] = e.material.water ? 1 : e.motionGroup<=c.velocities?.length ? -e.motionGroup : 0;
         obj.data[22] = scene.virtualAtlas && e.material.facadeId!=null? -1-e.material.facadeId : surfaceMode(e.material);
-        obj.data[21] = e.material.windAmp ?? 0;
+        obj.data[21] = obj.data[22] === 1 ? this.atmosphere.waterLevel ?? 0 : e.material.windAmp ?? 0;
         const mat = e.material;
         const ao = mat.textures?.occlusion;
         const mr = mat.textures?.metallicRoughness;

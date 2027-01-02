@@ -1,6 +1,6 @@
 # Wilder Reality Lab
 
-## Cedar Court v10
+## Cedar Court v11
 
 Serve the repository over HTTP and open [reality.html](../reality.html). One scene unit is one metre. The site spans −50 to +50 on X and Z, with Y up. It is an original synthetic scene for testing scale, materials, motion and browser performance. It has no surveyed counterpart.
 
@@ -9,6 +9,22 @@ The street is 8 m wide with two 2 m sidewalks. The pavilion has an 18 × 12 m ro
 Use **Play** to advance weather, traffic and the resident. **Save world** stores a snapshot in this browser for this origin. **Restore world** restores simulation and weather while keeping the current camera and render settings. **Reset time** restarts the simulation. Change **District** to compare scene load with and without the modular buildings. The displayed budget estimates district resources only.
 
 On WebGL2, compare **FXAA**, **Temporal AA** and **Temporal 1.5×** in **Walking camera** during playback. Read the actual internal and output dimensions in the status line. See the [20-priority review](ROADMAP.md) for current limitations.
+
+### Indoor reflections and independent motion
+
+| Table reflection off | Table reflection on |
+| --- | --- |
+| ![Travertine with diffuse lighting](images/cedar-v11-matte.jpg) | ![Polished table reflecting the dark books and vase](images/cedar-v11-polished.jpg) |
+
+In **Table detail**, reset time and toggle **Table reflection**. Look below the books and vase. These 620 × 349 WebGPU captures used Linux Chromium 156 with SwiftShader. Enabling the reflection added 29 mirror draws. This measures submitted work only.
+
+**Lounge** and **Table detail** give the table priority over the pool when the control is enabled. Each backend captures at most one horizontal plane per frame. Four samples soften the reflected image and a Fresnel term increases its contribution at grazing angles. The capture excludes translucent layers.
+
+Select **Traffic** and reset time. Toggle **Object blur** with the camera held still. The car moves along negative Z at 4 m/s at the start of the simulation. Opaque entities can set a one-based `motionGroup` indexing up to eight world-space velocity vectors in `camera.velocities` (metres per second). The shader reads a group marker from HDR alpha, then combines translation with the camera shutter transform. WebGL2 requires a floating-point scene buffer for group markers. Rotation, skin deformation and motion outside the current silhouette remain unresolved.
+
+Use **Temporal 1.5×** in WebGL2 and play the sequence. Subpixel history coordinates preserve output sample offsets within each input pixel. Neighborhood variance limits history in YCoCg, and abrupt brightness changes reduce its weight. Upscaling applies bounded luma sharpening. Compare edges against native output while moving. WebGPU still renders at native resolution.
+
+The v11 report records both controls. Compare runs with identical settings and scene versions.
 
 ### Exposure and reflections
 
@@ -25,7 +41,7 @@ With **Indirect light** on, a 24-sample pavilion grid and an eight-sample lounge
 Matched 41 mm Table detail frames from WebGPU in Linux Chromium with SwiftShader at 620 × 349. These JPEGs show the focus change. Use PNG captures for numerical comparisons.
 
 - In **Table detail**, choose **f/1.4** and change **Focus** between **2 m** and **6 m**. **Camera target** uses the distance to the current aim point. The thin-lens calculation uses a 36 mm gate and keeps exposure independent of aperture for comparisons.
-- In **District drive** or **Walking camera**, enable **Camera blur** and press **Play**. The lab samples the same camera path 1/120 second earlier, approximating a 180° shutter at 60 fps. The renderer accepts a `shutterPose` with a position and target. It does not track independent object motion.
+- In **District drive** or **Walking camera**, enable **Camera blur** and press **Play**. The lab samples the same camera path 1/120 second earlier, approximating a 180° shutter at 60 fps. The renderer accepts a `shutterPose` with a position and target.
 - In **Street**, try **Mist** and **Volumetric fog** together. Six samples integrate height-dependent extinction and directional sun scattering along each surface ray. The far shadow cascade tests visibility. The approximation can show banding and does not march through empty sky or the reflected view.
 - The lens pass takes up to 12 extra taps, caps blur radius at 14 pixels and camera travel at 24 pixels, and rejects nearer foreground samples. WebGL2 applies FXAA to unblurred pixels when temporal AA is off. The single depth layer can leave hard foreground silhouettes. Camera blur and depth of field default to off.
 
@@ -158,6 +174,8 @@ node tools/smoke-reality.cjs --lounge
 node tools/smoke-reality.cjs --lounge --webgpu
 node tools/smoke-reality.cjs --cinema
 node tools/smoke-reality.cjs --cinema --webgpu
+node tools/smoke-reality.cjs --layers
+node tools/smoke-reality.cjs --layers --webgpu
 node tools/smoke-reality.cjs --uhd
 node tools/smoke-reality.cjs --uhd --webgpu
 ```

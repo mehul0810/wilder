@@ -169,24 +169,29 @@ export function createGrassMesh() {
   const out = { positions: [], normals: [], uvs: [], colors: [], indices: [] };
   const bladeCount = 6;
   for (let i = 0; i < bladeCount; i++) {
-    const a = (i / bladeCount) * Math.PI * 2 + 0.25;
-    const ox = Math.cos(a) * 0.18;
-    const oz = Math.sin(a) * 0.18;
-    const tx = -Math.sin(a) * 0.085;
-    const tz = Math.cos(a) * 0.085;
-    const leanX = Math.cos(a) * 0.3;
-    const leanZ = Math.sin(a) * 0.3;
-    const h = 0.65 + (i % 3) * 0.18;
-    const baseCol = [0.09, 0.17, 0.05];
-    const midCol = [0.19, 0.35, 0.08];
-    const tipCol = [0.36, 0.49, 0.14];
-    const nx = Math.cos(a) * 0.35;
-    const nz = Math.sin(a) * 0.35;
-    const i0 = pushVertex(out, [ox - tx, -0.05, oz - tz], [nx, 0.92, nz], [0, 0], baseCol);
-    const i1 = pushVertex(out, [ox + tx, -0.05, oz + tz], [nx, 0.92, nz], [1, 0], baseCol);
-    const i2 = pushVertex(out, [ox - tx * 0.55 + leanX * 0.4, h * 0.55, oz - tz * 0.55 + leanZ * 0.4], [nx, 0.92, nz], [0, 0.55], midCol);
-    const i3 = pushVertex(out, [ox + tx * 0.55 + leanX * 0.4, h * 0.55, oz + tz * 0.55 + leanZ * 0.4], [nx, 0.92, nz], [1, 0.55], midCol);
-    const i4 = pushVertex(out, [ox + leanX, h, oz + leanZ], [nx, 0.96, nz], [0.5, 1], tipCol);
+    // Golden-angle phyllotaxis breaks the circular silhouette. Reuse the
+    // same five vertices per blade and vary curvature, width and maturity.
+    const a = i * 2.399963 + .25;
+    const radius = .22 * Math.sqrt((i + .5) / bladeCount);
+    const width = .046 + .04 * hash2D(i, 1);
+    const lean = .09 + .26 * hash2D(i, 2);
+    const h = .62 + .47 * hash2D(i, 3);
+    const dry = hash2D(i, 4);
+    const x = Math.cos(a), z = Math.sin(a);
+    function blade(t, side, color) {
+      const r = radius + lean * t * t;
+      const w = side * width * (1 - t * .8);
+      const bend = .26 + .63 * t * lean / h;
+      return pushVertex(out, [x*r-z*w, (h+.05)*t-.05, z*r+x*w],
+        [x*bend, Math.sqrt(1-bend*bend), z*bend], [.5+.5*side, t], color);
+    }
+    const root = [.064, .125, .036];
+    const mid = [.15+.11*dry, .33, .072];
+    const i0 = blade(0, -1, root);
+    const i1 = blade(0, 1, root);
+    const i2 = blade(.55, -1, mid);
+    const i3 = blade(.55, 1, mid);
+    const i4 = blade(1, 0, [.27+.23*dry, .49, .11+.06*dry]);
     out.indices.push(i0, i1, i2, i1, i3, i2, i2, i3, i4);
   }
   return finalizeGeometry(out.positions, out.normals, out.uvs, out.colors, out.indices);

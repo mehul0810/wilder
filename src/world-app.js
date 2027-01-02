@@ -201,6 +201,7 @@ function syncChunkEntities() {
   let changed = false;
   let sig = '';
   for (const chunk of streamer.chunks.values()) {
+    if (chunk.prefetched) continue;
     const v = `${chunk.key}:${chunk.version}`;
     sig += v + ';';
     const existingId = chunkEntityIds.get(chunk.key);
@@ -272,6 +273,7 @@ scene.addSystem({
     atmosphere.precipitation = wState.precipitation;
     atmosphere.precipKind = wState.precipKind;
 
+    const [oldX, , oldZ] = camera.position;
     camera.update(dt);
 
     const waterEntity = scene.entities.get(waterEntityId);
@@ -283,7 +285,10 @@ scene.addSystem({
 
     refreshHeightmap(false);
     const d = detailController.settings();
-    streamer.update(camera.position[0], camera.position[2], d);
+    const dx = camera.position[0] - oldX, dz = camera.position[2] - oldZ;
+    const velocity = dt > 0 && Math.hypot(dx,dz) < streamer.chunkSize
+      ? [dx / dt, dz / dt] : [0, 0];
+    streamer.update(camera.position[0], camera.position[2], { ...d, velocity });
     syncChunkEntities();
 
     const px = camera.position[0];
@@ -314,7 +319,7 @@ scene.addSystem({
         `Adapter: ${String(rs.gpu).slice(0, 62)}`,
         `Frame: ${m.fps} FPS · interval p95 ${m.frameP95.toFixed(2)} ms · CPU render p95 ${m.p95.toFixed(2)} ms${gpuLine} · ${canvas.width}×${canvas.height}`,
         `Adaptive: detail ${Math.round(d.detailFactor * 100)}% · res ${Math.round(d.resolutionScale * 100)}% (${d.lastAction}, #${d.adjustments})`,
-        `World: ${ws.chunksLoaded} ch · LOD [${ws.lodCounts.join('/')}] · ${ws.workerActive ? `worker(${ws.pendingJobs})` : 'sync'} · ev ${ws.evicted}`,
+        `World: ${ws.chunksLoaded} ch · LOD [${ws.lodCounts.join('/')}] · ${ws.workerActive ? `worker(${ws.pendingJobs}) · ${ws.prefetched} ahead` : 'sync'} · ev ${ws.evicted}`,
         `Budgets: view ${d.viewRadius} ch · LOD ×${d.lodScale} · props ${Math.round(d.propDensity * 100)}% @ ${d.propDistance}m`,
         selected === "webgpu" ? `Post: CSM ${rs.shadowSize}px · bloom ${rs.bloom ? 'on':'off'} · SSR ${rs.reflections?'on':'off'} · HDR` : `Post: CSM ${rs.shadowSize}px · bloom ${d.bloomEnabled && glRenderer.bloomEnabled ? 'on' : 'off'} · FXAA ${glRenderer.fxaaEnabled ? 'on' : 'off'}`,
         selected === "webgpu" ? `Draw: ${rs.drawCalls} calls · ${rs.triangles} non-instanced tris · ${rs.instances} prop candidates` : `Draw: ${rs.drawCalls} calls · ${rs.triangles.toLocaleString()} tris · ${rs.instances.toLocaleString()} inst · ${rs.culled} culled`,
