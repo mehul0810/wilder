@@ -45,6 +45,23 @@ function weights(point, normal, patches, boxes) {
   return row.map((v) => v / sum);
 }
 export function probeGrid(center, half, patches, boxes = [], room = null) {
+  // Static sky visibility is invariant across weather and sun changes.
+  const skyRays = [
+    [0, 100, 0],
+    [80, 60, 0],
+    [-80, 60, 0],
+    [0, 60, 80],
+    [0, 60, -80],
+  ];
+  const skyWeights = patches.map((p) =>
+    skyRays.map((ray) =>
+      occluded(p.p, ray, boxes)
+        ? 0
+        : (Math.max(0, dot(p.n, ray) / 100) * (p.visibility?.(ray) ?? 1)) /
+          skyRays.length,
+    ),
+  );
+  const skyFactors = skyWeights.map((row) => row.reduce((a, b) => a + b, 0));
   const rays = patches.map((p) => weights(p.p, p.n, patches, boxes));
   const origins = [];
   function sampleWeights(point, normal, patches, boxes) {
@@ -141,31 +158,23 @@ export function probeGrid(center, half, patches, boxes = [], room = null) {
       );
       const receivers = mask(samples, origins);
       const ray = light.map((v) => v * 100);
-      const skyFlux = patches.map((p) => {
-        const dirs = [
-          [0, 1, 0],
-          [0.8, 0.6, 0],
-          [-0.8, 0.6, 0],
-          [0, 0.6, 0.8],
-          [0, 0.6, -0.8],
-        ];
-        const visibility =
-          dirs.reduce((sum, dir) => {
-            const ray = dir.map((v) => v * 100);
-            return (
-              sum +
-              (occluded(p.p, ray, boxes) || occluded(p.p, ray, occluders)
-                ? 0
-                : Math.max(0, dot(p.n, dir)))
-            );
-          }, 0) / dirs.length;
+      const skyFlux = patches.map((p, i) => {
+        const visibility = occluders.length
+          ? skyWeights[i].reduce(
+              (sum, w, k) =>
+                sum + (w && !occluded(p.p, skyRays[k], occluders) ? w : 0),
+              0,
+            )
+          : skyFactors[i];
         return sky.map((c, k) => c * visibility * p.color[k]);
       });
       let outgoing = patches.map((p, index) => {
         const direct =
           occluded(p.p, ray, boxes) || occluded(p.p, ray, occluders)
             ? 0
-            : Math.max(0, dot(p.n, light)) * p.exposure;
+            : Math.max(0, dot(p.n, light)) *
+              p.exposure *
+              (p.visibility?.(light) ?? 1);
         return p.color.map(
           (c, k) =>
             c * direct * color[k] +

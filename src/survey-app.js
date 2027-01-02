@@ -2,7 +2,7 @@ import { lakeLight } from './lake-light.js';
 import { loadRocks, shoreline } from './shore-detail.js';
 import { surveyLens } from './survey-lens.js';
 import { surveyControls } from './survey-controls.js';
-import { measureSurvey } from './survey-benchmark.js';
+import { measureSurvey, baseline } from './survey-benchmark.js';
 import { Scene } from './engine.js';
 import { FixedStepLoop } from './runtime.js';
 import { WebGL2Renderer } from './webgl2-renderer.js';
@@ -238,7 +238,7 @@ function draw(alpha) {
 function refresh() {
   if (!['play', 'bench', 'error', 'loading'].includes(mode)) redraw();
 }
-async function benchmark(frames, scans) {
+async function benchmark(frames, scans, repeats = 1) {
   const original = { state, mode, weather };
   const controller = new AbortController();
   run = controller;
@@ -248,53 +248,70 @@ async function benchmark(frames, scans) {
   window.addEventListener('resize', cancel);
   document.addEventListener('visibilitychange', cancel);
   try {
-    previousPose = null;
-    mode = 'bench';
-    state = launch();
-    weather = new WeatherSystem(fixedWeather);
-    $('main').hidden = true;
-    $('#settings').hidden = true;
-    document.body.classList.add('play');
-    await renderer.presented;
-    renderer.post.invalidateHistory();
-    lastX = Infinity;
-    return await measureSurvey({
-      renderer,
-      frames,
-      signal: controller.signal,
-      context: {
-        browser: navigator.userAgent,
-        dpr: devicePixelRatio,
-        viewport: [innerWidth, innerHeight],
-        reducedMotion: reduced.matches,
-        weather: fixedWeather ?? 'route',
-        scanTiles: scans?.tiles.length ?? 0,
-        shoreline: !!shore,
-        cinematic: scene.cinematic,
-        shadowPages: scene.shadowPages ? 2 : 0,
-        occlusion: renderer.occlusion,
-      },
-      progress: (i) =>
-        ($('#measuring span').textContent =
-          i < 0 ? 'Warming up…' : i + ' / ' + frames),
-      draw(i) {
-        if (i >= 0) {
-          advance(state, { guided: true }, 1 / 60);
-          weather.setPreset(
-            fixedWeather ?? stations[state.index]?.weather ?? 'clear',
-          );
-          weather.update(1 / 60);
-        }
-        streamView();
-        renderer.render(scene, 0, { p95: 0, frameP95: 0 });
-        return {
-          ...world.stream.stats(),
-          scanBytes: scans?.geometryBytes ?? 0,
-          clusters: shore?.active.size ?? 0,
-          pages: shore?.pages.slots.size ?? 0,
-        };
-      },
-    });
+    const reports = [];
+    for (let pass = 1; pass <= repeats; pass++) {
+      controller.signal.throwIfAborted();
+      previousPose = null;
+      mode = 'bench';
+      state = launch();
+      weather = new WeatherSystem(fixedWeather);
+      $('main').hidden = true;
+      $('#settings').hidden = true;
+      document.body.classList.add('play');
+      await renderer.presented;
+      renderer.post.invalidateHistory();
+      lastX = Infinity;
+      reports.push(
+        await measureSurvey({
+          renderer,
+          frames,
+          signal: controller.signal,
+          context: {
+            browser: navigator.userAgent,
+            indirectLight: renderer.indirectLight,
+            logicalCores: navigator.hardwareConcurrency ?? null,
+            deviceMemoryGiB: navigator.deviceMemory ?? null,
+            dpr: devicePixelRatio,
+            viewport: [innerWidth, innerHeight],
+            reducedMotion: reduced.matches,
+            weather: fixedWeather ?? 'route',
+            scanTiles: scans?.tiles.length ?? 0,
+            shoreline: !!shore,
+            cinematic: scene.cinematic,
+            shadowPages: scene.shadowPages ? 2 : 0,
+            occlusion: renderer.occlusion,
+          },
+          progress: (i) =>
+            ($('#measuring span').textContent =
+              (repeats > 1 ? 'Run ' + pass + ' / ' + repeats + ' · ' : '') +
+              (i < 0 ? 'Warming up…' : i + ' / ' + frames)),
+          draw(i) {
+            const leg = stations[state.index]?.name ?? 'Docked';
+            const before = shore?.pages.uploads ?? 0,
+              changes = shore?.changes ?? 0;
+            if (i >= 0) {
+              advance(state, { guided: true }, 1 / 60);
+              weather.setPreset(
+                fixedWeather ?? stations[state.index]?.weather ?? 'clear',
+              );
+              weather.update(1 / 60);
+            }
+            streamView();
+            renderer.render(scene, 0, { p95: 0, frameP95: 0 });
+            return {
+              ...world.stream.stats(),
+              leg,
+              pageUploads: (shore?.pages.uploads ?? 0) - before,
+              groupChanges: (shore?.changes ?? 0) - changes,
+              scanBytes: scans?.geometryBytes ?? 0,
+              clusters: shore?.active.size ?? 0,
+              pages: shore?.pages.slots.size ?? 0,
+            };
+          },
+        }),
+      );
+    }
+    return repeats === 1 ? reports[0] : baseline(reports);
   } finally {
     window.removeEventListener('resize', cancel);
     document.removeEventListener('visibilitychange', cancel);

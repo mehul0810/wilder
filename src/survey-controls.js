@@ -178,21 +178,44 @@ export function surveyControls({
     dialog.showModal();
   };
   $('#close').onclick = () => dialog.close();
+  const baselineOption = $('#frames option[value="baseline"]');
+  baselineOption.disabled = adapterClass(stats) !== 'hardware-reported';
+  if (baselineOption.disabled)
+    baselineOption.textContent = 'Baseline · hardware required';
   $('#run').onclick = async () => {
     dialog.close();
     $('#save').hidden = true;
     $('#measuring').hidden = false;
     $('#measuring span').textContent = 'Preparing…';
     try {
-      report = await benchmark(Number($('#frames').value), scans);
-      results.textContent = [
-        report.classification,
-        report.pacing.meanFps.toFixed(1) + ' FPS',
-        report.pacing.p95Ms.toFixed(1) + ' ms p95',
-        report.gpuTiming
-          ? report.gpuTiming.medianMs.toFixed(2) + ' ms median GPU'
-          : 'No verified GPU timing',
-      ].join(' · ');
+      const value = $('#frames').value;
+      report =
+        value === 'baseline'
+          ? await benchmark(3600, scans, 3)
+          : await benchmark(Number(value), scans);
+      results.textContent = report.runs
+        ? [
+            report.eligible
+              ? 'Hardware-reported · 3 runs'
+              : 'No verified GPU timing',
+            report.medianP95Ms.toFixed(1) + ' ms median p95',
+            report.worstP95Ms.toFixed(1) + ' ms worst p95',
+            report.eligible
+              ? report.targetHz
+                ? report.targetHz + ' Hz pacing target met'
+                : 'Below 30 Hz pacing target'
+              : '',
+          ]
+            .filter(Boolean)
+            .join(' · ')
+        : [
+            report.classification,
+            report.pacing.meanFps.toFixed(1) + ' FPS',
+            report.pacing.p95Ms.toFixed(1) + ' ms p95',
+            report.gpuTiming
+              ? report.gpuTiming.medianMs.toFixed(2) + ' ms median GPU'
+              : 'No verified GPU timing',
+          ].join(' · ');
       $('#save').hidden = false;
     } catch (e) {
       results.textContent = e.message;

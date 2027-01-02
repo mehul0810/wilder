@@ -1,10 +1,16 @@
+import { advance, launch } from './survey.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { decodeRock, shoreline, ShorePages } from './shore-detail.js';
+import {
+  decodeRock,
+  shoreline,
+  ShorePages,
+  rockPages,
+} from './shore-detail.js';
 import { shadowPages } from './gpu-shadows.js';
 import { surveyLens } from './survey-lens.js';
-import { lakeLight } from './lake-light.js';
+import { lakeLight, terrainVisibility } from './lake-light.js';
 
 const meshes = ['far', 'near'].map((name) =>
   decodeRock(
@@ -24,9 +30,16 @@ test('packed shoreline meshes preserve finite attributes and reject corrupt data
 });
 test('shore pages share border samples, wrap and evict within a fixed budget', () => {
   const p = new ShorePages();
-  p.updateAt(0, 0);
+  const square = (x, z) => ({
+    keys: Array.from(
+      { length: 64 },
+      (_, i) =>
+        ((128 + x + (i % 8)) & 255) + 256 * ((128 + z + (i >> 3)) & 255),
+    ),
+  });
+  p.update([square(0, 0)]);
   assert.equal(p.uploads, 4);
-  p.updateAt(0, 0, 64);
+  p.update([square(0, 0)], 64);
   assert.equal(p.slots.size, 64);
   const page = (i) => p.dirty.get(i).pixels;
   for (let y = 0; y < 34; y++) {
@@ -36,9 +49,9 @@ test('shore pages share border samples, wrap and evict within a fixed budget', (
       page(1).slice(row, row + 8),
     );
   }
-  p.updateAt(-512, 512);
+  p.update([square(-256, 256)]);
   assert.equal(p.uploads, 64);
-  p.updateAt(16, 0);
+  p.update([square(8, 0)]);
   assert.equal(p.evictions, 4);
   assert.equal(p.slots.size, 64);
   assert.deepEqual([...p.table.slice(0, 4)], [1, 136, 128, 255]);
@@ -127,4 +140,56 @@ test('the lens discards shutter history after pauses and honors reduced motion',
     surveyLens(c, atmosphere, pose, time, 8, true, moving);
     assert.equal(c.shutterPose, null);
   }
+});
+
+test('projected rock footprints wrap and nearest groups win slot collisions', () => {
+  const shapes = [{ bottom: 0, top: 0, radius: 0.2 }];
+  const keys = rockPages([0, 0, 0, 1, 0, 0, 0, 0], shapes);
+  assert.equal(keys.length, 4);
+  assert.deepEqual(rockPages([-512, 0, 512, 1, 0, 0, 0, 0], shapes), keys);
+  const cache = new ShorePages();
+  const other = { keys: keys.map((k) => k + 8) };
+  cache.update([{ keys }, other]);
+  cache.update([{ keys }, other]);
+  assert.equal(cache.uploads, 4);
+  cache.update([other, { keys }]);
+  assert.equal(cache.evictions, 4);
+});
+test('guided route stays within the page upload budget and reaches the dock', () => {
+  const route = launch();
+  const stream = shoreline(
+    {
+      add(o) {
+        return o;
+      },
+      remove() {},
+    },
+    { releaseMesh() {} },
+    meshes,
+  );
+  for (let i = 0; i < 3600; i++) {
+    advance(route, { guided: true }, 1 / 60);
+    const { x, z, yaw } = route;
+    const before = stream.pages.uploads;
+    stream.update(
+      [x, 1, z],
+      [x + 10 * Math.sin(yaw), 1, z - 10 * Math.cos(yaw)],
+    );
+    assert.ok(stream.pages.uploads - before <= 4);
+  }
+  assert.equal(route.index, 5);
+  assert.ok(stream.changes > 100 && stream.changes <= 250);
+  assert.ok(stream.pages.uploads > 100 && stream.pages.uploads < 1000);
+  stream.dispose();
+});
+test('terrain horizon blocks shallow light behind a ridge while leaving the sky open', () => {
+  const visibility = terrainVisibility(0, 0, 0, (x) => (x > 20 ? 30 : 0));
+  assert.equal(visibility([1, 0.1, 0]), 0);
+  assert.equal(visibility([-1, 0.1, 0]), 1);
+  assert.equal(visibility([0, 1, 0]), 1);
+  assert.equal(visibility([1, 2, 0]), 1);
+  assert.ok(
+    Math.abs(visibility([1, 0.93, 0.00001]) - visibility([1, 0.93, -0.00001])) <
+      0.001,
+  );
 });

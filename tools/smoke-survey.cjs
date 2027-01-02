@@ -2,7 +2,8 @@
 const { chromium } = require('playwright-core');
 const assert = require('node:assert/strict');
 async function main() {
-  const deviceRun = process.argv.includes('--device');
+  const baseline = process.argv.includes('--baseline');
+  const deviceRun = baseline || process.argv.includes('--device');
   const browser = await chromium.launch({
     executablePath: process.env.CHROMIUM || '/usr/bin/chromium',
     args: deviceRun
@@ -187,30 +188,51 @@ async function main() {
     if (deviceRun || process.argv.includes('--benchmark')) {
       await page.click('#settings');
       if (deviceRun) {
-        await page.selectOption('#frames', '3600');
+        await page.selectOption('#frames', baseline ? 'baseline' : '3600');
       }
       await page.click('#run');
-      await page.waitForSelector('#graphics[open]', { timeout: 600000 });
+      await page.waitForSelector('#graphics[open]', {
+        timeout: baseline ? 1800000 : 600000,
+      });
       console.log(await page.textContent('#results'));
       const pending = page.waitForEvent('download');
       await page.click('#save');
       const download = await pending;
-      const data = JSON.parse(
+      const report = JSON.parse(
         require('node:fs').readFileSync(await download.path(), 'utf8'),
       );
-      assert.equal(data.pacing.frames, deviceRun ? 3600 : 120);
-      if (deviceRun) {
-        assert.equal(data.classification, 'hardware-reported');
-        assert.deepEqual(data.output, [1920, 1080]);
-        console.log(JSON.stringify(data));
-        assert.ok(data.gpuTiming?.samples > 0, 'No GPU timestamps available');
-      } else {
-        assert.equal(data.classification, 'software');
-        assert.equal(data.gpuTiming, null);
+      if (deviceRun) console.log(JSON.stringify(report));
+      if (baseline) {
+        assert.equal(report.runs.length, 3);
+        assert.equal(report.eligible, true);
       }
-      assert.equal(data.backend, backend);
+      for (const data of baseline ? report.runs : [report]) {
+        assert.equal(data.scene, 'glass-tarn-v4');
+        assert.equal(
+          data.legs.reduce((n, leg) => n + leg.frames, 0),
+          data.pacing.frames,
+        );
+        assert.ok(
+          data.legs.every(
+            (leg) =>
+              leg.pageUploads <= 4 * leg.frames &&
+              leg.groupChanges <= 4 * leg.frames,
+          ),
+        );
+        assert.equal(data.pacing.frames, deviceRun ? 3600 : 120);
+        if (deviceRun) {
+          assert.equal(data.classification, 'hardware-reported');
+          assert.deepEqual(data.output, [1920, 1080]);
+
+          assert.ok(data.gpuTiming?.samples > 0, 'No GPU timestamps available');
+        } else {
+          assert.equal(data.classification, 'software');
+          assert.equal(data.gpuTiming, null);
+        }
+        assert.equal(data.backend, backend);
+      }
       assert.deepEqual(errors, []);
-      console.log('Benchmark export passed', data.output);
+      console.log('Benchmark export passed', backend);
       return;
     }
     if (storm) {

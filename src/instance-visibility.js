@@ -1,6 +1,6 @@
 import { intersectsBoxFrustum } from './frustum.js';
 
-function measure(mesh) {
+export function measureInstances(mesh) {
   let radius = 0,
     bottom = Infinity,
     top = -Infinity;
@@ -15,8 +15,13 @@ function measure(mesh) {
 
 // Conservative world bounds for one immutable batch. Account for every
 // yaw and the strongest bend in the weather cycle before indexing the tile.
-export function instanceBounds(mesh, instances, maxWind) {
-  const { radius, bottom, top } = measure(mesh);
+export function instanceBounds(
+  mesh,
+  instances,
+  maxWind,
+  shape = measureInstances(mesh),
+) {
+  const { radius, bottom, top } = shape;
   const extent = radius + Math.max(top, 0) * 0.27 * Math.abs(maxWind);
   const min = [Infinity, Infinity, Infinity],
     max = [-Infinity, -Infinity, -Infinity];
@@ -47,7 +52,7 @@ export class InstanceVisibility {
     this.source = instances;
     this.visible = new Float32Array(instances.length);
     this.vp = new Float32Array(16);
-    Object.assign(this, measure(mesh));
+    Object.assign(this, measureInstances(mesh));
   }
   update(vp, wind) {
     if (this.wind === wind && this.vp.every((v, i) => v === vp[i]))

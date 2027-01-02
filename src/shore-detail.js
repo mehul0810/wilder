@@ -1,5 +1,5 @@
 import { TileCache, pitch } from './virtual-texture.js';
-import { instanceBounds } from './instance-visibility.js';
+import { instanceBounds, measureInstances } from './instance-visibility.js';
 import { hash2D, sampleHeight } from './noise.js';
 import { tarn } from './tarn.js';
 
@@ -38,53 +38,74 @@ export async function loadRocks() {
 // 8192² virtual texels over 512 metres. An 8x8 toroidal cache stores
 // 32² interiors with a one-texel apron. Tags reject stale slot aliases.
 export class ShorePages extends TileCache {
-  updateAt(x, z, limit = 4) {
-    const cx = Math.floor(x / 2) + 128,
-      cz = Math.floor(z / 2) + 128;
+  // Groups are nearest first. Resolve aliases before uploading so two
+  // neighboring groups can never evict each other within the same update.
+  update(groups, limit = 4) {
     let built = 0;
-    for (let radius = 0; radius <= 4; radius++) {
-      for (let j = -radius; j <= radius; j++)
-        for (let i = -radius; i <= radius; i++) {
-          if (
-            i === 4 ||
-            j === 4 ||
-            Math.max(Math.abs(i), Math.abs(j)) !== radius
-          )
-            continue;
-          const u = (cx + i) & 255,
-            v = (cz + j) & 255,
-            slot = (u & 7) + 8 * (v & 7);
-          const key = u + 256 * v;
-          if (this.slots.get(slot) === key) continue;
-          if (built >= limit) return;
-          if (this.slots.has(slot)) this.evictions++;
-          this.slots.set(slot, key);
-          const pixels = new Uint8Array(pitch * pitch * 4);
-          let offset = 0;
-          for (let y = -1; y <= 32; y++)
-            for (let x = -1; x <= 32; x++) {
-              const a = (32 * u + x) & 8191,
-                b = (32 * v + y) & 8191;
-              const grit = hash2D(a, b, 421),
-                vein = Math.sin(0.41 * a + 0.17 * b + 2 * Math.sin(0.12 * b));
-              pixels[offset++] = 92 + grit * 72 + 20 * vein;
-              pixels[offset++] = 145 + grit * 83;
-              offset++;
-              pixels[offset++] = 255;
-            }
-          this.table.set([slot + 1, u, v, 255], slot * 4);
-          this.dirty.set(slot, { pixels });
-          this.changed = true;
-          this.uploads++;
-          built++;
-        }
-    }
+    this.claimed ??= new Uint8Array(64);
+    this.claimed.fill(0);
+    for (const group of groups)
+      for (const key of group.keys) {
+        const u = key & 255,
+          v = key >>> 8,
+          slot = (u & 7) + 8 * (v & 7);
+        if (this.claimed[slot]) continue;
+        this.claimed[slot] = 1;
+        if (this.slots.get(slot) === key) continue;
+        if (built >= limit) return;
+        if (this.slots.has(slot)) this.evictions++;
+        this.slots.set(slot, key);
+        const pixels = new Uint8Array(pitch * pitch * 4);
+        let offset = 0;
+        for (let y = -1; y <= 32; y++)
+          for (let x = -1; x <= 32; x++) {
+            const a = (32 * u + x) & 8191,
+              b = (32 * v + y) & 8191;
+            const grit = hash2D(a, b, 421),
+              vein = Math.sin(0.41 * a + 0.17 * b + 2 * Math.sin(0.12 * b));
+            pixels[offset++] = 92 + grit * 72 + 20 * vein;
+            pixels[offset++] = 145 + grit * 83;
+            offset++;
+            pixels[offset++] = 255;
+          }
+        this.table.set([slot + 1, u, v, 255], slot * 4);
+        this.dirty.set(slot, { pixels });
+        this.changed = true;
+        this.uploads++;
+        built++;
+      }
   }
+}
+
+// Match shoreSample's xz + .45 * y projection, with a conservative
+// radius for arbitrary instance yaw. Both meshes share these requests.
+export function rockPages(records, shapes) {
+  const keys = new Set();
+  const lo = Math.min(...shapes.map((s) => 0.45 * s.bottom - s.radius));
+  const hi = Math.max(...shapes.map((s) => 0.45 * s.top + s.radius));
+  for (let j = 0; j < records.length; j += 8) {
+    const x = records[j] + 0.45 * records[j + 1],
+      z = records[j + 2] + 0.45 * records[j + 1],
+      scale = records[j + 3];
+    for (
+      let y = Math.floor((z + lo * scale) / 2);
+      y <= Math.floor((z + hi * scale) / 2);
+      y++
+    )
+      for (
+        let i = Math.floor((x + lo * scale) / 2);
+        i <= Math.floor((x + hi * scale) / 2);
+        i++
+      )
+        keys.add(((i + 128) & 255) + 256 * ((y + 128) & 255));
+  }
+  return [...keys];
 }
 
 export function shoreline(scene, renderer, meshes) {
   const pages = (scene.virtualAtlas = new ShorePages());
-  const clusters = [];
+  const clusters = [],
+    shapes = meshes.map(measureInstances);
   // Trace the actual waterline rather than scattering props through navigable water.
   for (let i = 0; i < 72; i++) {
     const a = (i * Math.PI) / 36,
@@ -105,8 +126,18 @@ export function shoreline(scene, renderer, meshes) {
       const scale = 0.36 + hash2D(i, j, 67) * 1.25;
       records.push(px, h, pz, scale, hash2D(i, j, 12) * 6.28, 0.52, 0.56, 0.58);
     }
-    if (records.length)
-      clusters.push({ x, z, instances: new Float32Array(records) });
+    if (records.length) {
+      const instances = new Float32Array(records);
+      clusters.push({
+        x,
+        z,
+        instances,
+        keys: rockPages(instances, shapes),
+        bounds: meshes.map((mesh, i) =>
+          instanceBounds(mesh, instances, 0, shapes[i]),
+        ),
+      });
+    }
   }
   const material = {
     shore: true,
@@ -114,6 +145,7 @@ export function shoreline(scene, renderer, meshes) {
     baseColorFactor: [1, 1, 1, 1],
   };
   const active = new Map();
+  let changesTotal = 0;
   function drop(c) {
     scene.remove(active.get(c).id);
     renderer.releaseInstances?.(c.instances);
@@ -157,16 +189,24 @@ export function shoreline(scene, renderer, meshes) {
         material,
         staticInstances: true,
         staticBounds: true,
-        bounds: instanceBounds(mesh, instances, 0),
+        bounds: c.bounds[level],
       });
+      changesTotal++;
       active.set(c, { level, id });
     }
-    const nearest = visible[0]?.c;
-    if (nearest) pages.updateAt(nearest.x, nearest.z);
+    pages.update(
+      visible
+        .slice(0, 6)
+        .map(({ c }) => c)
+        .filter((c) => active.has(c)),
+    );
   }
   return {
     update,
     active,
+    get changes() {
+      return changesTotal;
+    },
     pages,
     dispose() {
       for (const c of active.keys()) drop(c);

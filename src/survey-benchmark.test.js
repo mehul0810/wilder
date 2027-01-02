@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { daylight, computeSunState } from './sky.js';
 import { pierLight } from './alpine-light.js';
-import { measureSurvey, adapterClass } from './survey-benchmark.js';
+import { measureSurvey, adapterClass, baseline } from './survey-benchmark.js';
 
 test('higher air mass preferentially attenuates blue sunlight', () => {
   const low = daylight(0.1),
@@ -86,4 +86,49 @@ test('a cancelled or resized run cannot produce a report', async () => {
   args.progress = () => controller.abort();
   await assert.rejects(measureSurvey(args), /abort/i);
   assert.equal(renderer.adaptiveResolution, true);
+});
+
+test('each measured interval belongs to the frame that produced it', async () => {
+  const { args } = fixture();
+  args.draw = (i) => ({
+    leg: i < 40 ? 'West' : 'East',
+    pageUploads: 2,
+    groupChanges: 1,
+    chunksLoaded: 1,
+    residentBytes: 1,
+    scanBytes: 0,
+  });
+  const r = await measureSurvey(args);
+  assert.deepEqual(
+    r.legs.map((l) => [
+      l.name,
+      l.frames,
+      l.pageUploads,
+      l.groupChanges,
+      l.p95Ms,
+    ]),
+    [
+      ['West', 40, 80, 40, 20],
+      ['East', 80, 160, 80, 20],
+    ],
+  );
+});
+test('baseline requires comparable full routes and gates pacing claims on hardware timers', () => {
+  const runs = [15, 32, 16].map((p95Ms) => ({
+    classification: 'hardware-reported',
+    adapter: 'Apple M2',
+    output: [1920, 1080],
+    gpuTiming: { samples: 300, medianMs: 9 },
+    pacing: { frames: 3600, p95Ms },
+  }));
+  assert.equal(baseline(runs).medianP95Ms, 16);
+  assert.equal(baseline(runs).targetHz, 30);
+  assert.throws(() => baseline(runs.slice(1)));
+  runs[0].classification = 'software';
+  assert.equal(baseline(runs).targetHz, null);
+  runs[0].classification = 'hardware-reported';
+  runs[0].gpuTiming = null;
+  assert.equal(baseline(runs).eligible, false);
+  runs[0].output = [1280, 720];
+  assert.throws(() => baseline(runs), /Inconsistent/);
 });
