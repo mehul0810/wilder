@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en" data-world="demo">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Glass Tarn · Wilder Player</title>
+    <link rel="stylesheet" href="src/player.css" />
+  </head>
+  <body>
+    <canvas aria-label="World playback"></canvas>
+    <header>
+      <svg viewBox="0 0 38 28" width="32" aria-hidden="true">
+        <path
+          fill="currentColor"
+          d="M0 4h7l6 14 3-7-3-7h7l6 14L32 4h6L28 26h-5l-4-9-4 9h-5z"
+        /></svg
+      ><strong>Glass Tarn</strong><span id="backend"></span>
+    </header>
+    <output id="status" aria-live="polite">Preparing scene…</output>
+    <footer>
+      <button id="play" aria-label="Play" disabled>
+        <svg width="19" height="19" viewBox="0 0 24 24" aria-hidden="true">
+          <path fill="currentColor" d="M6 3v18l15-9Z" />
+        </svg>
+      </button>
+      <input
+        id="scrub"
+        type="range"
+        min="0"
+        max="12"
+        step="0.01"
+        value="0"
+        aria-label="Playback time"
+        disabled
+      />
+      <time id="time">0.0 s</time>
+      <button id="measure" disabled>Measure</button>
+      <a id="report" hidden download="wilder-profile.json">Report</a>
+      <button id="fullscreen" aria-label="Toggle fullscreen">
+        <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true">
+          <path
+            stroke="currentColor"
+            stroke-width="2"
+            fill="none"
+            d="M3 9V3h6m6 0h6v6M3 15v6h6m6 0h6v-6"
+          />
+        </svg>
+      </button>
+    </footer>
+    <script type="module" src="src/player.js"></script>
+  </body>
+</html>

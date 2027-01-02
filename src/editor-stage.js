@@ -4,8 +4,7 @@ import { landscape, boathouse } from './tarn-shore.js';
 import { lakeLight } from './lake-light.js';
 import { createPropArchetypes, createSpruceMesh } from './props.js';
 import { poseModel } from './gltf-motion.js';
-import { importModel } from './model-import.js';
-import { expandTile } from './scan-stream.js';
+import { loadAsset } from './world-assets.js';
 import { placementMatrix } from './scan-placement.js';
 import { multiplyMat4 } from './math3d.js';
 
@@ -58,7 +57,13 @@ export async function createStage(canvas, gpu, onError, onChange) {
       ? (await import('./software-present.js')).SoftwarePresenter
       : null,
   });
-  await renderer.initialize(canvas);
+  try {
+    await renderer.initialize(canvas);
+  } catch (error) {
+    renderer.observer?.disconnect();
+    renderer.device?.destroy();
+    throw error;
+  }
   // The editor batches resizes with draws, including asynchronous readback.
   renderer.observer?.disconnect();
   if (renderer.renderStats.software) {
@@ -66,13 +71,6 @@ export async function createStage(canvas, gpu, onError, onChange) {
     renderer.quality.scale = 0.75;
     renderer.planarWater = false;
   }
-  renderer.device?.lost.then((info) => {
-    if (info.reason !== 'destroyed')
-      onError(Error('WebGPU device lost. Save and reload.'));
-  });
-  canvas.addEventListener('webglcontextlost', () =>
-    onError(Error('WebGL context lost. Save and reload.')),
-  );
   scene.probe = lakeLight();
   scene.cinematic = true;
   const animate = boathouse(scene);
@@ -84,15 +82,23 @@ export async function createStage(canvas, gpu, onError, onChange) {
   const assets = new Map();
   let mounted = [],
     identity = '';
-  async function load(file) {
-    if (!/\.glb(\.gz)?$/i.test(file.name) || file.size > 64 * 1024 ** 2)
-      throw Error('Select a self-contained GLB or GLB.gz up to 64 MiB');
-    const model = await importModel(await expandTile(file));
-    if (!model.entities.length) throw Error('The model contains no meshes');
-    const free = await renderer.prepareModel(model, (error) =>
-      error ? onError(error) : onChange(),
+  let closed = false;
+  async function load(file, collection = assets, item) {
+    if (closed) throw Error('Graphics session closed');
+    const asset = await loadAsset(
+      file,
+      renderer,
+      (error) => {
+        if (!closed) error ? onError(error) : onChange();
+      },
+      collection,
+      item,
     );
-    return { model, free };
+    if (closed) {
+      asset.free();
+      throw Error('Graphics session closed');
+    }
+    return asset;
   }
   function unmount() {
     for (const part of mounted) for (const e of part) scene.remove(e.id);
@@ -147,7 +153,8 @@ export async function createStage(canvas, gpu, onError, onChange) {
       unmount();
       assets.set(file, asset);
     },
-    async render(project, pose, playing, resize) {
+    stats: () => world.stream.stats(),
+    submit(project, pose, playing, resize) {
       if (resize) renderer.resize();
       if (!playing || resize) renderer.post?.invalidateHistory?.();
       Object.assign(camera, pose, {
@@ -170,10 +177,16 @@ export async function createStage(canvas, gpu, onError, onChange) {
         ? mounted.map(blocker).filter(Boolean)
         : [];
       renderer.render(scene, 0, { p95: 0, frameP95: 0 });
+      return pending;
+    },
+    async render(...args) {
+      const pending = this.submit(...args);
       await renderer.presented;
       return pending;
     },
     dispose() {
+      if (closed) return;
+      closed = true;
       clear();
       world.dispose();
       scene.dispose();

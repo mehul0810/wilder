@@ -1,4 +1,6 @@
-import { createStage } from './editor-stage.js';
+import { graphicsSession } from './graphics-session.js';
+import { prepareWorld } from './world-assets.js';
+import { buildWorld } from './world-build.js';
 import { icon, landscapeIcon } from './editor-icons.js';
 import {
   ProjectHistory,
@@ -63,6 +65,8 @@ function redraw() {
 }
 async function frame(now) {
   scheduled = false;
+  const current = stage;
+  if (!current) return;
   busy = true;
   dirty = false;
   if (playing) {
@@ -76,9 +80,9 @@ async function frame(now) {
   try {
     const pending = await stage.render(doc(), pose(), playing, resize);
     dirty ||= pending;
-    document.body.dataset.ready = 'true';
+    if (stage === current) document.body.dataset.ready = 'true';
   } catch (error) {
-    fail(error);
+    if (stage === current) fail(error);
   }
   busy = false;
   if (dirty || playing) redraw();
@@ -508,16 +512,42 @@ $('remove').onclick = () => {
   doc().keys = doc().keys.filter((k) => k.time !== time);
   select(selection);
 };
+function download(name, file) {
+  const a = document.createElement('a');
+  a.download = name;
+  a.href = URL.createObjectURL(file);
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+}
+let building = false;
+function fileControls() {
+  $('open').disabled = $('import').disabled = !stage || loading || building;
+  $('build').disabled = !stage || loading || building;
+}
+$('build').onclick = async () => {
+  try {
+    building = true;
+    fileControls();
+    notice('Preparing standalone player…');
+    const zip = await buildWorld(doc(), stage.assets);
+    download('glass-tarn.zip', zip);
+    notice(
+      'Build ready. Extract the ZIP and serve index.html on localhost or HTTPS.',
+    );
+  } catch (e) {
+    notice(e.message);
+  } finally {
+    building = false;
+    fileControls();
+  }
+};
 $('save').onclick = () => {
   try {
     const data = JSON.stringify(validateProject(doc()), null, 2);
-    const a = document.createElement('a');
-    a.download = 'glass-tarn.wilder.json';
-    a.href = URL.createObjectURL(
+    download(
+      'glass-tarn.wilder.json',
       new Blob([data], { type: 'application/json' }),
     );
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
     if (doc().objects.some((o) => o.file))
       notice(
         'Keep the GLB files with your project. Select them together when opening.',
@@ -532,19 +562,27 @@ async function openFiles(input) {
   input.value = '';
   if (!files.length || loading || !stage) return;
   loading = true;
-  $('open').disabled = $('import').disabled = true;
-  const pending = new Map();
+  fileControls();
+  const current = stage,
+    original = JSON.stringify(doc());
+  let pending = new Map();
   try {
     if (input === $('project')) {
-      const json = files.find((f) => /\.json$/i.test(f.name));
+      const [json, ...extra] = files.filter((f) => /\.json$/i.test(f.name));
+      const byName = new Map(files.map((f) => [f.name, f]));
+      if (extra.length || byName.size !== files.length)
+        throw Error('Select one project and uniquely named models');
       if (!json || json.size > 1024 ** 2)
         throw Error('Choose a Wilder JSON project and optional model files');
       const next = new ProjectHistory(JSON.parse(await json.text()));
-      for (const o of next.project.objects) {
-        if (o.kind !== 'model') continue;
-        const file = files.find((f) => f.name === o.file);
-        if (file) pending.set(o.file, await stage.load(file));
-      }
+      pending = await prepareWorld(
+        current,
+        next.project,
+        (name) => byName.get(name),
+        true,
+      );
+      if (stage !== current || JSON.stringify(doc()) !== original)
+        throw Error('Scene changed during loading. Reopen the project.');
       play(false);
       stage.clear();
       history = next;
@@ -569,7 +607,16 @@ async function openFiles(input) {
       if (!stage.assets.has(file.name)) {
         if (stage.assets.size >= 16)
           throw Error('Save and reopen to clear unused model files');
-        stage.attach(file.name, await stage.load(file));
+        const asset = await current.load(
+          file,
+          current.assets,
+          doc().objects[index],
+        );
+        if (stage !== current || JSON.stringify(doc()) !== original) {
+          asset.free();
+          throw Error('Scene changed during loading. Import again.');
+        }
+        current.attach(file.name, asset);
       }
       if (index >= 0) select(index);
       else
@@ -586,7 +633,7 @@ async function openFiles(input) {
     notice(e.message);
   } finally {
     loading = false;
-    $('open').disabled = $('import').disabled = false;
+    fileControls();
   }
 }
 for (const [id, input] of [
@@ -620,23 +667,44 @@ document.onkeydown = (e) => {
   }
 };
 select(-1);
-try {
-  const gpu = new URLSearchParams(location.search).get('backend') === 'webgpu';
-  stage = await createStage(canvas, gpu, fail, redraw);
-  $('backend').textContent =
-    (gpu ? 'WebGPU' : 'WebGL2') +
-    (stage.renderer.renderStats.software ? ' · Software' : '');
-  $('open').disabled = $('import').disabled = false;
-  new ResizeObserver(() => {
+fileControls();
+const close = graphicsSession(canvas, {
+  gpu: new URLSearchParams(location.search).get('backend') === 'webgpu',
+  error(e) {
+    fail(e);
+    if (!stage) $('backend').textContent = 'Renderer unavailable';
+  },
+  redraw,
+  pause() {
+    play(false);
+    stage = null;
+    delete document.body.dataset.ready;
+    fileControls();
+    $('backend').textContent = 'Restoring graphics…';
+  },
+  ready(next, recovered) {
+    stage = next;
+    $('backend').textContent =
+      (next.renderer.name === 'webgpu' ? 'WebGPU' : 'WebGL2') +
+      (next.renderer.renderStats.software ? ' · Software' : '');
+    fileControls();
     resizing = true;
-    updateTime();
-    redraw();
-  }).observe(canvas);
-  window.addEventListener('pagehide', (e) => {
-    if (!e.persisted) stage.dispose();
-  });
+    select(selection);
+    if (recovered) notice('Graphics restored. Playback paused.');
+  },
+});
+const observer = new ResizeObserver(() => {
+  resizing = true;
+  updateTime();
   redraw();
-} catch (e) {
-  fail(e);
-  $('backend').textContent = 'Renderer unavailable';
-}
+});
+observer.observe(canvas);
+window.addEventListener('pagehide', (e) => {
+  if (!e.persisted) {
+    observer.disconnect();
+    close();
+  }
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && playing) play(false);
+});

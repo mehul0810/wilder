@@ -563,3 +563,15 @@ body.preview main {
 [hidden] {
   display: none !important;
 }
+@media (max-width: 380px) {
+  header button {
+    padding-inline: 6px;
+  }
+  header a {
+    font-size: 15px;
+    gap: 4px;
+  }
+  header a svg {
+    width: 26px;
+  }
+}

@@ -16,6 +16,28 @@ Serve the checkout locally and open [WebGL2](../editor.html) or [WebGPU](../edit
 - For an actor, select its primary clip and optional second clip or rest pose. Adjust **Blend** and **Playback speed**, then scrub or play. Both clips loop independently on the sequence clock. Transforms, clip selection, blend and speed apply to the entire sequence.
 - Ctrl/Cmd+Z undoes a change. Add Shift to redo. History holds up to 60 edits. Save with Ctrl/Cmd+S or **Save**. The JSON stores transforms and local file names. Keep the original files and select them together with the JSON on **Open**. Missing models can be relinked with **Import GLB**. Use unique file names. There is one actor per file name, up to 16 model files and 64 objects. Deleted files remain available for undo until reopening the project.
 
+## Build a standalone player
+
+**Save** writes editable JSON with links to the original models. **Build** takes a snapshot of the current project and downloads a ZIP. It includes the player, both rendering backends, terrain and model workers, the scene manifest and the models currently placed in the world. Deleted models retained for undo are excluded. Resolve missing links before building. No files are uploaded.
+
+1. Extract the archive into an empty folder. From that folder run `python3 -m http.server 8000 --bind 127.0.0.1` or use a static server that serves JavaScript modules with the correct MIME type.
+2. Open `http://127.0.0.1:8000/` for WebGL2 or append `?backend=webgpu` for WebGPU. The player starts paused. Play, scrub or enter fullscreen. Playback pauses when the tab is hidden. WebGL2 supports additional material types including blended glTF. Check the target backend with the actual assets.
+3. To edit a build, choose **Open** in the editor and select the extracted `world.json` and all adjacent GLBs together. Models have generated file names. Compressed inputs become ordinary GLBs to avoid server-dependent gzip handling.
+
+The loader checks GLB lengths, clip references, unique names and resource budgets before replacing an open project. If loading fails, it releases staged uploads and keeps the existing world. The limits are 64 MiB per expanded GLB, 128 MiB total expanded models and 128 MiB total decoded mesh buffers. Textures have a separate renderer budget. Animation data, temporary staging buffers and driver allocations can increase peak memory further.
+
+The ZIP uses stored entries and CRC-32. The exporter follows literal sibling `./name.js` references from `src/player.js`, including dynamic imports and workers. Keep the isolated archive smoke test current when adding dependencies. The player supports the Glass Tarn sequence and its placed objects. The export does not include editor history, arbitrary gameplay scripts or a hosting service.
+
+## Profile an authored sequence
+
+Pause the player, keep the viewport fixed and press **Measure**. After 12 warmup frames the player samples 120 evenly spaced poses from start to finish. **Report** saves JSON with the build ID, browser, adapter classification, output and internal dimensions, frame percentiles, GPU timer coverage, terrain and model sizes. Escape, resizing, hiding the tab or losing graphics cancels the measurement. The previous playhead is restored. Compare runs from the same ZIP and record device model, power mode and thermal conditions separately.
+
+Software and unverified adapters provide compatibility checks only. The timer fields remain empty for those adapters. Even on hardware, the short player run cannot establish sustained frame rates or a production performance target. Use the [survey endurance protocol](SURVEY.md) for longer tests.
+
+## Recover from graphics loss
+
+When the browser restores a WebGL context, both pages rebuild the terrain, renderer and model resources from retained files. WebGPU retries one unexpected device loss. Playback stays paused. The editor keeps the project, selection, playhead and undo history in memory. If the browser cannot restore graphics, save the JSON before reloading. This recovery cannot survive a tab or browser process crash.
+
 ## Runtime details
 
 Use `shot(project.keys, seconds)` from `src/world-project.js` to sample a validated project. The editor batches input and resize events and stops rendering when the paused scene finishes streaming. WebGPU requires a secure context and a compatible adapter.
@@ -34,3 +56,12 @@ node tools/smoke-editor.cjs --webgpu
 ```
 
 Set `CHROMIUM` to override the executable, `WILDER_MODEL` to exercise a local textured GLB or GLB.gz, and `WILDER_RIG` to a different GLB with two animation clips to exercise blending. The checks use a localhost route inside Playwright and SwiftShader. They verify browser compatibility. Frame time, memory pressure, image quality and sustained performance still require physical device testing.
+
+### Verify a portable build
+
+Run the two checks with the same optional model and rig variables. They export in Chromium, verify every file checksum and run the player from a separate origin backed solely by the archive. The WebGL2 check also forces context loss. Add `--profile` to complete and inspect the report instead of testing cancellation. Set `WILDER_ZIP` to save the archive locally or `WILDER_PLAYER_ZIP` to exercise an existing Wilder export from a trusted source.
+
+```sh
+node tools/smoke-world-build.cjs
+node tools/smoke-world-build.cjs --webgpu
+```
