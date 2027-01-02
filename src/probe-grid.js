@@ -1,3 +1,4 @@
+import { placeProbeCells } from './probe-placement.js';
 import { ceilingLights, loungeCenter, loungeHalf } from './interior-light.js';
 // A small CPU radiosity solve shared by both backends. Pack center, half
 // extents, up to 48 diffuse samples, six directional lobes and the
@@ -194,28 +195,23 @@ export function pavilionGrid() {
       disk: true,
       emission: radiance,
     });
-  return probeGrid(
-    [5, 1.8, -6],
-    [8, 1.6, 4.6],
-    surfaces,
-    [
-      { min: [-2.9, 0.3, -7.71], max: [4.7, 3.32, -7.5] },
-      { min: [-4, 3.32, -12], max: [14, 3.72, 0] },
-      { min: [4.73, 0.3, -10], max: [4.87, 3.32, -4] },
-      { min: [12.9, 0.3, -10.5], max: [13, 3.32, -1.5] },
-      { min: [-3, 0.3, -10.51], max: [13, 3.32, -10.4] },
-    ],
-    {
-      center: loungeCenter,
-      half: loungeHalf,
-      cells: [
-        // Rear room stops at the walnut wall. East gallery starts beyond
-        // the cross wall so its corners cannot sample the west floor.
-        { center: [0.85, 1.81, -9.06], half: [3.79, 1.515, 1.35] },
-        { center: [8.89, 1.81, -6], half: [4.02, 1.515, 4.42] },
-      ],
-    },
+  const boxes = [
+    { min: [-2.9, 0.3, -7.71], max: [4.7, 3.32, -7.5] },
+    { min: [-4, 3.32, -12], max: [14, 3.72, 0] },
+    { min: [4.73, 0.3, -10], max: [4.87, 3.32, -4] },
+    { min: [12.9, 0.3, -10.5], max: [13, 3.32, -1.5] },
+    { min: [-3, 0.3, -10.51], max: [13, 3.32, -10.4] },
+  ];
+  const cells = placeProbeCells(
+    { min: [-2.94, 0.295, -10.4], max: [12.9, 3.32, -1.58] },
+    boxes,
+    loungeCenter,
   );
+  return probeGrid([5, 1.8, -6], [8, 1.6, 4.6], surfaces, boxes, {
+    center: loungeCenter,
+    half: loungeHalf,
+    cells,
+  });
 }
 // Use the same eight-corner order for each secondary cell on both APIs.
 // A zero half extent disables unused cells. No blending through solid walls.

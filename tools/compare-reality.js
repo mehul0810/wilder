@@ -21,7 +21,8 @@ function readRun(path) {
     intervals,
   } = report;
   const { gpu, software, shadowSize, hdr } = renderer;
-  const v12 = scene === 'cedar-v13' || scene === 'cedar-v12';
+  const v14 = scene === 'cedar-v14';
+  const v12 = v14 || scene === 'cedar-v13' || scene === 'cedar-v12';
   const layers = v12 || scene === 'cedar-v11';
   const cinema = layers || scene === 'cedar-v10';
   const calibrated = cinema || scene === 'cedar-v9';
@@ -31,6 +32,10 @@ function readRun(path) {
   const current = sustained || scene === 'cedar-v5';
   const gl = backend === 'webgl2';
   if (
+    (v14 &&
+      (typeof report.feedback !== 'boolean' ||
+        typeof report.occlusion !== 'boolean' ||
+        (gl && (report.occlusion || report.feedback)))) ||
     (v12 &&
       (!Array.isArray(size) ||
         !Array.isArray(renderer.internalSize) ||
@@ -67,7 +72,7 @@ function readRun(path) {
     (lounge && typeof report.lamps !== 'boolean') ||
     (virtual &&
       (typeof report.detail?.enabled !== 'boolean' ||
-        ![0, scene === 'cedar-v13' ? 48 : calibrated ? 32 : 24].includes(
+        ![0, v14 || scene === 'cedar-v13' ? 48 : calibrated ? 32 : 24].includes(
           report.detail.probes,
         ) ||
         report.detail.probes !== renderer.probes ||
@@ -128,6 +133,7 @@ function readRun(path) {
       'cedar-v11',
       'cedar-v12',
       'cedar-v13',
+      'cedar-v14',
     ].includes(scene) ||
     (scene !== 'cedar-v1' && typeof report.planarWater !== 'boolean') ||
     ((current || scene === 'cedar-v4') &&
@@ -152,6 +158,9 @@ function readRun(path) {
   }
   return {
     context: {
+      ...(v14
+        ? { occlusion: report.occlusion, feedback: report.feedback }
+        : {}),
       ...(layers ? { polish: report.polish, objects: report.objects } : {}),
       ...(cinema ? { shutter: report.shutter } : {}),
       ...(calibrated ? { native4K: report.native4K } : {}),

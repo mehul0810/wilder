@@ -1,3 +1,6 @@
+import {scattering} from './surface-scattering.js';
+import {DepthHierarchy,depthTest} from './gpu-occlusion.js';
+import {PageFeedback,feedbackBytes} from './gpu-feedback.js';
 import {volumeFog} from './volume-fog.js';
 import {GpuTiles} from './gpu-tiles.js';
 import {lensFrame} from './cinematic.js';
@@ -12,7 +15,7 @@ import { GpuPost } from './gpu-post.js';
 import { GpuShadows, shadowShader } from './gpu-shadows.js';
 import { gpuSky } from './gpu-sky.js';
 import { GpuMaterials } from './gpu-materials.js';
-import { PropBatch, cullShader } from './gpu-props.js';
+import { PropBatch, cullShader, propShader } from './gpu-props.js';
 /**
  * Experimental WebGPU renderer backend satisfying Wilder's renderer contract:
  * initialize(canvas), render(scene, interpolation, metrics), dispose().
@@ -40,6 +43,7 @@ struct ModelUniforms {
   surface : vec4f,
   pbr : vec4f,
   emission : vec4f,
+  fabric : vec4f,
 };
 @group(0) @binding(0) var<uniform> frame : FrameUniforms;
 @group(1) @binding(0) var<uniform> obj : ModelUniforms;
@@ -93,7 +97,7 @@ fn fs(in : VSOut) -> @location(0) vec4<f32> {
   let worldPixel=max(length(dpdx(in.worldPos)),length(dpdy(in.worldPos)));
   let footprint=max(length(dpdx(in.uv)),length(dpdy(in.uv)));
   if(obj.surface.z<0.){
-    let detail=pageSample(in.uv,i32(-obj.surface.z)-1,1./max(.00001,footprint));
+    let detail=pageSample(in.uv,i32(-obj.surface.z)-1,1./max(.00001,footprint),vec2u(in.pos.xy));
     base=vec4f(base.rgb*(2.*detail.r),base.a);
     mr.x=detail.g;
   }
@@ -165,6 +169,10 @@ fn fs(in : VSOut) -> @location(0) vec4<f32> {
   let H=normalize(V+L);
   let nv=max(dot(N,V),.001);
   let nh=clamp(dot(N,H),0.,1.);
+  if(obj.fabric.y>0.){
+    let axis=select(vec3f(0.,1.,0.),vec3f(0.,0.,1.),abs(N.y)>=.98);
+    mr.x*=1.-obj.fabric.y*.55*abs(dot(normalize(cross(N,axis)),H));
+  }
   let a2=pow(clamp(mr.x,.06,1.),4.);
   let d=nh*nh*(a2-1.)+1.;
   let D=a2/(3.14159*d*d);
@@ -176,6 +184,8 @@ fn fs(in : VSOut) -> @location(0) vec4<f32> {
   let env=roomRadiance(in.worldPos,reflected,mr.x,mix(frame.skyHorizon.rgb,frame.skyZenith.rgb,max(reflected.y,0.)));
   let lit=sunlight(in.worldPos,ndl);
   var col=diffuse*amb*ao+f0*mix(env,amb,mr.x)*(.72+.28*ao)+lit*(diffuse/3.14159+D*G*F)*frame.lightColor.rgb*ndl+emission;
+  ${scattering(true)}
+  col+=albedo*obj.fabric.x*pow(1.-min(nv,1.),5.)*frame.lightColor.rgb*lit;
   if(indoor){col+=diskLighting(in.worldPos,N,V,albedo,mr.x,mr.y);}
   var irradiance:vec3f;
   if(indoor){irradiance=roomDiffuse(in.worldPos);}else{irradiance=probeLighting(in.worldPos);}
@@ -378,6 +388,7 @@ export class WebGPURenderer {
     this.roomBuffer=this.device.createBuffer({size:emptyRoom.byteLength,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST})
     this.probeBuffer=this.device.createBuffer({size:darkGrid.byteLength,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST})
     this.pool=new PoolCapture(this.device,this.pipeline,this.skyPipeline);
+    this.feedback=new PageFeedback(this.device);
     this.bindAtlas(null)
     this.resize();
     this.observer = new ResizeObserver(() => this.resize());
@@ -514,6 +525,7 @@ export class WebGPURenderer {
 
   bindAtlas(atlas,enc){
     const device=this.device
+    const sample=!!(atlas && this.textureFeedback);
     if(!this.atlasTexture || this.atlasActive!==!!atlas){
       this.atlasTexture?.destroy()
       this.atlasActive=!!atlas
@@ -522,9 +534,13 @@ export class WebGPURenderer {
         this.tiles??=new GpuTiles(device);
         this.tiles.bind(this.atlasTexture);
       }
+      this.sampling=undefined;
+    }
+    if(this.sampling!==sample){
+      this.sampling=sample;
       const group=buffer=>device.createBindGroup({
         layout:this.pipeline.getBindGroupLayout(0),
-        entries:[{binding:0,resource:{buffer}},{binding:1,resource:this.atlasTexture.createView()},{binding:2,resource:{buffer:this.probeBuffer}},{binding:3,resource:{buffer:this.roomBuffer}}]
+        entries:[{binding:0,resource:{buffer}},{binding:1,resource:this.atlasTexture.createView()},{binding:2,resource:{buffer:this.probeBuffer}},{binding:3,resource:{buffer:this.roomBuffer}},{binding:4,resource:{buffer:this.feedback.bits,size:sample&&buffer===this.frameBuffer?feedbackBytes:4}}]
       })
       this.frameBind=group(this.frameBuffer);
       this.pool.bind=group(this.pool.frame);
@@ -579,6 +595,8 @@ export class WebGPURenderer {
 
     const enc = dev.createCommandEncoder();
     this.bindAtlas(scene.virtualAtlas,enc);
+    const readPages=this.feedback.begin(enc,this.sampling?scene.virtualAtlas:null);
+    this.renderStats.sampledPages=this.sampling?scene.virtualAtlas.sampled??0:0;
     for (const [e, obj] of this.objects) {
       if (scene.entities.get(e.id) === e) continue;
       obj.motionBuffer?.destroy();
@@ -598,7 +616,7 @@ export class WebGPURenderer {
     const visible = scene.visible?.(vp) ?? [...scene.entities.values()];
     // Each pass reuses the same compacted buffers in command order. Shadow
     // casters outside the camera frustum remain visible to the light.
-    const cull = (entities, frame) => {
+    const cull = (entities, frame, hierarchy=null) => {
       const active = [];
       let candidates = 0;
       for (const e of entities) {
@@ -611,15 +629,18 @@ export class WebGPURenderer {
             Object.assign(batch, { data: e.instances, mesh: e.mesh }),
           );
         }
+        this.batches.get(e).expand(dev,(e.material.windAmp??0)*frameData[37]);
         active.push(this.batches.get(e));
         enc.clearBuffer(this.batches.get(e).args, 4, 4);
         candidates += e.instances.length / 8;
       }
       if (candidates) {
         const compute = enc.beginComputePass();
-        compute.setPipeline(this.compute);
+        const pipeline=hierarchy?.cull??this.compute;
+        compute.setPipeline(pipeline);
+        if(hierarchy)compute.setBindGroup(1,hierarchy.input);
         for (const batch of active) {
-          compute.setBindGroup(0, batch.binding(dev, frame));
+          compute.setBindGroup(0, batch.binding(dev, frame,pipeline));
           compute.dispatchWorkgroups(batch.groups);
         }
         compute.end();
@@ -636,7 +657,7 @@ export class WebGPURenderer {
         : (e.modelMatrix ?? transform(e.position, e.scale));
       if (!this.objects.has(e)) {
         const buffer = dev.createBuffer({
-          size: 128,
+          size: 144,
           usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
         });
         const bind = dev.createBindGroup({
@@ -651,7 +672,7 @@ export class WebGPURenderer {
           buffer,
           bind,
           shadowBind,
-          data: new Float32Array(32),
+          data: new Float32Array(36),
         });
       }
       const obj = this.objects.get(e);
@@ -679,6 +700,10 @@ export class WebGPURenderer {
         obj.data[26] = mat.textures?.normal ? (mat.normalScale ?? 1) : 0;
         obj.data[27] = mat.alphaMode === 'MASK' ? (mat.alphaCutoff ?? 0.5) : 0;
         obj.data[31] = mat.clearcoat ?? 0;
+        obj.data[32]=mat.sheen??0;
+        obj.data[33]=mat.anisotropy??0;
+        obj.data[34]=mat.skin??0;
+        obj.data[35]=mat.foliage ? .55 : 0;
         obj.data.set(mat.emissiveFactor ?? [0, 0, 0], 28);
         dev.queue.writeBuffer(obj.buffer, 0, obj.data);
       }
@@ -711,12 +736,15 @@ export class WebGPURenderer {
     );
     this.renderStats.reflectionDraws=region ? this.pool.render(enc,scene,view,projection,c.position,frameData,region,this.shadows.bind,cull,draw) : 0;
     this.renderStats.reflectionPixels=region ? region[2]*region[3] : 0;
-    const candidates = cull(visible, this.frameBuffer);
-    const pass = enc.beginRenderPass({
+    const split=this.occlusion && visible.some(e=>e.instances?.length);
+    if(!split && this.hierarchy){this.hierarchy.destroy();this.hierarchy=null;}
+    let candidates=split?0:cull(visible,this.frameBuffer);
+    const begin=(load)=> {
+      const pass=enc.beginRenderPass({
       colorAttachments: [
         {
           view: this.post.view,
-          loadOp: 'clear',
+          loadOp: load?'load':'clear',
           storeOp: 'store',
           clearValue: {
             r: sun.horizon[0],
@@ -728,7 +756,7 @@ export class WebGPURenderer {
       ],
       depthStencilAttachment: {
         view: this.depthTex.createView(),
-        depthLoadOp: 'clear',
+        depthLoadOp: load?'load':'clear',
         depthStoreOp: 'store',
         depthClearValue: 1,
       },
@@ -738,12 +766,16 @@ export class WebGPURenderer {
     pass.setBindGroup(3, this.shadows.bind);
 
     pass.setBlendConstant([1, 1, 1, 1]);
-    const glass = [], motionItems=[];
+    return pass;
+    };
+    let pass=begin(false);
+    const glass = [], motionItems=[], instances=[];
     let draws = 0;
     let tris = 0;
     for (const e of visible) {
       if (!e.mesh || !e.material || e.instances?.length === 0) continue;
       if (e.material.transmission > 0) glass.push(e);
+      else if(split && e.instances)instances.push(e);
       else {
         draw(pass,e,false);
         if(this.post.temporal && animated(e))motionItems.push({obj:this.objects.get(e),mesh:this.meshCache.get(e.mesh)});
@@ -751,6 +783,15 @@ export class WebGPURenderer {
       draws++;
       if (!e.instances) tris += e.mesh.indices.length / 3;
     }
+    if(split){
+      pass.end();
+      this.hierarchy??=new DepthHierarchy(dev,propShader(depthTest));
+      this.hierarchy.build(enc,this.depthTex);
+      candidates=cull(instances,this.frameBuffer,this.hierarchy);
+      pass=begin(true);
+      for(const e of instances)draw(pass,e,false);
+    }
+    this.renderStats.hiZBytes=this.hierarchy?.levels?.size??0;
     pass.setPipeline(this.skyPipeline);
     pass.setBindGroup(0, this.skyBind);
     pass.draw(3);
@@ -794,8 +835,10 @@ export class WebGPURenderer {
     );
     this.renderStats.shadowSize = this.shadows.size;
     this.renderStats.bloom = bloom;
+    if(readPages)this.feedback.encode(enc);
     if (timing) this.timer.encode(enc);
     dev.queue.submit([enc.finish()]);
+    if(readPages)this.feedback.collect();
     if (timing) this.timer.collect();
     this.renderStats.instances = candidates;
     this.renderStats.drawCalls = draws + this.renderStats.reflectionDraws + shadowDraws + (bloom ? 3 : 2) + Number(!!this.post.temporal) + this.renderStats.motionDraws;
@@ -804,6 +847,8 @@ export class WebGPURenderer {
 
   dispose() {
     this.observer?.disconnect();
+    this.feedback?.destroy();
+    this.hierarchy?.destroy();
     this.batches.clear();
     this.objects.clear();
     this.depthTex?.destroy();

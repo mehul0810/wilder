@@ -59,6 +59,33 @@ async function main() {
     };
     await ready();
     assert.match(await page.innerText('#status'), /20 lots/);
+    if (gpu && process.argv.includes('--visibility')) {
+      await page.check('#occlusion');
+      await page.check('#feedback');
+      await page.selectOption('#view', 'District drive');
+      await ready();
+      assert.match(
+        await page.innerText('#status'),
+        /[1-9]\d* KiB depth hierarchy/,
+      );
+      await page.click('#play');
+      await page.waitForFunction(() =>
+        /[1-9]\d* requested pages/.test(
+          document.querySelector('#status').textContent,
+        ),
+      );
+      await page.click('#play');
+      await ready();
+      await page.uncheck('#feedback');
+      await page.uncheck('#occlusion');
+      await ready();
+      assert.doesNotMatch(
+        await page.innerText('#status'),
+        /depth hierarchy|requested pages/,
+      );
+      assert.deepEqual(errors, []);
+      return;
+    }
     const layers = process.argv.includes('--layers');
     if (layers || process.argv.includes('--cinema')) {
       for (const [view, id, setting] of layers
@@ -267,6 +294,10 @@ async function main() {
       assert.ok(await page.isEnabled('#run'));
       assert.deepEqual(errors, []);
       return;
+    }
+    if (gpu) {
+      await page.check('#occlusion');
+      await page.check('#feedback');
     }
     await page.selectOption('#resolve', 'up');
     await page.selectOption('#view', 'District drive');

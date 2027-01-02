@@ -52,6 +52,23 @@ export class TileCache {
     this.evictions = 0;
     this.changed = true;
   }
+  acceptFeedback(words) {
+    if (!words) {
+      if (this.feedback) this.pending = true;
+      this.feedback = null;
+      this.sampled = 0;
+      return;
+    }
+    if (this.feedback && words.every((v, i) => v === this.feedback[i])) return;
+    this.feedback = words.slice();
+    this.sampled = 0;
+    for (let bits of words)
+      while (bits) {
+        bits &= bits - 1;
+        this.sampled++;
+      }
+    this.pending = true;
+  }
   update(visible, limit = 8) {
     const requests = [];
     for (const { id, pixels } of visible) {
@@ -63,17 +80,39 @@ export class TileCache {
     }
     requests.sort((a, b) => b.priority - a.priority || a.id - b.id);
     const target = [];
-    // Only expand the winning mip ranges. Limit sorting to three
-    // requests per facade regardless of texture resolution.
-    for (const { id, level, n } of requests) {
-      for (let i = 0; i < n * n && target.length < capacity; i++) {
-        const x = i % n,
-          y = Math.floor(i / n);
-        target.push({ key: address(id, level, x, y), id, level, x, y });
+    // Coarse coverage stays first. Promote sampled detail within the
+    // projected working set, then fill unused slots by screen error.
+    const seen = new Set();
+    const append = (id, level, x, y) => {
+      const key = address(id, level, x, y);
+      if (!seen.has(key)) {
+        target.push({ key, id, level, x, y });
+        seen.add(key);
       }
+    };
+    if (this.sampled) {
+      for (const { id, level } of requests) {
+        if (target.length >= capacity / 2) break;
+        if (level !== 0) continue;
+        for (let i = 0; i < 4 && target.length < capacity; i++)
+          append(id, level, i % 2, i >> 1);
+      }
+      for (const { id, level, n } of requests) {
+        if (target.length >= capacity) break;
+        if (!level) continue;
+        for (let i = 0; i < n * n && target.length < capacity; i++) {
+          const key = address(id, level, 0, 0) + i;
+          if (this.feedback[key >>> 5] & (1 << (key & 31)))
+            append(id, level, i % n, Math.floor(i / n));
+        }
+      }
+    }
+    for (const { id, level, n } of requests) {
+      for (let i = 0; i < n * n && target.length < capacity; i++)
+        append(id, level, i % n, Math.floor(i / n));
       if (target.length === capacity) break;
     }
-    const wanted = new Set(target.map((t) => t.key));
+    const wanted = seen;
     for (const [key, slot] of this.slots) {
       if (wanted.has(key)) continue;
       this.slots.delete(key);
@@ -130,12 +169,18 @@ vec2 pageSample(vec2 uv,float pixels){
 }`;
 export const virtualGPU = `
 @group(0) @binding(1) var pageAtlas:texture_2d<f32>;
-fn pageSample(uv:vec2f,id:i32,pixels:f32)->vec2f{
+@group(0) @binding(4) var<storage,read_write> demand:array<atomic<u32>>;
+fn pageSample(uv:vec2f,id:i32,pixels:f32,screen:vec2u)->vec2f{
+  var record=arrayLength(&demand)>1u && all((screen%4u)==vec2u(0u));
   for(var l=2;l>=0;l--){
     let n=2<<u32(l);
     if(pixels<24.*f32(n)){continue;}
     let cell=fract(uv)*f32(n);
     let index=id*84+select(select(0,4,l==1),20,l==2)+i32(cell.y)*n+i32(cell.x);
+    if(record){
+      atomicOr(&demand[u32(index)>>5u],1u<<(u32(index)&31u));
+      record=false;
+    }
     let slot=i32(textureLoad(pageAtlas,vec2i(index%272,index/272),0).r*255.+.5)-1;
     if(slot<0){continue;}
     let origin=vec2f(f32(slot%8),f32(slot/8))*34.+vec2f(1.,8.);

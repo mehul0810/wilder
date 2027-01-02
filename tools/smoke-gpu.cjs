@@ -143,12 +143,112 @@ async function main() {
       const shifted = await pixel();
       frame(0.25);
       const hidden = await pixel();
+      const { DepthHierarchy, depthTest } =
+        await import('/src/gpu-occlusion.js');
+      const { PropBatch, propShader } = await import('/src/gpu-props.js');
+      const pyramid = new DepthHierarchy(device, propShader(depthTest));
+      const source = device.createTexture({
+        size: [65, 65],
+        format: 'depth24plus',
+        usage:
+          GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT,
+      });
+      const input = new Float32Array([
+        0,
+        0,
+        0,
+        0.02,
+        0,
+        1,
+        1,
+        1, // hidden at fine level
+        0,
+        0,
+        0.5,
+        0.25,
+        0,
+        1,
+        1,
+        1, // hidden at coarse level
+        0,
+        0,
+        -0.6,
+        0.02,
+        0,
+        1,
+        1,
+        1, // foreground
+        0.99,
+        0,
+        0,
+        0.02,
+        0,
+        1,
+        1,
+        1, // padded group, keep
+        0,
+        0,
+        -0.99,
+        0.02,
+        0,
+        1,
+        1,
+        1, // near-plane intersection
+        2,
+        0,
+        0,
+        0.02,
+        0,
+        1,
+        1,
+        1, // outside frustum
+      ]);
+      const batch = new PropBatch(
+        device,
+        pyramid.cull,
+        { positions: [1, 0, 0], indices: [0, 1, 2] },
+        input,
+      );
+      async function surviving(z) {
+        const cmd = device.createCommandEncoder();
+        cmd
+          .beginRenderPass({
+            colorAttachments: [],
+            depthStencilAttachment: {
+              view: source.createView(),
+              depthLoadOp: 'clear',
+              depthClearValue: z,
+              depthStoreOp: 'store',
+            },
+          })
+          .end();
+        pyramid.build(cmd, source);
+        cmd.clearBuffer(batch.args, 4, 4);
+        const comp = cmd.beginComputePass();
+        comp.setPipeline(pyramid.cull);
+        comp.setBindGroup(0, batch.binding(device, obj.buffer));
+        comp.setBindGroup(1, pyramid.input);
+        comp.dispatchWorkgroups(1);
+        comp.end();
+        const readback = device.createBuffer({
+          size: 4,
+          usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+        });
+        cmd.copyBufferToBuffer(batch.args, 4, readback, 0, 4);
+        device.queue.submit([cmd.finish()]);
+        await readback.mapAsync(GPUMapMode.READ);
+        const value = new Uint32Array(readback.getMappedRange())[0];
+        readback.destroy();
+        return value;
+      }
+      const survivors = [await surviving(0.35), await surviving(1)];
       const error = (await device.popErrorScope())?.message;
       device.destroy();
-      return { count, maxError, shifted, hidden, error };
+      return { count, maxError, shifted, hidden, survivors, error };
     });
     console.log(result);
     assert.equal(result.error, undefined);
+    assert.deepEqual(result.survivors, [3, 5]);
     assert.equal(result.count, 64);
     assert.ok(result.maxError <= 1);
     assert.deepEqual(result.shifted, [-0.125, -0.125, 0, 1]);

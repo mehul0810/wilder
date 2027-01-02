@@ -1,6 +1,6 @@
 # Wilder Reality Lab
 
-## Cedar Court v13
+## Cedar Court v14
 
 Serve the repository over HTTP and open [reality.html](../reality.html). One scene unit is one metre. The site spans −50 to +50 on X and Z, with Y up. It is an original synthetic scene for testing scale, materials, motion and browser performance. It has no surveyed counterpart.
 
@@ -26,7 +26,7 @@ Use **Temporal 1.5×** on either backend and play the sequence. Subpixel history
 
 The [WebGL2 material study](../3d-demo.html) also supports per-vertex temporal reprojection for skinned meshes. Load a self-contained animated glTF, enable Temporal AA and switch between rest pose and an animation clip. Two position buffers swap on pose changes. Clip changes clear history.
 
-The v13 report records both controls and the actual internal resolution. Compare runs with identical settings and scene versions.
+The v14 report records both controls and the actual internal resolution. Compare runs with identical settings and scene versions.
 
 ### Exposure and reflections
 
@@ -96,7 +96,7 @@ Choose **Output** independently of display size. For each row, compare the same 
 | 2560 × 1440 | 1707 × 960 |
 | 3840 × 2160 | 2560 × 1440 |
 
-A v13 comparison rejects mismatches between requested and actual internal dimensions. Record physical adapter evidence separately. SwiftShader results only check functionality.
+A v14 comparison rejects mismatches between requested and actual internal dimensions. Record physical adapter evidence separately. SwiftShader results only check functionality.
 
 Choose **Run length** and select **Measure**. A 120-frame run checks integration. The 3,600 and 18,000 frame options simulate one and five minutes respectively. Elapsed wall time depends on the device. The optional device and power mode label goes into the downloaded JSON. Avoid personal identifiers. Keep the tab visible and window size stable. The lab advances simulation by 1/60 s per frame, warms up for 12 frames, then measures the selected number of animation-frame intervals at fixed scale. Each run starts at the same scene time. The JSON includes raw intervals, median and p95 milliseconds, average FPS, browser, renderer string, software heuristic, render dimensions, camera, atmosphere and render stats. These intervals include browser scheduling and refresh limits. The renderer's last GPU timer sample is separate. WebGPU limits queued work to two submissions. Summaries include p99, worst interval, counts above 33⅓ and 50 ms, and p95 change from the first to the last 120 samples. Both windows are identical on the shortest run.
 
@@ -105,6 +105,17 @@ Use **District drive** with **District** enabled to traverse the west sidewalk. 
 **Cancel measurement**, visibility changes, resizing and graphics loss abort the run. The page restores the previous simulation time. After graphics recovery it rebuilds the renderer, district and asphalt bindings and leaves playback paused. A failed recovery can require a reload. Save the world before long tests.
 
 Record device model, OS, power mode, refresh rate, browser version, build commit and thermal conditions alongside the JSON. Verify the active adapter independently. Compare at least three runs under equivalent conditions and retain the raw files. Compare like resolutions, light, view and shadow settings. Report 4K only for a measured 3840 × 2160 drawing buffer. The default fits the viewport and caps device pixel ratio at two. Select **Native 4K** to request a 3840 × 2160 buffer regardless of display size. This disables temporal upscaling. Check the on-screen dimensions and the exported report. High-resolution targets can exceed a mobile memory budget. Short samples do not establish sustained throughput. Use longer device tests to check heat, memory and recovery. SwiftShader only checks browser integration.
+
+### WebGPU visibility and residency
+
+Open [District drive in the WebGPU lab](../reality.html?backend=webgpu), choose **District drive**, enable district detail and press **Play**. Start with both options off. Repeat the same camera path with each option separately, then together. The v14 report records both flags. The comparison tool requires matching settings for regression checks.
+
+- **Depth culling** draws opaque non-instanced geometry first. A compute pass reduces its current depth into 4 × 4 and 16 × 16 maxima. The main camera can skip indirect instances behind every covered block. Near-plane intersections and objects spanning more than 48 pixels on either axis after padding bypass this test. At native 4K the hierarchy needs 2,203,200 bytes. Splitting the render pass adds work even when nothing is hidden.
+- **Texture feedback** samples one pixel in each 4 × 4 grid to request the finest eligible page, including missing pages. A 212-byte bitset covers 20 facades with 84 pages each. One asynchronous readback runs every fourth available frame. The HUD counts distinct requests, which can include overdraw and miss thin details. Projected demand still controls eligibility and fills the 64-slot cache while readback is pending.
+
+Run `node tools/smoke-reality.cjs --webgpu --visibility` with the browser setup below to check both switches and asynchronous requests. Run `node tools/smoke-gpu.cjs` to check indirect instance counts with and without a depth occluder.
+
+The pavilion derives up to two secondary probe cells from axis-aligned wall proxies and a reserved primary room. Imported interiors still need bounds and wall data. Both renderers approximate skin with per-channel diffuse wrap and foliage with shadowed backlighting. These effects need calibrated reference images.
 
 ## Engineering direction
 

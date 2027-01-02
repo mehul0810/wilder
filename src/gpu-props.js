@@ -1,5 +1,7 @@
 // Compact visible position/scale and rotation/tint records directly into a vertex buffer.
-export const cullShader = `
+export function propShader(test = '') {
+  return `
+${test}
 struct Prop { pose: vec4f, tint: vec4f }
 struct Args { count: u32, instances: atomic<u32>, first: u32, base: i32, start: u32 }
 @group(0) @binding(0) var<uniform> vp: mat4x4f;
@@ -20,9 +22,12 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let r = radius*abs(item.pose.w);
     if (dot(a,center) < -r*length(a.xyz) || dot(b,center) < -r*length(b.xyz)) { return; }
   }
+  ${test ? 'if(hidden(center,radius*abs(item.pose.w))){return;}' : ''}
   let slot = atomicAdd(&args.instances,1u);
   visible[slot] = item;
 }`;
+}
+export const cullShader = propShader();
 
 export function propRadius(positions) {
   let squared = 0;
@@ -49,28 +54,37 @@ export class PropBatch {
       0,
       new Uint32Array([mesh.indices.length, 0, 0, 0, 0]),
     );
-    device.queue.writeBuffer(
-      this.radius,
-      0,
-      new Float32Array([propRadius(mesh.positions)]),
-    );
-    this.layout = pipeline.getBindGroupLayout(0);
+    this.baseRadius = propRadius(mesh.positions);
+    this.expand(device, 0);
+    this.pipeline = pipeline;
     this.bindings = new WeakMap();
     this.groups = Math.ceil(data.length / 8 / 64);
   }
-  binding(device, frame) {
-    if (!this.bindings.has(frame)) {
-      this.bindings.set(
+  expand(device, wind) {
+    if (this.wind === wind) return;
+    this.wind = wind;
+    device.queue.writeBuffer(
+      this.radius,
+      0,
+      new Float32Array([this.baseRadius * (1 + Math.abs(wind) * 0.12)]),
+    );
+  }
+  binding(device, frame, pipeline = this.pipeline) {
+    if (!this.bindings.has(pipeline))
+      this.bindings.set(pipeline, new WeakMap());
+    const groups = this.bindings.get(pipeline);
+    if (!groups.has(frame)) {
+      groups.set(
         frame,
         device.createBindGroup({
-          layout: this.layout,
+          layout: pipeline.getBindGroupLayout(0),
           entries: [frame, this.input, this.output, this.args, this.radius].map(
             (buffer, binding) => ({ binding, resource: { buffer } }),
           ),
         }),
       );
     }
-    return this.bindings.get(frame);
+    return groups.get(frame);
   }
   dispose() {
     for (const b of [this.input, this.output, this.args, this.radius])

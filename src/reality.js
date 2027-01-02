@@ -166,6 +166,12 @@ function draw() {
   renderer.indirectLight = $('bounce').checked;
   scene.setLamps($('lamps').checked);
   renderer.softShadows = $('soft').checked;
+  renderer.occlusion = gpu && $('occlusion').checked;
+  const feedback = gpu && $('feedback').checked;
+  if (renderer.textureFeedback && !feedback) {
+    district.tiles.acceptFeedback(null);
+  }
+  renderer.textureFeedback = feedback;
   district.refine(
     camera,
     canvas.width,
@@ -199,6 +205,15 @@ function draw() {
     ...(gpu
       ? [
           renderer.renderStats.drawCalls + ' GPU draws',
+          ...(renderer.occlusion
+            ? [
+                Math.ceil(renderer.renderStats.hiZBytes / 1024) +
+                  ' KiB depth hierarchy',
+              ]
+            : []),
+          ...(renderer.textureFeedback
+            ? [renderer.renderStats.sampledPages + ' requested pages']
+            : []),
           renderer.renderStats.motionDraws + ' motion draws',
           renderer.renderStats.internalSize.join('×') +
             (renderer.renderStats.temporal
@@ -389,7 +404,9 @@ async function measure() {
     if (aborted) throw Error('Measurement cancelled.');
     const stats = pacingStats(intervals);
     const report = {
-      scene: 'cedar-v13',
+      scene: 'cedar-v14',
+      occlusion: renderer.occlusion,
+      feedback: renderer.textureFeedback,
       polish: $('polish').checked,
       objects: $('objects').checked,
       shutter: $('shutter').checked,
@@ -526,6 +543,7 @@ async function recoverGraphics() {
 }
 async function start() {
   if (gpu) {
+    $('depthControl').hidden = $('pageControl').hidden = false;
     $('switch').textContent = 'Use WebGL2';
     $('switch').href = '?backend=webgl2';
     $('resolve').options[0].textContent = 'Native';
@@ -585,6 +603,8 @@ async function start() {
     $('shaftFog').onchange =
     $('ev').onchange =
     $('lamps').onchange =
+    $('occlusion').onchange =
+    $('feedback').onchange =
     $('detail').onchange =
     $('resolve').onchange =
     $('asphalt').onchange =

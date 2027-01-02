@@ -1,3 +1,4 @@
+import {scattering} from './surface-scattering.js';
 import {volumeFog} from './volume-fog.js';
 import {lensFrame} from './cinematic.js';
 import {invertMat4} from './math3d.js';
@@ -553,7 +554,7 @@ void main() {
   vec3 bounced = localIrradiance(worldPosition, N, L, ao);
   float sh = visibility(N, L);
   if(indoor)ao*=contact(worldPosition,N);
-  vec3 color = shadeEx(N, V, L, effLightColor, albedo, metal, rough, sh, ao, uFoliageWrap) + emission;
+  vec3 color = shadeEx(N, V, L, effLightColor, albedo, metal, rough, sh, ao) + emission;
   vec3 indirect = useBounce ? incidentBounce(N) * ao : bounced * .35;
   if(indoor)color+=diskLighting(worldPosition,N,V,albedo,rough,metal);
   color+=(indoor ? roomDiffuse(worldPosition) : probeLighting(worldPosition))*ao*albedo*(1.-metal)/PI;
@@ -562,7 +563,8 @@ void main() {
     float coat=optics.w*(.04+.96*rim);
     color=mix(color,roomRadiance(worldPosition,reflect(-V,N),0.,radiance(reflect(-V,N),0.))+effLightColor*sh*pow(max(dot(N,normalize(V+L)),0.),220.)*6.,coat);
   }
-  color+=albedo*(fabric.x*rim+fabric.z*max(0.,dot(-N,L))*.28)*effLightColor;
+  color+=albedo*fabric.x*rim*effLightColor*sh;
+  ${scattering(false)}
   if(optics.x>0.)color=glazing(worldPosition,N,V,albedo,color);
   color += indirect * effLightColor * albedo * (1.0 - metal) / PI;
   if (uApplyFog) {
@@ -1310,7 +1312,7 @@ export class WebGL2Renderer {
         gl.uniform1i(this.locations.uSurfaceMode, mode);
         gl.uniform1i(this.locations.uUseDither, 0);
         gl.uniform1f(this.locations.uWindAmp, 0.0);
-        gl.uniform1f(this.locations.uFoliageWrap, 0.0);
+        gl.uniform1f(this.locations.uFoliageWrap, e.material.foliage ? 0.55 : 0.0);
         gl.uniform1i(this.locations.uSnowCap, 0);
         gl.uniform1f(this.locations.uAlphaCutoff, e.material.alphaMode === 'MASK' ? (e.material.alphaCutoff ?? 0.5) : 0.0);
         gl.uniform1f(this.locations.uNormalScale, e.material.normalScale ?? 1.0);

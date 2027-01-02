@@ -12,9 +12,8 @@ vec3 radiance(vec3 d, float level) {
   return textureLod(panorama, uv, level).rgb;
 }
 
-// Cook-Torrance with GGX distribution, correlated Smith visibility, Schlick Fresnel,
-// and optional foliage subsurface wrap translucency.
-vec3 shadeEx(vec3 N, vec3 V, vec3 L, vec3 lightColor, vec3 albedo, float metal, float rough, float shadow, float ao, float wrapAmount) {
+// Cook-Torrance with GGX distribution, correlated Smith visibility, Schlick Fresnel.
+vec3 shadeEx(vec3 N, vec3 V, vec3 L, vec3 lightColor, vec3 albedo, float metal, float rough, float shadow, float ao) {
   vec3 H = normalize(V + L);
   float nv = max(dot(N, V), 0.001);
   float rawNl = dot(N, L);
@@ -31,13 +30,6 @@ vec3 shadeEx(vec3 N, vec3 V, vec3 L, vec3 lightColor, vec3 albedo, float metal, 
   vec3 diffuse = albedo * (1.0 - metal);
   vec3 direct = ((1.0 - F) * diffuse / PI + D * G * F) * lightColor * nl * shadow;
 
-  // Backlit subsurface scattering approximation for sunlit grass/leaves.
-  if (wrapAmount > 0.001) {
-    float backLit = pow(clamp(dot(V, -L), 0.0, 1.0), 3.0);
-    float wrapNl = max((rawNl + 0.45) / 1.45, 0.0);
-    direct += albedo * lightColor * wrapAmount * (backLit * 0.65 + wrapNl * 0.22) * (0.35 + 0.65 * shadow);
-  }
-
   // Analytic approximation to the integrated split-sum environment BRDF.
   vec4 r = rough * vec4(-1.0, -0.0275, -0.572, 0.022) + vec4(1.0, 0.0425, 1.04, -0.04);
   float a004 = min(r.x * r.x, exp2(-9.28 * nv)) * r.x + r.y;
@@ -51,6 +43,6 @@ vec3 shadeEx(vec3 N, vec3 V, vec3 L, vec3 lightColor, vec3 albedo, float metal, 
 }
 
 vec3 shade(vec3 N, vec3 V, vec3 L, vec3 albedo, float metal, float rough, float shadow) {
-  return shadeEx(N, V, L, uLightColor, albedo, metal, rough, shadow, 1.0, 0.0);
+  return shadeEx(N, V, L, uLightColor, albedo, metal, rough, shadow, 1.0);
 }
 `;

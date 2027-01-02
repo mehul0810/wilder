@@ -32,6 +32,8 @@ export function createPbrMaterial({
   thickness = 0,
   clearcoat = 0,
   sheen = 0,
+  skin = 0,
+  foliage = false,
   anisotropy = 0,
 } = {}) {
   if (!['OPAQUE', 'MASK', 'BLEND'].includes(alphaMode))
@@ -64,6 +66,8 @@ export function createPbrMaterial({
     thickness,
     clearcoat: factor(clearcoat, 'clearcoat'),
     sheen: factor(sheen, 'sheen'),
+    skin: factor(skin, 'skin'),
+    foliage: !!foliage,
     anisotropy: factor(anisotropy, 'anisotropy'),
     workflow: 'metallic-roughness',
     baseColorFactor: vec(baseColorFactor, 4, 'baseColorFactor'),
