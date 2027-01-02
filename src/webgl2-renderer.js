@@ -1,3 +1,5 @@
+import {waves} from './water-optics.js';
+import {bedrock} from './alpine.js';
 import {scattering} from './surface-scattering.js';
 import {volumeFog} from './volume-fog.js';
 import {lensFrame} from './cinematic.js';
@@ -224,6 +226,7 @@ uniform int uSurfaceMode; // 0 = standard PBR, 1 = procedural terrain, 2 = anima
 uniform float uWaterLevel;
 uniform bool uMirrored;
 uniform bool uPlanar;
+uniform float uWindSpeed;
 uniform bool tableCapture;
 uniform float motionGroup;
 uniform sampler2D uReflection;
@@ -256,7 +259,8 @@ float sampleTerrainH(vec2 wp) {
   if (!uHasHeightMap) return uWaterLevel - 6.0;
   vec2 uv = (wp - uHmCenter) / uHmSpan + 0.5;
   if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return uWaterLevel - 8.0;
-  vec2 rg = texture(uHeightMap, uv).rg;
+  vec2 grid=vec2(textureSize(uHeightMap,0));
+  vec2 rg = texture(uHeightMap, (uv*(grid-1.)+.5)/grid).rg;
   float norm = (rg.r * 255.0 * 256.0 + rg.g * 255.0) / 65535.0;
   return uHmMinH + norm * (uHmMaxH - uHmMinH);
 }
@@ -363,32 +367,18 @@ void main() {
     vec2 wp = worldPosition.xz;
     float t = uTime;
     float n1 = skyNoise(wp * 0.14 + vec2(t * 0.16, t * 0.08));
-    float n2 = skyNoise(wp * 0.38 + vec2(-t * 0.14, t * 0.22));
-    float n3 = skyNoise(wp * 1.15 + vec2(t * 0.42, -t * 0.31));
-    float hC = n1 * 0.55 + n2 * 0.30 + n3 * 0.15;
-    float hX = skyNoise((wp + vec2(0.32, 0.0)) * 0.14 + vec2(t * 0.16, t * 0.08)) * 0.55
-             + skyNoise((wp + vec2(0.32, 0.0)) * 0.38 + vec2(-t * 0.14, t * 0.22)) * 0.30
-             + skyNoise((wp + vec2(0.32, 0.0)) * 1.15 + vec2(t * 0.42, -t * 0.31)) * 0.15;
-    float hZ = skyNoise((wp + vec2(0.0, 0.32)) * 0.14 + vec2(t * 0.16, t * 0.08)) * 0.55
-             + skyNoise((wp + vec2(0.0, 0.32)) * 0.38 + vec2(-t * 0.14, t * 0.22)) * 0.30
-             + skyNoise((wp + vec2(0.0, 0.32)) * 1.15 + vec2(t * 0.42, -t * 0.31)) * 0.15;
-    float waveAmp = mix(0.85, 0.14, smoothstep(45.0, 260.0, dist)) * (0.75 + 0.5 * uWetness);
-    vec3 wN = normalize(vec3((hC - hX) * waveAmp * 4.4, 1.0, (hC - hZ) * waveAmp * 4.4));
-
-    if (uPlanar) {
-      // Small, short ripples on sheltered water. Leave open lakes unchanged.
-      vec2 ripple = vec2(n3 - 0.5, skyNoise(wp * 3.2 - t * 0.36) - 0.5);
-      // Height derivatives of the buoyancy field in life.js.
-      vec2 slope = vec2(.0462*cos(wp.x*2.2+t*2.),.0372*cos(wp.y*3.1-t*2.4));
-      wN = normalize(vec3(-slope.x + ripple.x * 0.05, 1.0, -slope.y + ripple.y * 0.05));
-    }
+    vec2 p=wp;
+    float wind=uWindSpeed, d=dist;
+    ${waves(false)}
+    vec3 wN=normalize(vec3(-gradient.x,1.,-gradient.y));
     float floorH = sampleTerrainH(wp);
     float waterDepth = max(uWaterLevel - floorH, 0.0);
     // Beer-Lambert absorption: crystal shallow turquoise -> deep glacial slate blue
     vec3 shallowCol = vec3(0.08, 0.29, 0.29) * (0.28 + 0.72 * uDayFactor);
     vec3 deepCol = vec3(0.014, 0.052, 0.095) * (0.25 + 0.75 * uDayFactor);
-    vec3 absorb = exp(-vec3(0.32, 0.13, 0.085) * waterDepth);
-    vec3 waterBody = mix(deepCol, shallowCol, clamp(absorb.g * 0.85, 0.0, 1.0));
+    float path=waterDepth/sqrt(1.-(1.-pow(clamp(dot(wN,V),0.,1.),2.))/(1.333*1.333));
+    vec3 absorb = exp(-vec3(0.32, 0.13, 0.085) * path);
+    vec3 waterBody = mix(deepCol, shallowCol, absorb);
 
     // Animated shoreline foam hugging shallow edges
     float foamZone = (1.0 - smoothstep(0.05, 1.85, waterDepth));
@@ -460,6 +450,7 @@ void main() {
     vec3 heather = vec3(0.19, 0.17, 0.09);
     // Triplanar strata prevent vertical stretching on steep granite walls.
     vec3 granite = mix(vec3(0.11, 0.12, 0.135), vec3(0.29, 0.27, 0.25), mix(detail, strata, 0.24));
+    ${bedrock(false)}
     vec3 snowCol = vec3(0.85, 0.89, 0.95);
 
     vec3 col = mix(wetSand, drySand, smoothstep(-0.4, 1.45, h));
@@ -1233,7 +1224,7 @@ export class WebGL2Renderer {
       gl.uniform1f(this.locations.uHmMaxH, this.heightMapMeta.maxH);
     }
 
-    const propDist = detail?.propDistance ?? 225;
+    const propDist = scene.propDistance ?? detail?.propDistance ?? 225;
     let drawCalls = 1;
     let triangles = 1;
     let instances = 0;

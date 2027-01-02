@@ -99,3 +99,61 @@ test('manual steering follows the same approach around the pier', () => {
   Object.assign(s, { x: -14, z: 54 });
   assert.equal(routeBearing(s).distance, 3);
 });
+
+test('full survey density keeps one spruce per tree and limits distant geometry', (t) => {
+  const scene = new Scene();
+  let lake;
+  const world = landscape(scene, {
+    setHeightmap(map) {
+      lake = map;
+    },
+    releaseMesh() {},
+  });
+  try {
+    assert.equal(lake.size, 192);
+    const water = [...scene.entities.values()].find((e) => e.material.water);
+    assert.ok(water.material.planar);
+    assert.equal(water.position?.[1] ?? 0, 0);
+    let trees = 0,
+      triangles = 0;
+    const tiers = new Set();
+    for (const { x, z } of [launch(), ...stations.slice(0, 4)]) {
+      let loops = 0;
+      while (world.sync(x, z)) assert.ok(++loops < 50);
+      const active = new Set();
+      for (const e of scene.entities.values()) {
+        if (!e.instances) continue;
+        assert.ok(e.staticInstances && e.staticBounds);
+        for (let i = 0; i < e.instances.length; i += 8) {
+          for (const axis of [0, 2]) {
+            const v = e.instances[i + axis];
+            assert.ok(e.bounds.min[axis] <= v && v <= e.bounds.max[axis]);
+          }
+        }
+        assert.ok(!e.material.impostor);
+        assert.ok(!active.has(e.instances));
+        active.add(e.instances);
+        if (e.material.name === 'Pine') {
+          const faces = e.mesh.indices.length / 3;
+          tiers.add(faces);
+          trees += e.instances.length / 8;
+          triangles += (faces * e.instances.length) / 8;
+        }
+      }
+      for (const chunk of world.stream.chunks.values()) {
+        if (!chunk.props) continue;
+        assert.equal(chunk.props.impostor.length, 0);
+        if (chunk.props.pine.length) assert.ok(active.has(chunk.props.pine));
+        if (chunk.props.grass.length)
+          assert.equal(active.has(chunk.props.grass), chunk.lod === 0);
+      }
+    }
+    assert.equal(tiers.size, 2);
+    // The previous survey submitted 188 spruce triangles and 6 proxy
+    // triangles per tree before frustum culling, across all terrain LODs.
+    t.diagnostic(JSON.stringify({ trees, triangles, previous: trees * 194 }));
+    assert.ok(triangles < trees * 194);
+  } finally {
+    world.dispose();
+  }
+});

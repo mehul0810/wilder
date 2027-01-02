@@ -357,11 +357,11 @@ export function scatterChunkProps(cx, cz, chunkSize, config, { density = 1.0 } =
         if (config.landform === 'tarn' || h > waterLevel + 8.5 || moisture > 0.48) {
           const s = 1.05 + r2 * 1.35;
           pine.push(px, h - 0.15, pz, s, rot, tint * 0.86, tint * 1.02, tint * 0.84);
-          impostor.push(px, h - 0.2, pz, s * 0.98, rot, tint * 0.84, tint * 0.98, tint * 0.82);
+          if(config.treeImpostors !== false) impostor.push(px, h - 0.2, pz, s * 0.98, rot, tint * 0.84, tint * 0.98, tint * 0.82);
         } else {
           const s = 0.92 + r2 * 0.9;
           oak.push(px, h - 0.12, pz, s, rot, tint * 0.98, tint * 0.96, tint * 0.78);
-          impostor.push(px, h - 0.2, pz, s * 0.75, rot, tint * 0.96, tint * 0.94, tint * 0.76);
+          if(config.treeImpostors !== false) impostor.push(px, h - 0.2, pz, s * 0.75, rot, tint * 0.96, tint * 0.94, tint * 0.76);
         }
       } else if (r3 > 0.89) {
         const s = 0.6 + r1 * 1.25;
@@ -404,11 +404,12 @@ export function scatterChunkProps(cx, cz, chunkSize, config, { density = 1.0 } =
 }
 
 // A narrow alpine spruce with irregular, overlapping fans along a golden-angle spiral.
-export function createSpruceMesh() {
+export function createSpruceMesh(distant=false) {
   const out = {positions:[],normals:[],uvs:[],colors:[],indices:[]};
   addCylinder(out,.19,.04,-1,8.8,6,[.08,.045,.025],[.15,.085,.046]);
-  for(let i=0;i<88;i++){
-    const t=i/88, a=i*2.39996;
+  const fans=distant?30:88;
+  for(let i=0;i<fans;i++){
+    const t=i/fans, a=i*2.39996;
     const width=(.78+.5*hash2D(i,1,61))*Math.pow(1-t,.72)*1.8+.1;
     const y=1+t*8.6;
     const shade=.55+.5*hash2D(i,2,17)+t*.25;
@@ -422,6 +423,12 @@ export function createSpruceMesh() {
     const end=vertex(a,width,-.33+hash2D(i,4,13)*.52,1.25);
     const right=vertex(a+.64,width*.72,-.26,.84);
     out.indices.push(tip,left,end,tip,end,right);
+    // Drooping lateral shoots break up the smooth diamond silhouette.
+    if(!distant && i%2===0){
+      const low=vertex(a-.26,width*.93,-.48,.68);
+      const high=vertex(a+.25,width*.9,-.36,.93);
+      out.indices.push(left,low,end,end,high,right);
+    }
   }
   return finalizeGeometry(out.positions,out.normals,out.uvs,out.colors,out.indices);
 }

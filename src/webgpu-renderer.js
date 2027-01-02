@@ -1,4 +1,6 @@
-import {waterOptics} from './water-optics.js';
+import {rainShader,rainPass} from './gpu-rain.js';
+import {bedrock} from './alpine.js';
+import {waterOptics,lakeDepth} from './water-optics.js';
 import {GpuScanSelector} from './scan-projection.js';
 import {scattering} from './surface-scattering.js';
 import {DepthHierarchy,depthTest} from './gpu-occlusion.js';
@@ -58,6 +60,7 @@ struct ModelUniforms {
 @group(2) @binding(5) var occlusionMap: texture_2d<f32>;
 ${virtualGPU}
 ${waterOptics}
+${lakeDepth}
 ${gridGPU}
 ${roomGPU}
 struct VSOut {
@@ -135,7 +138,7 @@ fn fs(in : VSOut) -> @location(0) vec4<f32> {
   if(frame.skyHorizon.w<0. && in.worldPos.y<frame.skyZenith.w+.001){discard;}
   if (base.a < obj.pbr.w) { discard; }
   let L = normalize(frame.lightDir.xyz);
-  let ndl = max(dot(N, L), 0.0);
+
   let skyMix = N.y * 0.5 + 0.5;
   let amb = mix(frame.skyHorizon.rgb, frame.skyZenith.rgb, skyMix) * 0.55;
   let indoor=sheltered(in.worldPos);
@@ -158,14 +161,20 @@ fn fs(in : VSOut) -> @location(0) vec4<f32> {
     let frost=max(snow,smoothstep(23.5,33.5,h+(region-.5)*7.5)*(1.-smoothstep(.32,.56,slope)));
     let grass=mix(vec3f(.09,.19,.045),vec3f(.19,.27,.075),region);
     let sand=mix(vec3f(.34,.29,.2),vec3f(.11,.09,.065),shoreline);
-    let rock=mix(vec3f(.11,.12,.135),vec3f(.29,.27,.25),grain);
+    var granite=mix(vec3f(.11,.12,.135),vec3f(.29,.27,.25),grain);
+    ${bedrock(true)}
     let land=mix(sand,grass,smoothstep(.95,3.2,h));
-    albedo=mix(land,rock,max(cliff,.65*smoothstep(15.,26.,h)));
+    albedo=mix(land,granite,max(cliff,.65*smoothstep(15.,26.,h)));
     let grit=1.-smoothstep(.025,.09,worldPixel);
     if(grit>0.){albedo*=1.+grit*.44*(cloudNoise(p.xz*6.)-.5);}
     albedo=mix(albedo*(1.-.27*wet),vec3f(.85,.89,.95),frost);
     mr.x=mix(mix(.89,.21,max(shoreline,wet)),.86,frost);
     ao*=.72+.28*grain;
+  }
+  if(obj.fabric.w>0.){
+    let dapple=cloudNoise(in.worldPos.xz*1.15+in.worldPos.y*.75);
+    ao*=.6+.4*dapple;
+    albedo*=.66+.58*dapple;
   }
   if (obj.surface.z == 4.) {
     let across = dot(in.worldPos.xz,vec2f(1.,.64));
@@ -176,6 +185,7 @@ fn fs(in : VSOut) -> @location(0) vec4<f32> {
     mr.x = .46+.25*fibers;
   }
   ${finishShader(true)}
+  let ndl=max(dot(N,L),0.);
   let V=normalize(frame.eye.xyz-in.worldPos);
   let H=normalize(V+L);
   let nv=max(dot(N,V),.001);
@@ -208,11 +218,22 @@ fn fs(in : VSOut) -> @location(0) vec4<f32> {
     let n=waterNormal(in.worldPos.xz,frame.weather.x,frame.weather.y,length(delta));
     let v=normalize(delta);
     let fresnel=interfaceReflectance(dot(n,v));
-    let path=max(.01,obj.surface.y)/sqrt(1.-(1.-pow(clamp(dot(n,v),0.,1.),2.))/(1.333*1.333));
+    let depth=depthAt(in.worldPos,obj.surface.y);
+    let path=max(.01,depth)/sqrt(1.-(1.-pow(clamp(dot(n,v),0.,1.),2.))/(1.333*1.333));
     let through=exp(-vec3f(.32,.13,.085)*path);
     col=mix(vec3f(.014,.052,.095)*amb,col,through);
+    if(lake.centerSpan.z>0.){
+      let wp=in.worldPos.xz;
+      let t=frame.weather.x;
+      let foamNoise=cloudNoise(wp*1.2+vec2f(t*.45,-t*.25));
+      let crest=.5+.5*sin(depth*6.5-t*2.4+cloudNoise(wp*.14+t*.16)*5.);
+      let foam=(1.-smoothstep(.05,1.85,depth))*smoothstep(.38,.82,foamNoise*.7+crest*.55)*step(.001,depth);
+      col=mix(mix(vec3f(.014,.052,.095),vec3f(.08,.29,.29),through),vec3f(.76,.84,.88),foam);
+    }
     let sky = mix(frame.skyHorizon.rgb,frame.skyZenith.rgb,max(reflect(-v,n).y,0.));
-    col = mix(col,sky,select(fresnel,0.,frame.skyHorizon.w==1.))+lit*frame.lightColor.rgb*pow(max(dot(reflect(-v,n),L),0.),180.);
+    let glint=pow(clamp(dot(reflect(-v,n),L),0.,1.),180.);
+    let coverage=1.-smoothstep(.18,1.8,worldPixel);
+    col = mix(col,sky,select(fresnel,0.,frame.skyHorizon.w==1.))+lit*frame.lightColor.rgb*glint*coverage;
   }
   if(frame.skyHorizon.w>=0. && frame.skyZenith.w>0.){
     ${volumeFog(true)}
@@ -231,12 +252,14 @@ export class WebGPURenderer {
     quality = 'balanced',
     softShadows = false,
     planarWater = false,
+    softwarePresenter = null,
     far = 1200,
     adaptiveResolution = true,
     detailController = null,
     atmosphere = null,
   } = {}) {
     this.name = 'webgpu';
+    this.softwarePresenter = softwarePresenter;
     this.indirectFacades=true;
     this.far=far;
     this.planarWater=planarWater;
@@ -303,17 +326,19 @@ export class WebGPURenderer {
       0,
       new Float32Array([0, 0, 0, 1, 0, 1, 1, 1]),
     );
-    this.context = canvas.getContext('webgpu');
-    if (!this.context) throw new Error('WebGPU canvas context unavailable');
-    this.format = navigator.gpu.getPreferredCanvasFormat();
-    this.context.configure({
-      device: this.device,
-      format: this.format,
-      alphaMode: 'opaque',
-    });
+    if(this.renderStats.software && this.softwarePresenter){
+      this.format='rgba8unorm';
+      this.presenter=new this.softwarePresenter(this.device,canvas);
+      this.context=this.presenter;
+    } else {
+      this.context = canvas.getContext('webgpu');
+      if (!this.context) throw new Error('WebGPU canvas context unavailable');
+      this.format = navigator.gpu.getPreferredCanvasFormat();
+      this.context.configure({device:this.device,format:this.format,alphaMode:'opaque'});
+    }
 
     const module = this.device.createShaderModule({
-      code: WGSL_MESH + gpuSky + shadowShader,
+      code: WGSL_MESH + gpuSky + shadowShader + rainShader,
     });
     const vertex = {
       module,
@@ -395,6 +420,7 @@ export class WebGPURenderer {
       size: 16 * 4 + 6 * 16,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
+    this.rain=await rainPass(this.device,module,this.frameBuffer);
     this.skyBind = this.device.createBindGroup({
       layout: this.skyPipeline.getBindGroupLayout(0),
       entries: [{ binding: 0, resource: { buffer: this.frameBuffer } }],
@@ -403,6 +429,7 @@ export class WebGPURenderer {
     this.probeBuffer=this.device.createBuffer({size:darkGrid.byteLength,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST})
     this.pool=new PoolCapture(this.device,this.pipeline,this.skyPipeline);
     this.feedback=new PageFeedback(this.device);
+    this.setHeightmap(null);
     this.bindAtlas(null)
     this.resize();
     this.observer = new ResizeObserver(() => this.resize());
@@ -541,6 +568,17 @@ export class WebGPURenderer {
     return data;
   }
 
+  setHeightmap(map) {
+    const dev=this.device, size=map?.size ?? 1;
+    this.elevation?.destroy();
+    this.elevation=dev.createTexture({size:[size,size],format:'rgba8unorm',
+      usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST});
+    if(map) dev.queue.writeTexture({texture:this.elevation},map.data,{bytesPerRow:size*4},[size,size]);
+    this.lake??=dev.createBuffer({size:32,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
+    dev.queue.writeBuffer(this.lake,0,map ? new Float32Array([map.centerX,map.centerZ,map.span,size,map.minH,map.maxH,0,0]) : new Float32Array(8));
+    this.sampling=undefined;
+  }
+
   bindAtlas(atlas,enc){
     const device=this.device
     const sample=!!(atlas && this.textureFeedback);
@@ -558,7 +596,8 @@ export class WebGPURenderer {
       this.sampling=sample;
       const group=buffer=>device.createBindGroup({
         layout:this.pipeline.getBindGroupLayout(0),
-        entries:[{binding:0,resource:{buffer}},{binding:1,resource:this.atlasTexture.createView()},{binding:2,resource:{buffer:this.probeBuffer}},{binding:3,resource:{buffer:this.roomBuffer}},{binding:4,resource:{buffer:this.feedback.bits,size:sample&&buffer===this.frameBuffer?feedbackBytes:4}}]
+        entries:[{binding:0,resource:{buffer}},{binding:1,resource:this.atlasTexture.createView()},{binding:2,resource:{buffer:this.probeBuffer}},{binding:3,resource:{buffer:this.roomBuffer}},{binding:4,resource:{buffer:this.feedback.bits,size:sample&&buffer===this.frameBuffer?feedbackBytes:4}},
+          {binding:5,resource:this.elevation.createView()},{binding:6,resource:{buffer:this.lake}}]
       })
       this.frameBind=group(this.frameBuffer);
       this.pool.bind=group(this.pool.frame);
@@ -596,7 +635,7 @@ export class WebGPURenderer {
     frameData.set(vp, 0);
     this.renderStats.softShadows = this.softShadows || detail?.mode === 'ultra';
     frameData.set([...sun.activeLightDir, Number(this.renderStats.softShadows)], 16);
-    frameData.set([...sun.lightColor, this.atmosphere.wetness ?? 0], 20);
+    frameData.set([...sun.lightColor.map(c=>c*(this.atmosphere.sunDim??1)), this.atmosphere.wetness ?? 0], 20);
     frameData.set([...sun.zenith, this.atmosphere.shaftFog ? 1 : 0], 24);
     frameData.set([...sun.horizon, region ? (scene.tableMirror?2:1) : 0], 28);
     frameData.set([...c.position, this.atmosphere.snowDepth ?? 0], 32);
@@ -831,6 +870,10 @@ export class WebGPURenderer {
         draw(pass, e, false);
       }
     }
+    if(this.atmosphere.precipKind==='rain' && this.atmosphere.precipitation>.05){
+      this.rain(pass,this.atmosphere.precipitation);
+      draws++;
+    }
     pass.end();
     const bloom = this.bloomEnabled && (detail?.bloomEnabled ?? true);
     this.renderStats.reflections =
@@ -855,7 +898,9 @@ export class WebGPURenderer {
     this.renderStats.bloom = bloom;
     if(readPages)this.feedback.encode(enc);
     if (timing) this.timer.encode(enc);
+    this.presenter?.encode(enc);
     dev.queue.submit([enc.finish()]);
+    if(this.presenter)this.presented=this.presenter.present();
     if(readPages)this.feedback.collect();
     if (timing) this.timer.collect(this.onGpuSample);
     this.renderStats.instances = candidates;
@@ -865,6 +910,7 @@ export class WebGPURenderer {
 
   dispose() {
     this.observer?.disconnect();
+    this.presenter?.dispose();
     this.feedback?.destroy();
     this.hierarchy?.destroy();
     this.batches.clear();
@@ -872,6 +918,8 @@ export class WebGPURenderer {
     this.depthTex?.destroy();
     this.frameBuffer?.destroy();
     this.atlasTexture?.destroy();
+    this.lake?.destroy();
+    this.elevation?.destroy();
     this.roomBuffer?.destroy();
     this.probeBuffer?.destroy();
     this.device?.destroy();

@@ -4,19 +4,38 @@ Wilder explores a modular, AI-native, hardware-adaptive game engine for browser 
 
 ## Start
 
-Serve this folder with any static HTTP server and open `index.html`. The reference scene uses Canvas 2D so it remains runnable without a rendering dependency. WebGPU/WebGL2 capability detection is exposed separately; it does not claim either backend is implemented.
+Serve this folder with any static HTTP server and open `index.html`. The reference scene uses Canvas 2D so it remains runnable without a rendering dependency. The 3D examples below use the WebGL2 and WebGPU renderers.
 
 ## Glass Tarn survey
 
-Open [Play Glass Tarn](survey.html) on a WebGL2 device. Launch at Cedar Pier, follow the arrow to four buoys in order and return to the dock. Stop within 5 m for 1.5 seconds to record each reading. The last leg directs you around the pier before docking.
+Open [Play Glass Tarn](survey.html) with WebGL2 or try the [WebGPU survey](survey.html?backend=webgpu) over HTTPS or localhost. Launch at Cedar Pier, follow the arrow to four buoys in order and return to the dock. Stop within 5 m for 1.5 seconds to record each reading. The last leg directs you around the pier before docking.
 
 - Paddle forward or reverse with W/S and turn with A/D. Arrow keys and touch controls also work. Hold Space or Brake to stop.
 - Escape pauses and resumes. Pause also offers a restart at the pier.
 - **Guided tour** steers the same kayak through the same collision and sampling rules. Any steering, paddle or brake input takes over. Times use simulation seconds, so stalls can extend wall-clock duration.
 
-The route streams procedural terrain and instanced foliage under the world streamer's 6 MiB tile budget. This excludes the renderer, static landmarks and GPU targets. Weather changes with the route. Software rendering reduces vegetation, shadow resolution and draw distance and skips planar reflections.
+The route streams procedural terrain and instanced foliage under the world streamer's 6 MiB tile budget. This excludes the renderer, static landmarks and GPU targets. Each tile uses detailed spruce branches nearby and simpler crowns in the distance. The renderer checks the bounds of each group, including its maximum wind displacement, before testing individual plants.
 
-Run `node --test src/survey.test.js` for the complete guided trip and tile lifecycle checks. For the optional Chromium controls check, serve the repository at port 3271, make an external installation of `playwright-core` available through `NODE_PATH`, then run `node tools/smoke-survey.cjs`. Override `CHROMIUM` and `WILDER_URL` as needed. The smoke test uses SwiftShader and does not measure device performance.
+### Compare rendering paths
+
+Use [WebGL2 in rain](survey.html?weather=rain&planar=1) and [WebGPU in rain](survey.html?backend=webgpu&weather=rain&planar=1) to compare the same camera and weather. Omit `weather` for the normal transitions, or lock it to `clear`, `mist`, `rain` or `overcast`. Set `planar=0` to disable the extra reflection pass. The browser console reports the adapter and initial draw counts.
+
+Both renderers use the same tilted rock strata, wave slopes and packed lakebed elevations. The water path uses depth-dependent absorption and shoreline foam. Lighting, anti-aliasing and reflection filtering still differ. Software adapters reduce foliage and draw distance and skip planar reflections by default. WebGPU on software adapters stages the finished frame through one asynchronous buffer to avoid a black image in headless Chromium. Hardware adapters present directly.
+
+### Verify the survey
+
+Run `node --test src/survey.test.js` for the guided trip, terrain lifecycle and full-density geometry checks. Across the starting point and four stations the test counted 8,938 spruce instances including repeated views of the same trees. The previous meshes required 1,733,972 triangles across those views. The two detail levels use 867,936 before visibility culling. These counts exclude shadows and reflections.
+
+For optional browser checks, serve this directory at port 3271 and make an external installation of `playwright-core` available through `NODE_PATH`. Override `CHROMIUM` and `WILDER_URL` as needed.
+
+```sh
+node tools/smoke-survey.cjs
+node tools/smoke-survey.cjs --webgpu
+node tools/smoke-survey.cjs --storm
+node tools/smoke-survey.cjs --webgpu --storm
+```
+
+The default checks sample the visible image with the interface hidden, then exercise paddling, pause and guided takeover. Storm checks verify the rain preset, reflection draws and visible image. These checks use Chromium with SwiftShader. In Chromium 156 on Linux with SwiftShader at a 400 × 320 viewport, the initial WebGPU storm frame reported 315 draws before enabling group bounds and 203 after, including 73 and 35 reflection draws respectively. Physical GPU timing and visual review on target devices remain outstanding.
 
 ## Reality Lab
 

@@ -6,9 +6,13 @@ import { launch, advance, routeBearing, stations } from './survey.js';
 import { landscape, boathouse } from './tarn-shore.js';
 
 const $ = (selector) => document.querySelector(selector);
+const options = new URLSearchParams(location.search);
+const fixedWeather = ['clear', 'mist', 'rain', 'overcast'].find(
+  (k) => k === options.get('weather'),
+);
 const scene = new Scene(),
   camera = {},
-  weather = new WeatherSystem();
+  weather = new WeatherSystem(fixedWeather);
 const atmosphere = { waterLevel: 0, exposure: 1.03, azimuth: 282 };
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 const keys = new Set(),
@@ -67,9 +71,25 @@ function view() {
   $('output').textContent =
     (guided ? 'Guided · ' : '') + Math.abs(state.speed).toFixed(1) + ' m/s';
 }
+let busy = false,
+  queued = false;
+function render(alpha, metrics) {
+  if (busy) {
+    queued = true;
+    return;
+  }
+  renderer.render(scene, alpha, metrics);
+  if (!renderer.presenter) return;
+  busy = true;
+  renderer.presented.then(() => {
+    busy = false;
+    if (queued && mode !== 'error' && mode !== 'play') redraw();
+    queued = false;
+  }, failure);
+}
 function redraw() {
   view();
-  renderer.render(scene, 0, { p95: 0 });
+  render(0, { p95: 0 });
 }
 function panel(next) {
   mode = next;
@@ -114,7 +134,7 @@ function panel(next) {
 function reset(auto) {
   state = launch();
   guided = auto;
-  weather.setPreset('clear', { instant: true });
+  weather.setPreset(fixedWeather ?? 'clear', { instant: true });
   panel('play');
 }
 function pause() {
@@ -170,7 +190,7 @@ function update(dt) {
     panel('done');
     return;
   }
-  weather.setPreset(stations[state.index].weather);
+  weather.setPreset(fixedWeather ?? stations[state.index].weather);
   weather.update(dt);
 }
 function draw(alpha) {
@@ -180,7 +200,7 @@ function draw(alpha) {
     pending = world.sync(lastX, lastZ);
   }
   view();
-  renderer.render(scene, alpha, loop.metrics());
+  render(alpha, loop.metrics());
 }
 function failure(error) {
   loop?.stop();
@@ -190,16 +210,29 @@ function failure(error) {
   $('#info').textContent = error.message;
   $('#launch').disabled = false;
   $('#launch').onclick = () => location.reload();
-  $('#launch').textContent = 'Reload';
+  const fallback = options.get('backend') === 'webgpu';
+  if (fallback)
+    $('#launch').onclick = () => {
+      options.delete('backend');
+      location.search = options.toString();
+    };
+  $('#launch').textContent = fallback ? 'Use WebGL2' : 'Reload';
   $('#tour').hidden = true;
 }
 async function start() {
-  renderer = new WebGL2Renderer({
+  const gpu = options.get('backend') === 'webgpu';
+  const Renderer = gpu
+    ? (await import('./webgpu-renderer.js')).WebGPURenderer
+    : WebGL2Renderer;
+  renderer = new Renderer({
     camera,
     atmosphere,
+    softwarePresenter: gpu
+      ? (await import('./software-present.js')).SoftwarePresenter
+      : null,
     quality: 'balanced',
     far: 650,
-    planarWater: true,
+    planarWater: options.get('planar') !== '0',
     softShadows: true,
     fogEnabled: true,
     adaptiveResolution: true,
@@ -207,11 +240,16 @@ async function start() {
   loop = new FixedStepLoop({ update, render: draw, maxSteps: 12 });
   await renderer.initialize($('canvas'));
   if (renderer.renderStats.software) {
-    renderer.createShadowTargets(512);
+    renderer.createShadowTargets?.(512);
     renderer.quality.scale = 0.65;
-    renderer.planarWater = false;
+    renderer.planarWater = options.get('planar') === '1';
     renderer.resize();
   }
+  document.body.dataset.backend = renderer.name;
+  renderer.device?.lost.then((info) => {
+    if (info.reason !== 'destroyed')
+      failure(new Error('WebGPU device lost. Reload to restart.'));
+  });
   animate = boathouse(scene);
   world = landscape(scene, renderer);
 
@@ -222,6 +260,19 @@ async function start() {
   }
 
   panel('intro');
+  await renderer.presented;
+  const stats = renderer.renderStats;
+  console.info(
+    'Glass Tarn',
+    renderer.name,
+    stats.gpu,
+    stats.software ? 'software' : 'adapter',
+    stats.drawCalls,
+    'draw calls',
+    stats.reflectionDraws,
+    'reflection draws',
+  );
+  document.body.dataset.reflections = String(stats.reflectionDraws ?? 0);
   bind();
   $('#launch').disabled = $('#tour').disabled = false;
   new ResizeObserver(() => {

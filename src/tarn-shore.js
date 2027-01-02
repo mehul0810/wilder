@@ -1,3 +1,5 @@
+import { instanceBounds } from './instance-visibility.js';
+import { WEATHER_PRESETS } from './weather.js';
 import { siteGeometry } from './site-geometry.js';
 import { sphereMesh, planeMesh } from './mesh.js';
 import { nodeMatrix } from './math3d.js';
@@ -10,6 +12,12 @@ export function landscape(scene, renderer) {
   const ids = new Map(),
     props = createPropArchetypes();
   props.pine.mesh = createSpruceMesh();
+  const maxWind = Math.max(
+    ...Object.values(WEATHER_PRESETS).map((w) => w.windSpeed),
+  );
+  const distantPine = createSpruceMesh(true);
+  // Each spruce uses exactly one representation on both backends.
+  scene.propDistance = 280;
   const ground = {
     terrain: true,
     roughnessFactor: 0.92,
@@ -25,7 +33,7 @@ export function landscape(scene, renderer) {
     ids.delete(key);
   }
   const stream = new WorldStreamer({
-    config: tarn,
+    config: { ...tarn, treeImpostors: false },
     useWorker: true,
     maxBuildsPerFrame: 5,
     onEvictChunk(chunk) {
@@ -40,6 +48,7 @@ export function landscape(scene, renderer) {
     castShadow: false,
     material: {
       water: true,
+      planar: true,
       waterDepth: 3,
       roughnessFactor: 0.09,
       baseColorFactor: [0.06, 0.27, 0.28, 1],
@@ -64,8 +73,24 @@ export function landscape(scene, renderer) {
         }),
       ];
       for (const [kind, instances] of Object.entries(chunk.props ?? {})) {
-        if (instances.length && props[kind])
-          entities.push(scene.add({ ...props[kind], instances }));
+        if (!instances.length || !props[kind] || kind === 'impostor') continue;
+        if (chunk.lod > 0 && kind === 'grass') continue;
+        const prop = props[kind];
+        const mesh = kind === 'pine' && chunk.lod > 0 ? distantPine : prop.mesh;
+        entities.push(
+          scene.add({
+            ...prop,
+            mesh,
+            instances,
+            staticInstances: true,
+            staticBounds: true,
+            bounds: instanceBounds(
+              mesh,
+              instances,
+              maxWind * prop.material.windAmp,
+            ),
+          }),
+        );
       }
       ids.set(chunk.key, { chunk, ids: entities });
     }
