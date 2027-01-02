@@ -47,14 +47,47 @@ export class GpuMaterials {
         { binding: 0, resource: this.sampler },
         ...slots.map((_, i) => ({
           binding: i + 1,
-          resource: (maps[i] ?? this.white).createView(),
+          resource:
+            maps[i]?.view ?? (maps[i]?.texture ?? this.white).createView(),
         })),
       ],
     });
   }
-  async prepare(model) {
+  async prepare(model, onChange = () => {}) {
     const cache = new Map(),
       groups = new Map();
+    let active = true,
+      published = false;
+    let resume;
+    const gate = new Promise((resolve) => {
+      resume = resolve;
+    });
+    const rebuild = (entry, error) => {
+      if (!active || !published) return;
+      let changed = false;
+      for (const [material, state] of groups) {
+        if (
+          !state.maps.includes(entry) ||
+          this.bindings.get(material) !== state.group
+        )
+          continue;
+        state.group = this.group(state.maps);
+        this.bindings.set(material, state.group);
+        changed = true;
+      }
+      if (changed) onChange(error);
+    };
+    const release = () => {
+      if (!active) return;
+      active = false;
+      resume();
+      for (const [material, state] of groups)
+        if (this.bindings.get(material) === state.group)
+          this.bindings.delete(material);
+      for (const entry of cache.values()) {
+        if (entry.complete) entry.texture?.destroy();
+      }
+    };
     try {
       for (const { material } of model.entities) {
         if (groups.has(material)) continue;
@@ -69,52 +102,88 @@ export class GpuMaterials {
           }
           const blob = model.images.get(ref.uri);
           const key = ref.encoding + ':' + ref.uri;
-          if (
-            !cache.has(key) &&
-            (blob.type === 'image/ktx2' || /\.ktx2(?:[?#]|$)/i.test(ref.uri))
-          ) {
-            cache.set(key, await uploadGpuKTX2(this.device, blob, ref));
-          }
           if (!cache.has(key)) {
-            const image = await createImageBitmap(blob, {
-              colorSpaceConversion: 'none',
-              premultiplyAlpha: 'none',
-            });
-            try {
-              if (
-                Math.max(image.width, image.height) >
-                this.device.limits.maxTextureDimension2D
-              )
-                throw new Error('Texture exceeds device limit');
-              const texture = this.allocate(
-                image.width,
-                image.height,
-                ref.encoding === 'srgb' ? 'rgba8unorm-srgb' : 'rgba8unorm',
+            const entry = { view: null, texture: null, complete: false };
+            cache.set(key, entry);
+            if (
+              blob.type === 'image/ktx2' ||
+              /\.ktx2(?:[?#]|$)/i.test(ref.uri)
+            ) {
+              let resolveFirst, rejectFirst;
+              const first = new Promise((resolve, reject) => {
+                resolveFirst = resolve;
+                rejectFirst = reject;
+              });
+              let seen = false;
+              entry.task = uploadGpuKTX2(
+                this.device,
+                blob,
+                ref,
+                async (view, level, texture) => {
+                  if (!active) throw Error('Texture stream cancelled');
+                  entry.view = view;
+                  entry.texture = texture;
+                  if (!seen) {
+                    seen = true;
+                    resolveFirst();
+                    await gate;
+                  } else rebuild(entry);
+                  if (!active) throw Error('Texture stream cancelled');
+                },
+              ).then(
+                (texture) => {
+                  entry.complete = true;
+                  if (!active) texture.destroy();
+                },
+                (error) => {
+                  entry.texture = null;
+                  entry.view = null;
+                  if (!seen) rejectFirst(error);
+                  else rebuild(entry, error);
+                },
               );
-              cache.set(key, texture);
-              this.device.queue.copyExternalImageToTexture(
-                { source: image },
-                { texture },
-                [image.width, image.height],
-              );
-              this.mips.generate(texture);
-            } finally {
-              image.close();
+              await first;
+            } else {
+              const image = await createImageBitmap(blob, {
+                colorSpaceConversion: 'none',
+                premultiplyAlpha: 'none',
+              });
+              try {
+                if (
+                  Math.max(image.width, image.height) >
+                  this.device.limits.maxTextureDimension2D
+                )
+                  throw new Error('Texture exceeds device limit');
+                const texture = this.allocate(
+                  image.width,
+                  image.height,
+                  ref.encoding === 'srgb' ? 'rgba8unorm-srgb' : 'rgba8unorm',
+                );
+                entry.texture = texture;
+                entry.complete = true;
+                this.device.queue.copyExternalImageToTexture(
+                  { source: image },
+                  { texture },
+                  [image.width, image.height],
+                );
+                this.mips.generate(texture);
+              } finally {
+                image.close();
+              }
             }
           }
           maps.push(cache.get(key));
         }
-        groups.set(material, this.group(maps));
+        groups.set(material, { maps, group: this.group(maps) });
       }
+      for (const [material, state] of groups)
+        this.bindings.set(material, state.group);
+      published = true;
+      resume();
+      return release;
     } catch (error) {
-      for (const t of cache.values()) t.destroy();
+      release();
       throw error;
     }
-    for (const [m, g] of groups) this.bindings.set(m, g);
-    return () => {
-      for (const [m, g] of groups)
-        if (this.bindings.get(m) === g) this.bindings.delete(m);
-      for (const t of cache.values()) t.destroy();
-    };
   }
 }

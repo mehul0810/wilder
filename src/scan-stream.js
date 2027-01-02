@@ -302,7 +302,12 @@ export class ScanStream {
             this.deferred.set(level, { tile, geometry });
           throw Error('Decoded geometry exceeds budget');
         }
-        free = await this.renderer.prepareModel(model);
+        free = await this.renderer.prepareModel(model, (error) => {
+          if (!this.closed && this.pages.get(tile)?.level === level) {
+            if (error) this.error = level.source.name + ' — texture: ' + error.message;
+            this.notify();
+          }
+        });
         if (!valid()) {
           free();
           continue;

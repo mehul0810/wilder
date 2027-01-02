@@ -439,8 +439,8 @@ export class WebGPURenderer {
     return new GpuScanSelector(this.device, tiles);
   }
 
-  async prepareModel(model) {
-    const release = await this.materials.prepare(model);
+  async prepareModel(model, onChange) {
+    const release = await this.materials.prepare(model, onChange);
     return () => {
       release();
       for (const { mesh } of model.entities) this.releaseMesh(mesh);

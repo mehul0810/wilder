@@ -286,3 +286,23 @@ test('temporary geometry pressure retries after the other page leaves range', as
   assert.equal(stream.geometryBytes, 48);
   assert.equal(stream.deferred.size, 0);
 });
+
+test('reports late texture failures only while the scan tile remains resident', async () => {
+  const pages = await scanTiles([...files, manifest(tiles)]);
+  let update;
+  let notices = 0;
+  const stream = new ScanStream(new Scene(), {
+    async prepareModel(model, onChange) {
+      update = onChange;
+      return () => {};
+    },
+  }, pages, () => { notices++; }, 4, async file => ({ entities: [{ name: file.name }] }));
+  await stream.update([0, 0, 0]);
+  const before = notices;
+  update(new Error('truncated mip'));
+  assert.match(stream.error, /a.glb.*truncated mip/);
+  assert.equal(notices, before + 1);
+  stream.dispose();
+  update(new Error('too late'));
+  assert.equal(notices, before + 1);
+});
