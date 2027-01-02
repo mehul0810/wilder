@@ -1,3 +1,5 @@
+import {lensFrame} from './cinematic.js';
+import {invertMat4} from './math3d.js';
 import { exposureScale } from './camera-response.js';
 import { finishShader, surfaceMode } from './surface-detail.js';
 import {roomGL,emptyRoom} from './interior-light.js'
@@ -232,6 +234,8 @@ uniform float uAlphaCutoff;
 uniform float uNormalScale;
 uniform bool uSnowCap;
 uniform bool uApplyFog;
+uniform bool uShaftFog;
+uniform mat4 lightVP1;
 uniform bool uUseDither;
 
 in vec4 previousClip;
@@ -408,7 +412,24 @@ void main() {
       + effLightColor * (spec + broad) * sh;
     color = mix(color, foamCol, foam * 0.72);
 
-    color = applyAerialFog(color, worldPosition, eye);
+    if(uShaftFog && shadowsEnabled){
+      vec3 delta=worldPosition-eye;
+      float stepM=length(delta)/6.;
+      float trans=1.;
+      float litFog=0.;
+      for(int i=0;i<6;i++){
+        vec3 p=eye+delta*((float(i)+.5)/6.);
+        vec3 q=(lightVP1*vec4(p,1.)).xyz*.5+.5;
+        float lit=1.;
+        if(all(greaterThan(q,vec3(0.))) && all(lessThan(q,vec3(1.))))
+          lit=step(q.z-.0006,textureLod(shadowMap1,q.xy,0.).r);
+        float opacity=1.-exp(-uFogDensity*stepM*exp(-.08*max(p.y,0.)));
+        litFog+=trans*opacity*lit;
+        trans*=1.-opacity;
+      }
+      float phase=.64/(12.56637*pow(1.36-1.2*clamp(dot(-V,L),-1.,1.),1.5));
+      color=color*trans+uSkyHorizon*(1.-trans)*.7+effLightColor*litFog*phase;
+    }else color = applyAerialFog(color, worldPosition, eye);
     float edgeFade = smoothstep(420.0, 950.0, dist);
     color = mix(color, mix(uSkyHorizon, uSkyZenith, 0.08), edgeFade);
     float shoreAlpha = uHasHeightMap ? smoothstep(0.0, 0.42, waterDepth) : 0.94;
@@ -553,7 +574,24 @@ void main() {
   if(optics.x>0.)color=glazing(worldPosition,N,V,albedo,color);
   color += indirect * effLightColor * albedo * (1.0 - metal) / PI;
   if (uApplyFog) {
-    color = applyAerialFog(color, worldPosition, eye);
+    if(uShaftFog && shadowsEnabled){
+      vec3 delta=worldPosition-eye;
+      float stepM=length(delta)/6.;
+      float trans=1.;
+      float litFog=0.;
+      for(int i=0;i<6;i++){
+        vec3 p=eye+delta*((float(i)+.5)/6.);
+        vec3 q=(lightVP1*vec4(p,1.)).xyz*.5+.5;
+        float lit=1.;
+        if(all(greaterThan(q,vec3(0.))) && all(lessThan(q,vec3(1.))))
+          lit=step(q.z-.0006,textureLod(shadowMap1,q.xy,0.).r);
+        float opacity=1.-exp(-uFogDensity*stepM*exp(-.08*max(p.y,0.)));
+        litFog+=trans*opacity*lit;
+        trans*=1.-opacity;
+      }
+      float phase=.64/(12.56637*pow(1.36-1.2*clamp(dot(-V,L),-1.,1.),1.5));
+      color=color*trans+uSkyHorizon*(1.-trans)*.7+effLightColor*litFog*phase;
+    }else color = applyAerialFog(color, worldPosition, eye);
   }
   // A fully opaque motion marker replaces the background even with blending.
   motion = previousClip.w == 0. ? vec4(0.,0.,-2.,1.) : previousClip;
@@ -604,30 +642,7 @@ function link(gl, vs, fs) {
   return p;
 }
 
-function invertMat4(m) {
-  const inv = new Float32Array(16);
-  inv[0] = m[5]*m[10]*m[15] - m[5]*m[11]*m[14] - m[9]*m[6]*m[15] + m[9]*m[7]*m[14] + m[13]*m[6]*m[11] - m[13]*m[7]*m[10];
-  inv[4] = -m[4]*m[10]*m[15] + m[4]*m[11]*m[14] + m[8]*m[6]*m[15] - m[8]*m[7]*m[14] - m[12]*m[6]*m[11] + m[12]*m[7]*m[10];
-  inv[8] = m[4]*m[9]*m[15] - m[4]*m[11]*m[13] - m[8]*m[5]*m[15] + m[8]*m[7]*m[13] + m[12]*m[5]*m[11] - m[12]*m[7]*m[9];
-  inv[12] = -m[4]*m[9]*m[14] + m[4]*m[10]*m[13] + m[8]*m[5]*m[14] - m[8]*m[6]*m[13] - m[12]*m[5]*m[10] + m[12]*m[6]*m[9];
-  inv[1] = -m[1]*m[10]*m[15] + m[1]*m[11]*m[14] + m[9]*m[2]*m[15] - m[9]*m[3]*m[14] - m[13]*m[2]*m[11] + m[13]*m[3]*m[10];
-  inv[5] = m[0]*m[10]*m[15] - m[0]*m[11]*m[14] - m[8]*m[2]*m[15] + m[8]*m[3]*m[14] + m[12]*m[2]*m[11] - m[12]*m[3]*m[10];
-  inv[9] = -m[0]*m[9]*m[15] + m[0]*m[11]*m[13] + m[8]*m[1]*m[15] - m[8]*m[3]*m[13] - m[12]*m[1]*m[11] + m[12]*m[3]*m[9];
-  inv[13] = m[0]*m[9]*m[14] - m[0]*m[10]*m[13] - m[8]*m[1]*m[14] + m[8]*m[2]*m[13] + m[12]*m[1]*m[10] - m[12]*m[2]*m[9];
-  inv[2] = m[1]*m[6]*m[15] - m[1]*m[7]*m[14] - m[5]*m[2]*m[15] + m[5]*m[3]*m[14] + m[13]*m[2]*m[7] - m[13]*m[3]*m[6];
-  inv[6] = -m[0]*m[6]*m[15] + m[0]*m[7]*m[14] + m[4]*m[2]*m[15] - m[4]*m[3]*m[14] - m[12]*m[2]*m[7] + m[12]*m[3]*m[6];
-  inv[10] = m[0]*m[5]*m[15] - m[0]*m[7]*m[13] - m[4]*m[1]*m[15] + m[4]*m[3]*m[13] + m[12]*m[1]*m[7] - m[12]*m[3]*m[5];
-  inv[14] = -m[0]*m[5]*m[14] + m[0]*m[6]*m[13] + m[4]*m[1]*m[14] - m[4]*m[2]*m[13] - m[12]*m[1]*m[6] + m[12]*m[2]*m[5];
-  inv[3] = -m[1]*m[6]*m[11] + m[1]*m[7]*m[10] + m[5]*m[2]*m[11] - m[5]*m[3]*m[10] - m[9]*m[2]*m[7] + m[9]*m[3]*m[6];
-  inv[7] = m[0]*m[6]*m[11] - m[0]*m[7]*m[10] - m[4]*m[2]*m[11] + m[4]*m[3]*m[10] + m[8]*m[2]*m[7] - m[8]*m[3]*m[6];
-  inv[11] = -m[0]*m[5]*m[11] + m[0]*m[7]*m[9] + m[4]*m[1]*m[11] - m[4]*m[3]*m[9] - m[8]*m[1]*m[7] + m[8]*m[3]*m[5];
-  inv[15] = m[0]*m[5]*m[10] - m[0]*m[6]*m[9] - m[4]*m[1]*m[10] + m[4]*m[2]*m[9] + m[8]*m[1]*m[6] - m[8]*m[2]*m[5];
-  const det = m[0]*inv[0] + m[1]*inv[4] + m[2]*inv[8] + m[3]*inv[12];
-  if (Math.abs(det) < 1e-12) return new Float32Array([1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]);
-  const s = 1 / det;
-  for (let i = 0; i < 16; i++) inv[i] *= s;
-  return inv;
-}
+
 
 function projectToScreen(pos, vp) {
   const x = vp[0]*pos[0] + vp[4]*pos[1] + vp[8]*pos[2] + vp[12];
@@ -742,7 +757,7 @@ export class WebGL2Renderer {
       'opaqueColor','opaqueDepth','opticsVP','optics','fabric',
       'uMirrored', 'uPlanar', 'uReflection', 'uPixelSize',
       'room[0]','probes[0]','pageAtlas','facadeId','uSnowDepth','uSurfaceMode', 'uWaterLevel', 'uFoliageWrap', 'uWetness', 'uSunDim',
-      'uAlphaCutoff', 'uNormalScale', 'uSnowCap', 'uApplyFog', 'uUseDither',
+      'uAlphaCutoff', 'uNormalScale', 'uSnowCap','uShaftFog', 'uApplyFog', 'uUseDither',
       'uSunDir', 'uLightDir', 'uLightColor', 'uSkyZenith', 'uSkyHorizon',
       'uGroundBounce', 'uDayFactor', 'uHorizonGlow', 'uNightFactor',
       'uCloudCover', 'uFogDensity',
@@ -1190,6 +1205,7 @@ export class WebGL2Renderer {
     gl.uniform1f(this.locations.uSnowDepth,this.atmosphere.snowDepth??0);
     gl.uniform1f(this.locations.uWetness, this.atmosphere.wetness ?? 0.0);
     gl.uniform1f(this.locations.uSunDim, this.atmosphere.sunDim ?? 1.0);
+    gl.uniform1i(this.locations.uShaftFog, this.atmosphere.shaftFog && !mirrored ? 1 : 0);
     gl.uniform1i(this.locations.uApplyFog, this.fogEnabled ? 1 : 0);
     this.uploadAtmosphereUniforms(this.locations, sun, time);
 
@@ -1544,6 +1560,7 @@ export class WebGL2Renderer {
     const exposure = exposureScale(sun, this.atmosphere);
     this.post.compose({
       vp: viewProjection, inverse: invViewProj,
+      lens:lensFrame(c,this.canvas.width,this.canvas.height,.25,this.far),
       exposure,
       bloomEnabled: bloomActive,
       bloomThreshold: 1.05,

@@ -1,3 +1,4 @@
+import {lensGL} from './cinematic.js';
 import { temporalFragment, jitterProjection } from './temporal.js';
 /**
  * HDR offscreen framebuffer + half-res separable Gaussian bloom + screen-space crepuscular
@@ -69,8 +70,8 @@ float lumaOf(vec3 c) {
   return dot(c, vec3(0.299, 0.587, 0.114));
 }
 
-vec3 baseTone(vec2 uv) {
-  vec3 hdr = texture(uScene, uv).rgb;
+${lensGL}
+vec3 tone(vec2 uv,vec3 hdr) {
   if (uBloomEnabled) hdr += texture(uBloom, uv).rgb * uBloomStrength;
   vec3 mapped = aces(hdr * uExposure);
   vec2 centered = uv - 0.5;
@@ -81,10 +82,14 @@ vec3 baseTone(vec2 uv) {
   return linearToSrgb(clamp(mapped, 0.0, 1.0));
 }
 
+vec3 baseTone(vec2 uv){return tone(uv,texture(uScene,uv).rgb);}
 void main() {
-  vec3 rgbM = baseTone(vUv);
+  vec3 hdr=texture(uScene,vUv).rgb;
+  bool blurred=false;
+  if(lens.z>0.)hdr=lensColor(vUv,hdr,blurred);
+  vec3 rgbM=tone(vUv,hdr);
 
-  if (uFxaaEnabled) {
+  if (uFxaaEnabled && !blurred) {
     // Fast FXAA edge-directed smoothing on cheap 2-tap tone-mapped sRGB output.
     vec2 t = uTexelSize;
     vec3 rgbNW = baseTone(vUv + vec2(-t.x, -t.y));
@@ -172,6 +177,9 @@ export class PostProcessor {
       direction: gl.getUniformLocation(this.blurProg, 'uDirection'),
     };
     this.compLocs = {
+      lens:gl.getUniformLocation(this.compProg,'lens'),
+      depth:gl.getUniformLocation(this.compProg,'lensDepth'),
+      shutter:gl.getUniformLocation(this.compProg,'shutter'),
       scene: gl.getUniformLocation(this.compProg, 'uScene'),
       bloom: gl.getUniformLocation(this.compProg, 'uBloom'),
       texelSize: gl.getUniformLocation(this.compProg, 'uTexelSize'),
@@ -224,22 +232,17 @@ export class PostProcessor {
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
 
       let depth = null;
-      if (withDepth && requested && useFloat) {
+      if (withDepth) {
         depth = gl.createTexture();
         gl.bindTexture(gl.TEXTURE_2D, depth);
         gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, tw, th);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
         gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, depth, 0);
-      } else if (withDepth) {
-        depth = gl.createRenderbuffer();
-        gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
-        gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, tw, th);
-        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
       }
       const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      return { tex, fbo, depth, sampled: withDepth && requested && useFloat, width: tw, height: th, complete };
+      return { tex, fbo, depth, sampled: withDepth, width: tw, height: th, complete };
     };
 
     let useFloat = this.hdrSupported;
@@ -255,6 +258,7 @@ export class PostProcessor {
     }
     const bloomA = makeTarget(bw, bh, false, useFloat);
     const bloomB = makeTarget(bw, bh, false, useFloat);
+    gl.bindTexture(gl.TEXTURE_2D,null);
     this.isHdr = useFloat;
     this.targets = { scene, bloomA, bloomB };
     if (requested && useFloat) {
@@ -374,7 +378,7 @@ export class PostProcessor {
   }
 
   compose({
-    vp, inverse,
+    vp, inverse, lens=null,
     exposure = 1.0,
     bloomEnabled = true,
     bloomThreshold = 1.05,
@@ -422,6 +426,13 @@ export class PostProcessor {
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, source);
     gl.uniform1i(this.compLocs.scene, 0);
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D,scene.depth);
+    gl.uniform1i(this.compLocs.depth,2);
+    if(lens){
+      gl.uniform4fv(this.compLocs.lens,lens.subarray(0,4));
+      gl.uniformMatrix4fv(this.compLocs.shutter,false,lens.subarray(4));
+    }else gl.uniform4f(this.compLocs.lens,0,0,0,0);
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, bloomA.tex);
     gl.uniform1i(this.compLocs.bloom, 1);
@@ -434,7 +445,11 @@ export class PostProcessor {
     gl.uniform1f(this.compLocs.shaftStrength, shaftStrength);
     gl.uniform3fv(this.compLocs.shaftTint, shaftTint);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
-
+    // The next opaque pass writes this depth attachment. Unit 2 is also
+    // a material sampler and must never retain the depth texture.
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D,null);
+    gl.activeTexture(gl.TEXTURE1);
     gl.bindVertexArray(null);
     gl.enable(gl.DEPTH_TEST);
   }

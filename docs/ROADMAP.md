@@ -1,4 +1,4 @@
-# Cedar Court v9 · four-phase implementation review
+# Cedar Court v10 · four-phase implementation review
 
 [Reality Lab](../reality.html) exercises a synthetic 100 × 100 m site. The table separates working features from remaining engineering and evidence. The scene is experimental. No physical-device performance or photographic match has been established.
 
@@ -7,7 +7,7 @@
 | Priority | Available now | Remaining work |
 | --- | --- | --- |
 | 1. Glass | Gallery shows the furnished interior. WebGL2 samples opaque color and depth using IOR, thickness and tint. | Resolve overlapping layers, measure refraction against calibrated glass and handle off-screen objects. |
-| 2. Reflections | Glass traces up to 18 screen-space samples with environment fallback. Pool retains planar reflection on WebGL2. A six-direction probe supplies low-frequency lounge reflections. | Capture higher-frequency room reflections and handle dynamic objects. |
+| 2. Reflections | Glass traces up to 18 screen-space samples with environment fallback. Both backends render the pool from a mirrored camera. A six-direction probe supplies low-frequency lounge reflections. | Capture higher-frequency room reflections and handle dynamic objects. |
 | 3. Temporal AA | Walking camera exercises jitter, reprojection and neighborhood clamping. Glass, water and deforming meshes reject stale background or rigid motion. | Accurate per-vertex motion and measured ghosting tests. |
 | 4. Temporal upscaling | Temporal 1.5× shades at two thirds of each output dimension with full-size history. Unsupported targets fall back to native FXAA. | Test reconstruction quality and sustained cost on device at 4K output. |
 | 5. Indirect light | Two volumes with 32 total probes interpolate four diffuse bounces from 33 pavilion patches, with sun occlusion and emissive fixtures. Three disk lights add direct shading and approximate contact shadows. WebGL2 can source the first solar bounce from the reflective shadow map. | Automate scene extraction, improve leakage at partitions, support multiple volumes and compare to path-traced reference frames. |
@@ -18,7 +18,7 @@
 | Priority | Available now | Remaining work |
 | --- | --- | --- |
 | 7. Backend coverage | [WebGPU comparison](../reality.html?backend=webgpu) shares the virtual detail cache, spatial probes, animation, weather state and clearcoat. | Match WebGL2 refraction, temporal reconstruction, solar flux capture and particles. Test more browsers. |
-| 8. Geometry streaming | Projected error and frustum tests select procedural facade clusters. Selected geometry is batched by lot within a 144 KiB payload budget. Local GLB tiles stream by proximity in Reality Lab. | Build offline hierarchies for imported meshes, add GPU selection and smooth transitions. |
+| 8. Geometry streaming | Projected error and frustum tests select procedural facade clusters. Selected geometry is batched by lot within a 144 KiB payload budget. Local GLB tiles stream by proximity with up to six authored detail replacements and a coarse coverage budget. | Build offline hierarchies for imported meshes, add GPU selection and smooth transitions. |
 | 9. Texture streaming | A GPU page table maps three levels of facade detail into 64 reusable tiles. Missing pages fall back to coarser levels and then the base map. | GPU sample feedback, compressed file-backed tiles, filtering across levels and large asset tests. |
 | 10. Visibility | WebGPU compute compacts balcony posts and vegetation for indirect draws. Static building bounds enter the spatial index. | Hierarchical depth occlusion and measured savings on dense scenes. |
 | 11. Resource budgets | Reports distinguish the base lot estimate, cluster payloads and detail atlas. Context recovery rebuilds each cache. | Measure CPU staging, driver padding, shadows, history and peak device memory. |
@@ -80,3 +80,10 @@ Linux Chromium with SwiftShader, 244 × 137, using the same region and code-valu
 The lit lounge difference fell from 25.5 to 1.4 code values. The close-up still differs by 7.5. Both backends also loaded and evicted a generated single-triangle GLB. Test a textured multi-tile scan and check memory during repeated traversals before setting production budgets.
 
 Chromium 156.0.8078.79 on Debian 13 with SwiftShader returned one nonblank 3840 × 2160 Lounge frame through each backend. The 80 × 45 readback check found 236 distinct channel values on WebGL2 and 235 on WebGPU. This verifies buffer size and pixel variation only. Sustained 4K performance remains unmeasured on physical hardware.
+
+
+### v10 cinematic checks
+
+Linux Chromium 156 with SwiftShader at 244 × 137 produced pixel changes for pool reflections, f/1.4 focus, volumetric fog and camera shutter on WebGL2 and WebGPU. The Pool view submitted 47 mirrored draws on WebGL2 and 50 on WebGPU. Table detail submitted zero on both. These checks exercise rendering and culling. They do not quantify image quality or hardware speed.
+
+Next, measure sustained runs on physical adapters and compare the lens pass to a matched offline shot. Remaining limits include foreground blur, object motion, coarse shadow sampling, transparent reflection layers and decoded scan memory. The series tool reports the median and worst p95 across matching device runs.

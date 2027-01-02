@@ -1,3 +1,4 @@
+import { summarizeSeries } from './reality-series.js';
 import { readFileSync } from 'node:fs';
 import { deepStrictEqual } from 'node:assert';
 import {
@@ -20,13 +21,20 @@ function readRun(path) {
     intervals,
   } = report;
   const { gpu, software, shadowSize, hdr } = renderer;
-  const calibrated = scene === 'cedar-v9';
+  const cinema = scene === 'cedar-v10';
+  const calibrated = cinema || scene === 'cedar-v9';
   const lounge = calibrated || scene === 'cedar-v8';
   const virtual = lounge || scene === 'cedar-v7';
   const sustained = virtual || scene === 'cedar-v6';
   const current = sustained || scene === 'cedar-v5';
   const gl = backend === 'webgl2';
   if (
+    (cinema &&
+      (typeof report.shutter !== 'boolean' ||
+        typeof sky?.shaftFog !== 'boolean' ||
+        ![0, 1.4, 2.8].includes(camera?.aperture) ||
+        !Number.isFinite(camera.focus) ||
+        camera.focus <= 0)) ||
     (calibrated &&
       (typeof report.native4K !== 'boolean' ||
         ![-2, -1, 0, 1, 2].includes(sky?.compensationEV) ||
@@ -93,6 +101,7 @@ function readRun(path) {
       'cedar-v7',
       'cedar-v8',
       'cedar-v9',
+      'cedar-v10',
     ].includes(scene) ||
     (scene !== 'cedar-v1' && typeof report.planarWater !== 'boolean') ||
     ((current || scene === 'cedar-v4') &&
@@ -117,6 +126,7 @@ function readRun(path) {
   }
   return {
     context: {
+      ...(cinema ? { shutter: report.shutter } : {}),
       ...(calibrated ? { native4K: report.native4K } : {}),
       ...(lounge ? { lamps: report.lamps } : {}),
       ...(virtual ? { detail: report.detail } : {}),
@@ -155,10 +165,19 @@ function readRun(path) {
       shadowSize,
       hdr,
     },
+    intervals,
     stats: sustained ? pacingStats(intervals) : frameStats(intervals),
   };
 }
-try {
+function series(paths) {
+  const summary = summarizeSeries(paths.map(readRun));
+  console.warn(
+    'Verify the physical adapter, thermal state and power mode independently.',
+  );
+  console.log(JSON.stringify(summary, null, 2));
+}
+
+function compare() {
   const [baseline, candidate, limit = '10'] = process.argv.slice(2);
   if (
     !baseline ||
@@ -195,6 +214,10 @@ try {
   if (!a.context.software)
     console.warn('Check physical adapter and device conditions independently.');
   if (change > Number(limit)) process.exitCode = 1;
+}
+try {
+  if (process.argv[2] === '--series') series(process.argv.slice(3));
+  else compare();
 } catch (error) {
   console.error(error.message);
   process.exitCode = 2;

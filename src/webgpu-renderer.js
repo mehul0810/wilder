@@ -1,3 +1,5 @@
+import {lensFrame} from './cinematic.js';
+import { PoolCapture } from './gpu-mirror.js';
 import { exposureScale } from './camera-response.js';
 import { finishShader, surfaceMode } from './surface-detail.js';
 import {roomGPU,emptyRoom} from './interior-light.js'
@@ -113,6 +115,7 @@ fn fs(in : VSOut) -> @location(0) vec4<f32> {
       N=normalize(N*n.z+obj.pbr.z*(normalize(t)*n.x+normalize(b)*n.y));
     }
   }
+  if(frame.skyHorizon.w<0. && in.worldPos.y<frame.skyZenith.w+.001){discard;}
   if (base.a < obj.pbr.w) { discard; }
   let L = normalize(frame.lightDir.xyz);
   let ndl = max(dot(N, L), 0.0);
@@ -166,9 +169,26 @@ fn fs(in : VSOut) -> @location(0) vec4<f32> {
     let v = normalize(delta);
     let fresnel = .02+.98*pow(1.-clamp(dot(n,v),0.,1.),5.);
     let sky = mix(frame.skyHorizon.rgb,frame.skyZenith.rgb,max(reflect(-v,n).y,0.));
-    col = mix(col,sky,fresnel)+lit*frame.lightColor.rgb*pow(max(dot(reflect(-v,n),L),0.),180.);
+    col = mix(col,sky,select(fresnel,0.,frame.skyHorizon.w>0.))+lit*frame.lightColor.rgb*pow(max(dot(reflect(-v,n),L),0.),180.);
   }
-  col = mix(frame.skyHorizon.rgb,col,exp(-length(delta)*frame.weather.z));
+  if(frame.skyHorizon.w>=0. && frame.skyZenith.w>0.){
+    let stepM=length(delta)/6.;
+    var trans=1.;
+    var litFog=0.;
+    for(var i=0;i<6;i++){
+      let p=frame.eye.xyz-delta*((f32(i)+.5)/6.);
+      let q=(lightVP[1]*vec4f(p,1.)).xyz*vec3f(.5,-.5,.5)+.5;
+      var visible=1.;
+      if(all(q>vec3f(0.)) && all(q<vec3f(1.))){
+        visible=textureSampleCompareLevel(shadowDepth,shadowSampler,q.xy,1,q.z-.0006);
+      }
+      let opacity=1.-exp(-frame.weather.z*stepM*exp(-.08*max(p.y,0.)));
+      litFog+=trans*opacity*visible;
+      trans*=1.-opacity;
+    }
+    let phase=.64/(12.56637*pow(1.36-1.2*clamp(dot(-V,L),-1.,1.),1.5));
+    col=col*trans+frame.skyHorizon.rgb*(1.-trans)*.7+frame.lightColor.rgb*litFog*phase;
+  }else{col = mix(frame.skyHorizon.rgb,col,exp(-length(delta)*frame.weather.z));}
   return vec4f(col,1.-obj.surface.x);
 }
 `;
@@ -178,11 +198,15 @@ export class WebGPURenderer {
     camera,
     quality = 'balanced',
     softShadows = false,
+    planarWater = false,
+    far = 1200,
     adaptiveResolution = true,
     detailController = null,
     atmosphere = null,
   } = {}) {
     this.name = 'webgpu';
+    this.far=far;
+    this.planarWater=planarWater;
     this.softShadows = softShadows;
     this.adaptiveResolution = adaptiveResolution;
     this.camera = camera;
@@ -344,6 +368,7 @@ export class WebGPURenderer {
     });
     this.roomBuffer=this.device.createBuffer({size:emptyRoom.byteLength,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST})
     this.probeBuffer=this.device.createBuffer({size:darkGrid.byteLength,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST})
+    this.pool=new PoolCapture(this.device,this.pipeline,this.skyPipeline);
     this.bindAtlas(null)
     this.resize();
     this.observer = new ResizeObserver(() => this.resize());
@@ -469,10 +494,12 @@ export class WebGPURenderer {
       this.atlasTexture?.destroy()
       this.atlasActive=!!atlas
       this.atlasTexture=device.createTexture({size:atlas?[atlasWidth,atlasHeight]:[1,1],format:'rgba8unorm',usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST})
-      this.frameBind=device.createBindGroup({
+      const group=buffer=>device.createBindGroup({
         layout:this.pipeline.getBindGroupLayout(0),
-        entries:[{binding:0,resource:{buffer:this.frameBuffer}},{binding:1,resource:this.atlasTexture.createView()},{binding:2,resource:{buffer:this.probeBuffer}},{binding:3,resource:{buffer:this.roomBuffer}}]
+        entries:[{binding:0,resource:{buffer}},{binding:1,resource:this.atlasTexture.createView()},{binding:2,resource:{buffer:this.probeBuffer}},{binding:3,resource:{buffer:this.roomBuffer}}]
       })
+      this.frameBind=group(this.frameBuffer);
+      this.pool.bind=group(this.pool.frame);
     }
     atlas?.flush((x,y,w,h,data)=>device.queue.writeTexture({texture:this.atlasTexture,origin:[x,y,0]},data,{bytesPerRow:w*4},[w,h]))
   }
@@ -491,11 +518,12 @@ export class WebGPURenderer {
       this.atmosphere.azimuth ?? 232,
     );
     const near = 0.25,
-      far = 1200;
-    const vp = multiplyMat4(
-      perspective(c.fov, this.canvas.width / this.canvas.height, near, far),
-      lookAt(c.position, c.target),
-    );
+      far = this.far;
+    const projection=perspective(c.fov,this.canvas.width/this.canvas.height,near,far);
+    const view=lookAt(c.position,c.target);
+    const vp=multiplyMat4(projection,view);
+    const region=this.pool.plan(this.planarWater && scene.waterBounds,vp,c.position,this.canvas.width,this.canvas.height);
+    this.post.bindMirror(region ? this.pool.view : null);
     this.bindAtlas(scene.virtualAtlas)
     const probe=this.indirectLight&&scene.probe
     this.renderStats.probes=probe ? probe.count : 0
@@ -506,8 +534,8 @@ export class WebGPURenderer {
     this.renderStats.softShadows = this.softShadows || detail?.mode === 'ultra';
     frameData.set([...sun.activeLightDir, Number(this.renderStats.softShadows)], 16);
     frameData.set([...sun.lightColor, this.atmosphere.wetness ?? 0], 20);
-    frameData.set([...sun.zenith, 0], 24);
-    frameData.set([...sun.horizon, 0], 28);
+    frameData.set([...sun.zenith, this.atmosphere.shaftFog ? 1 : 0], 24);
+    frameData.set([...sun.horizon, region ? 1 : 0], 28);
     frameData.set([...c.position, this.atmosphere.snowDepth ?? 0], 32);
     frameData.set(
       [
@@ -641,6 +669,8 @@ export class WebGPURenderer {
       cull,
       timing,
     );
+    this.renderStats.reflectionDraws=region ? this.pool.render(enc,scene,view,projection,c.position,frameData,region,this.shadows.bind,cull,draw) : 0;
+    this.renderStats.reflectionPixels=region ? region[2]*region[3] : 0;
     const candidates = cull(visible, this.frameBuffer);
     const pass = enc.beginRenderPass({
       colorAttachments: [
@@ -714,6 +744,7 @@ export class WebGPURenderer {
       timing,
       this.renderStats.reflections ? near : 0,
       far,
+      lensFrame(c,this.canvas.width,this.canvas.height,near,far),
     );
     this.renderStats.shadowSize = this.shadows.size;
     this.renderStats.bloom = bloom;
@@ -721,7 +752,7 @@ export class WebGPURenderer {
     dev.queue.submit([enc.finish()]);
     if (timing) this.timer.collect();
     this.renderStats.instances = candidates;
-    this.renderStats.drawCalls = draws + shadowDraws + (bloom ? 3 : 2);
+    this.renderStats.drawCalls = draws + this.renderStats.reflectionDraws + shadowDraws + (bloom ? 3 : 2);
     this.renderStats.triangles = Math.round(tris);
   }
 

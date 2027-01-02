@@ -10,7 +10,7 @@ Serve this folder with any static HTTP server and open `index.html`. The referen
 
 See the [four-phase implementation review](docs/ROADMAP.md) for the status of all 20 priorities. Try **Gallery** for glass, **Walking camera** for temporal reconstruction, **Crossing** for traffic and **District drive** for streaming. See the [device and recovery tests](docs/REALITY.md) for sustained runs. The [WebGPU comparison](reality.html?backend=webgpu) requires a compatible secure context.
 
-Open [Cedar Court](reality.html) for a 100 m × 100 m WebGL2 reference scene. Select **Lounge** or **Table detail** to inspect exposure, reflections and indirect light. Try **Local scan** for pre-tiled GLBs or **Native 4K** for a fixed 3840 × 2160 output. Compare a local photo or offline render, save frames and export a fixed-resolution frame pacing report. See the [test protocol and realism roadmap](docs/REALITY.md).
+Open [Cedar Court](reality.html) for a 100 m × 100 m WebGL2 reference scene. Select **Table detail** to try f/1.4 focus, **Pool** for dynamic reflections or **District drive** for camera blur and volumetric fog. Try **Local scan** for pre-tiled GLBs or **Native 4K** for a fixed 3840 × 2160 output. Compare a local photo or offline render, save frames and export a fixed-resolution frame pacing report. See the [test protocol and realism roadmap](docs/REALITY.md).
 
 ### Animated glTF imports
 

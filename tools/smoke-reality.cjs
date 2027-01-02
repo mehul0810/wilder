@@ -59,6 +59,55 @@ async function main() {
     };
     await ready();
     assert.match(await page.innerText('#status'), /20 lots/);
+    if (process.argv.includes('--cinema')) {
+      for (const [view, id, setting] of [
+        ['Pool', 'reflection', true],
+        ['Table detail', 'lens', '1.4'],
+        ['Street', 'shaftFog', true],
+        ['Walking camera', 'shutter', true],
+      ]) {
+        await page.selectOption('#view', view);
+        await ready();
+        const result = await page.evaluate(
+          async ({ id, setting }) => {
+            const canvas = document.querySelector('canvas');
+            const ctx = new OffscreenCanvas(
+              canvas.width,
+              canvas.height,
+            ).getContext('2d', { willReadFrequently: true });
+            const control = document.getElementById(id);
+            async function frame(value) {
+              if (typeof value === 'boolean') control.checked = value;
+              else control.value = value;
+              control.dispatchEvent(new Event('change'));
+              const image = await createImageBitmap(
+                await new Promise((resolve) => canvas.toBlob(resolve)),
+              );
+              ctx.drawImage(image, 0, 0);
+              image.close();
+              return ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+            }
+            const off = await frame(typeof setting === 'boolean' ? false : '0');
+            const on = await frame(setting);
+            let sum = 0;
+            for (let i = 0; i < on.length; i++) sum += Math.abs(on[i] - off[i]);
+            if (id === 'lens') control.value = '0';
+            else control.checked = id === 'reflection';
+            return {
+              sum,
+              status: document.querySelector('#status').textContent,
+            };
+          },
+          { id, setting },
+        );
+        console.log(view, id, result.sum);
+        if (id === 'reflection')
+          assert.match(result.status, /[1-9]\d* mirror draws/);
+        assert.ok(result.sum > 0, 'No change from ' + id);
+      }
+      assert.deepEqual(errors, []);
+      return;
+    }
     if (process.argv.includes('--uhd')) {
       await page.selectOption('#view', 'Lounge');
       await ready();

@@ -1,6 +1,6 @@
 # Wilder Reality Lab
 
-## Cedar Court v9
+## Cedar Court v10
 
 Serve the repository over HTTP and open [reality.html](../reality.html). One scene unit is one metre. The site spans −50 to +50 on X and Z, with Y up. It is an original synthetic scene for testing scale, materials, motion and browser performance. It has no surveyed counterpart.
 
@@ -15,6 +15,19 @@ On WebGL2, compare **FXAA**, **Temporal AA** and **Temporal 1.5×** in **Walking
 **Exposure** adjusts the sky estimate by −2 to +2 stops. +1 EV doubles scene-linear light before tone mapping. Both renderers apply the same default white material multiplier, ACES approximation, vignette, saturation and sRGB transfer function. Bloom, ambient light and shadowing still differ. The renderers accept a manual EV100 through the atmosphere settings. With calibrated scene luminance, use `atmosphere.ev100 = ev100(4, 1/64, 100)` from `src/camera-response.js` for f/4, 1/64 s and ISO 100. Delete the property to restore sky adaptation. The synthetic lighting uses relative units. Browser output remains SDR.
 
 With **Indirect light** on, a 24-sample pavilion grid and an eight-sample lounge cell collect four diffuse bounces. A separate cell avoids interpolating across the walnut partition. Six directional samples at the room center reuse patch visibility. Reflected rays intersect the room box, then sample those lobes with roughness filtering. This approximates broad reflected light and cannot show sharp images of individual furnishings. The combined uniform block occupies 640 bytes. WebGL2 glass and WebGPU water refine candidate screen-space hits with four binary steps. Off-screen rays still require fallback lighting.
+
+### Cinematic controls
+
+| Deep focus | f/1.4 at the camera target |
+| --- | --- |
+| ![Books, vase and sofa in deep focus](images/cedar-v10-deep.jpg) | ![Sharp vase with softer books and sofa](images/cedar-v10-focus.jpg) |
+
+Matched 41 mm Table detail frames from WebGPU in Linux Chromium with SwiftShader at 620 × 349. These JPEGs show the focus change. Use PNG captures for numerical comparisons.
+
+- In **Table detail**, choose **f/1.4** and change **Focus** between **2 m** and **6 m**. **Camera target** uses the distance to the current aim point. The thin-lens calculation uses a 36 mm gate and keeps exposure independent of aperture for comparisons.
+- In **District drive** or **Walking camera**, enable **Camera blur** and press **Play**. The lab samples the same camera path 1/120 second earlier, approximating a 180° shutter at 60 fps. The renderer accepts a `shutterPose` with a position and target. It does not track independent object motion.
+- In **Street**, try **Mist** and **Volumetric fog** together. Six samples integrate height-dependent extinction and directional sun scattering along each surface ray. The far shadow cascade tests visibility. The approximation can show banding and does not march through empty sky or the reflected view.
+- The lens pass takes up to 12 extra taps, caps blur radius at 14 pixels and camera travel at 24 pixels, and rejects nearer foreground samples. WebGL2 applies FXAA to unblurred pixels when temporal AA is off. The single depth layer can leave hard foreground silhouettes. Camera blur and depth of field default to off.
 
 ### Inspect interior lighting
 
@@ -39,10 +52,12 @@ Under **Local scan**, select a JSON manifest and all its self-contained GLB tile
 
 ```json
 {"tiles":[
-  {"file":"table.glb","center":[0,1,-4],"range":6},
+  {"file":"table.glb","center":[0,1,-4],"range":6,"details":[{"file":"table-near.glb","range":3}]},
   {"file":"curb.glb","center":[-12,2,13],"range":12}
 ]}
 ```
+
+Each optional `details` list accepts up to six replacement GLBs in decreasing range order. Give each level a unique filename and identical world placement. Coarse coverage takes priority, then nearer tiles get the remaining budget. A loaded detail level stays eligible for another 10% of its range to limit camera jitter. The previous mesh remains visible during preparation. Failed levels are skipped until reimport.
 
 The loader selects nearest tiles within a 32 MiB encoded-file budget and decodes one at a time using the existing model importer. CPU arrays, texture expansion, pending loads and GPU allocations can exceed that figure. Limits are 4,096 unique tiles and a 1 MiB manifest. This path consumes pre-tiled scans. It does not reconstruct scans from photos or generate LODs. **Unload scan** releases the pages and re-enables standard measurements. Device loss also unloads local files.
 
@@ -82,7 +97,9 @@ Start with material, lighting, nature, urban, character and performance checks a
 
 ### Check a frame-time regression
 
-Run `node tools/compare-reality.js baseline.json candidate.json 10` on two exported reports from the same device. Reports retain their original scene version. Version 9 includes EV compensation, native 4K selection and the new probe count. Version 8 checks that both runs used the same pendant light setting. The v7 comparison also checks detail settings, probe count, cluster and tile peaks, payload estimates and uploads. The v6 comparison adds sample count, device label, pixel ratio and streaming results to the v5 checks for weather, district settings and bytes, resolve mode and effective renderer settings. The tool recalculates p95 from the raw intervals. Exit code 1 flags a p95 increase above the supplied percentage (default 10). Exit code 2 indicates invalid input or mismatched recorded context. The threshold is a starting point for investigation. Confirm any regression across repeated runs. Browser identification strings may mask hardware differences.
+Run `node tools/compare-reality.js baseline.json candidate.json 10` on two exported reports from the same device. Reports retain their original scene version. Version 10 checks camera aperture, focus, shutter and volumetric fog. Version 9 includes EV compensation, native 4K selection and the new probe count. Version 8 checks that both runs used the same pendant light setting. The v7 comparison also checks detail settings, probe count, cluster and tile peaks, payload estimates and uploads. The v6 comparison adds sample count, device label, pixel ratio and streaming results to the v5 checks for weather, district settings and bytes, resolve mode and effective renderer settings. The tool recalculates p95 from the raw intervals. Exit code 1 flags a p95 increase above the supplied percentage (default 10). Exit code 2 indicates invalid input or mismatched recorded context. The threshold is a starting point for investigation. Confirm any regression across repeated runs. Browser identification strings may mask hardware differences.
+
+For three or more sustained runs, use `node tools/compare-reality.js --series run1.json run2.json run3.json`. The tool prints each run and the median and worst p95 frame times. It requires matching contexts, device labels and at least 3,600 samples per run. It rejects duplicate interval sets and software or unidentified adapters. A browser string alone cannot establish which GPU rendered the scene.
 
 ## Pool rendering study
 
@@ -96,10 +113,11 @@ Linux headless Chromium with ANGLE Vulkan SwiftShader at 628 × 353 submitted 40
 
 ### Integration and limits
 
+- WebGPU now uses a separate half-width, half-height HDR capture with depth. **Pool reflections** mirrors the camera and clips opaque geometry below the surface. The pass excludes water, transparent materials and objects with `reflect: false`. It skips the capture outside the pool view and releases the textures when disabled. The fallback uses screen-space tracing and sky lighting. One water plane is supported.
 - WebGL2 opts in with `planarWater: true`, a horizontal `scene.waterBounds` rectangle in world space at `atmosphere.waterLevel`, and `material.water` plus `material.planar` on the receiver. One shared height is supported. The mirror clips objects below the surface. It omits transparent geometry, water and entities with `reflect: false`. The sky is the fallback outside the view, below water or if depth allocation fails.
-- The reflection reuses the half-width, half-height bloom color target before bloom starts. A depth attachment persists until resize or disposal. A padded screen rectangle restricts fragment work. The main and mirrored views independently compact opt-in immutable `staticInstances` batches. Replace and release the source array when editing a batch. Each shadow cascade independently filters static instances against its own light frustum.
+- The WebGL2 reflection reuses the half-width, half-height bloom color target before bloom starts. A depth attachment persists until resize or disposal. A padded screen rectangle restricts fragment work. The main and mirrored views independently compact opt-in immutable `staticInstances` batches. Replace and release the source array when editing a batch. Each shadow cascade independently filters static instances against its own light frustum.
 - `LightBlockers` accepts up to 12 world-space boxes. Position, full size and influence distance are in metres. Strength and linear diffuse reflectance are in [0,1]. Cedar Court updates shoe positions each frame. Nearby boxes approximate reduced sky illumination and diffuse color transfer. The method does not trace visibility or solve multi-bounce illumination. The timber shader assumes upright boards.
-- Reports record the reflection setting, draws, triangles and scissor area. The regression tool rejects comparisons across scene versions and reflection settings. Benchmark both modes independently on your target device.
+- Reports record the reflection setting, draws and scissor area. WebGL2 also records reflected triangles. The regression tool rejects comparisons across scene versions and reflection settings. Benchmark both modes independently on your target device.
 
 ## Sun bounce and soft shadows
 
@@ -138,8 +156,10 @@ node tools/smoke-reality.cjs
 node tools/smoke-reality.cjs --webgpu
 node tools/smoke-reality.cjs --lounge
 node tools/smoke-reality.cjs --lounge --webgpu
+node tools/smoke-reality.cjs --cinema
+node tools/smoke-reality.cjs --cinema --webgpu
 node tools/smoke-reality.cjs --uhd
 node tools/smoke-reality.cjs --uhd --webgpu
 ```
 
-Set `CHROMIUM` for a different executable or `WILDER_URL` for a different local base URL. The checks force SwiftShader. The lounge runs verify brightness changes when switching lights and exposure, plus load and eviction of a generated GLB tile. The UHD runs read back one frame and check pixel dimensions and variation. The default runs exercise drive playback, cancellation, WebGL context loss or WebGPU device destruction, clock restoration, district eviction and a nonblank gallery capture. They are integration checks only.
+Set `CHROMIUM` for a different executable or `WILDER_URL` for a different local base URL. The checks force SwiftShader. The lounge runs verify brightness changes when switching lights and exposure, plus load and eviction of a generated GLB tile. The cinema runs compare frame pixels before and after enabling each of four effects. The UHD runs read back one frame and check pixel dimensions and variation. The default runs exercise drive playback, cancellation, WebGL context loss or WebGPU device destruction, clock restoration, district eviction and a nonblank gallery capture. They are integration checks only.

@@ -93,19 +93,41 @@ function unloadScan() {
   $('scanStatus').textContent = '';
   renderer.post?.invalidateHistory?.();
 }
-function draw() {
-  const [position, target, mm] = views[$('view').selectedIndex];
-  Object.assign(camera, { position, target, mm, fov: verticalFov(mm) });
-  if ($('view').selectedIndex === 6)
-    camera.position = [
-      -5.7 + Math.sin(time * 0.4) * 0.8,
-      1.65 + 0.028 * Math.sin(time * 10),
-      5 + 4 * Math.cos(time * 0.36),
-    ];
+function poseAt(t) {
+  const [position, target] = views[$('view').selectedIndex];
   if (driving()) {
-    const { position, target } = districtCamera(time);
-    Object.assign(camera, { position, target });
+    const drive = districtCamera(t);
+    return { position: drive.position, target: drive.target };
   }
+  if ($('view').selectedIndex === 6)
+    return {
+      position: [
+        -5.7 + Math.sin(t * 0.4) * 0.8,
+        1.65 + 0.028 * Math.sin(t * 10),
+        5 + 4 * Math.cos(t * 0.36),
+      ],
+      target,
+    };
+  return { position, target };
+}
+function draw() {
+  const mm = views[$('view').selectedIndex][2];
+  const { position, target } = poseAt(time);
+  Object.assign(camera, {
+    position,
+    target,
+    mm,
+    fov: verticalFov(mm),
+    aperture: Number($('lens').value),
+    focus:
+      Number($('focus').value) ||
+      Math.hypot(...target.map((v, i) => v - position[i])),
+    shutterPose:
+      $('shutter').checked && (driving() || $('view').selectedIndex === 6)
+        ? poseAt(time - 1 / 120)
+        : null,
+  });
+  sky.shaftFog = $('shaftFog').checked;
   if (scans) {
     scans.update(camera.position);
     $('scanStatus').textContent =
@@ -155,6 +177,7 @@ function draw() {
       ' tiles · ' +
       renderer.renderStats.probes +
       ' probes',
+    renderer.renderStats.reflectionDraws + ' mirror draws',
     'Wet ' +
       Math.round(life.wet * 100) +
       '% · snow ' +
@@ -172,7 +195,6 @@ function draw() {
             ' triangles (' +
             renderer.renderStats.reflectionTriangles +
             ' reflected)',
-          renderer.renderStats.reflectionDraws + ' reflection draws',
           renderer.renderStats.shadowTriangles +
             ' shadow triangles (' +
             renderer.renderStats.shadowTrianglesSkipped +
@@ -347,7 +369,8 @@ async function measure() {
     if (aborted) throw Error('Measurement cancelled.');
     const stats = pacingStats(intervals);
     const report = {
-      scene: 'cedar-v9',
+      scene: 'cedar-v10',
+      shutter: $('shutter').checked,
       native4K: $('uhd').checked,
       lamps: scene.lamps,
       detail: {
@@ -483,11 +506,10 @@ async function start() {
   if (gpu) {
     $('switch').textContent = 'Use WebGL2';
     $('switch').href = '?backend=webgl2';
-    $('resolve').disabled = $('reflection').disabled = true;
-    $('reflection').checked = false;
+    $('resolve').disabled = true;
     $('resolve').options[0].textContent = 'Native';
     document.querySelector('main p').textContent =
-      '100 × 100 m / WebGPU comparison · blended glazing, screen-space water, no precipitation particles';
+      '100 × 100 m / WebGPU comparison · blended glazing, dynamic pool reflections, no precipitation particles';
   }
   if (!gpu) {
     canvas.addEventListener('webglcontextlost', (event) => {
@@ -533,7 +555,11 @@ async function start() {
     renderer.post?.invalidateHistory?.();
     refresh();
   };
-  $('ev').onchange =
+  $('lens').onchange =
+    $('focus').onchange =
+    $('shutter').onchange =
+    $('shaftFog').onchange =
+    $('ev').onchange =
     $('lamps').onchange =
     $('detail').onchange =
     $('resolve').onchange =

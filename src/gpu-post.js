@@ -1,3 +1,5 @@
+import {lensGPU} from './cinematic.js';
+const offLens=new Float32Array(20);
 // Linear HDR until the final presentation pass. The bloom pass runs at quarter resolution.
 const shader = `
 @group(0) @binding(0) var scene: texture_2d<f32>;
@@ -5,6 +7,7 @@ const shader = `
 @group(0) @binding(2) var glow: texture_2d<f32>;
 @group(0) @binding(3) var<uniform> options: vec4f;
 @group(0) @binding(4) var depthMap: texture_depth_2d;
+@group(0) @binding(6) var mirrorMap:texture_2d<f32>;
 struct Camera { vp:mat4x4f, light:vec4f, tint:vec4f, zenith:vec4f, horizon:vec4f, eye:vec4f, weather:vec4f }
 @group(0) @binding(5) var<uniform> camera:Camera;
 
@@ -26,6 +29,10 @@ fn reflectWater(uv:vec2f,base:vec3f)->vec3f{
   let v=normalize(ray);
   let dir=reflect(v,n);
   let fresnel=.02+.98*pow(1.-clamp(dot(-v,n),0.,1.),5.);
+  if(camera.horizon.w>0.){
+    let reflected=textureSampleLevel(mirrorMap,linearSampler,clamp(uv+n.xz*.23,vec2f(0.),vec2f(1.)),0.).rgb;
+    return mix(base,reflected,fresnel);
+  }
   for(var i=1;i<=16;i++){
     let p=camera.vp*vec4f(origin+dir*(.36*f32(i*i)),1.);
     if(p.w<=0.){break;}
@@ -58,6 +65,7 @@ fn reflectWater(uv:vec2f,base:vec3f)->vec3f{
   }
   return base;
 }
+${lensGPU}
 struct Quad { @builtin(position) p:vec4f, @location(0) uv:vec2f }
 @vertex fn quad(@builtin(vertex_index) i:u32)->Quad{
   let p=vec2f(select(-1.,3.,i==1u),select(-1.,3.,i==2u));
@@ -76,6 +84,7 @@ struct Quad { @builtin(position) p:vec4f, @location(0) uv:vec2f }
   let pixel=textureSample(scene,linearSampler,q.uv);
   var c=pixel.rgb;
   if(pixel.a<.5 && options.z>0.){c=reflectWater(q.uv,c);}
+  if(lens.params.z>0.){c=lensColor(q.uv,c);}
   if(options.y>0.){
     let step=1.5/vec2f(textureDimensions(glow));
     var sum=vec3f(0.);
@@ -111,6 +120,7 @@ export class GpuPost {
       minFilter: 'linear',
       magFilter: 'linear',
     });
+    this.lens=device.createBuffer({size:80,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
     this.options = device.createBuffer({
       size: 16,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
@@ -139,7 +149,15 @@ export class GpuPost {
       layout: this.extract.getBindGroupLayout(0),
       entries,
     });
-    this.presentGroup = d.createBindGroup({
+    this.inputs={entries,depth,frame};
+    this.mirror=undefined;
+    this.bindMirror(null);
+  }
+  bindMirror(view){
+    if(view===this.mirror)return;
+    this.mirror=view;
+    const {entries,depth,frame}=this.inputs;
+    this.presentGroup = this.device.createBindGroup({
       layout: this.present.getBindGroupLayout(0),
       entries: [
         ...entries,
@@ -147,10 +165,14 @@ export class GpuPost {
         { binding: 3, resource: { buffer: this.options } },
         { binding: 4, resource: depth },
         { binding: 5, resource: { buffer: frame } },
+        { binding: 7, resource: {buffer:this.lens} },
+        { binding: 6, resource: view ?? this.bloomView },
       ],
     });
   }
-  compose(enc, output, exposure, bloom, timing, near, far) {
+  compose(enc, output, exposure, bloom, timing, near, far, lens) {
+    if(lens||this.lensActive!==false)this.device.queue.writeBuffer(this.lens,0,lens??offLens);
+    this.lensActive=!!lens;
     this.device.queue.writeBuffer(
       this.options,
       0,

@@ -1,3 +1,4 @@
+import { summarizeSeries } from '../tools/reality-series.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Scene } from './engine.js';
@@ -263,4 +264,63 @@ test('regression CLI recomputes p95 and rejects mismatched reports', async (t) =
     save(candidate, 20, [3840, 2160], { ...high, ...change });
     assert.equal(compare(), expected);
   }
+
+  const cinema = {
+    ...high,
+    scene: 'cedar-v10',
+    shutter: false,
+    camera: { position: [1, 2, 3], aperture: 1.4, focus: 2 },
+    sky: { ...high.sky, shaftFog: true },
+    renderer: { ...high.renderer, software: false, gpu: 'Fixture adapter' },
+  };
+  const third = join(dir, 'third.json');
+  const series = () =>
+    spawnSync(process.execPath, [
+      'tools/compare-reality.js',
+      '--series',
+      baseline,
+      candidate,
+      third,
+    ]);
+  save(baseline, 20, [3840, 2160], cinema);
+  save(candidate, 20, [3840, 2160], { ...cinema, shutter: true });
+  assert.equal(compare(), 2);
+  save(candidate, 20, [3840, 2160], {
+    ...cinema,
+    intervals: Array(3600).fill(18),
+  });
+  assert.equal(compare(), 1);
+  save(third, 20, [3840, 2160], cinema);
+  assert.equal(series().status, 2);
+  save(third, 20, [3840, 2160], { ...cinema, intervals: Array(3600).fill(17) });
+  assert.equal(series().status, 0);
+  const context = {
+    deviceLabel: 'test',
+    frames: 3600,
+    software: false,
+    gpu: 'Fixture adapter',
+  };
+  const runs = [18, 16, 17].map((p95Ms) => ({
+    context,
+    stats: { p95Ms },
+    intervals: [p95Ms],
+  }));
+  assert.equal(summarizeSeries(runs).medianP95Ms, 17);
+  assert.equal(summarizeSeries(runs).worstP95Ms, 18);
+  assert.throws(() => summarizeSeries(runs.slice(1)), /three/);
+  assert.throws(
+    () =>
+      summarizeSeries(
+        runs.map((run) => ({
+          ...run,
+          context: { ...context, software: true },
+        })),
+      ),
+    /physical adapter/,
+  );
+  save(baseline, 20, [3840, 2160], {
+    ...cinema,
+    renderer: { ...cinema.renderer, software: true },
+  });
+  assert.equal(series().status, 2);
 });

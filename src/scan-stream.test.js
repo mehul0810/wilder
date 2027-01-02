@@ -114,3 +114,82 @@ test('decode failure is quarantined, disposal cancels late completions', async (
   await pending;
   assert.equal(scene.entities.size, 0);
 });
+
+test('detail upgrades preserve the base page, use hysteresis and release once', async () => {
+  const detail = { file: 'b.glb', range: 4 };
+  const pages = await scanTiles([
+    ...files,
+    manifest([{ ...tiles[0], details: [detail] }]),
+  ]);
+  const scene = new Scene(),
+    released = [],
+    gate = Promise.withResolvers();
+  const stream = new ScanStream(
+    scene,
+    {
+      async prepareModel(model) {
+        const name = model.entities[0].name;
+        if (name === 'b.glb') await gate.promise;
+        return () => released.push(name);
+      },
+    },
+    pages,
+    () => {},
+    4,
+    async (f) => ({ entities: [{ name: f.name }] }),
+  );
+  const names = () => [...scene.entities.values()].map((e) => e.name);
+  await stream.update([6, 0, 0]);
+  const upgrade = stream.update([3, 0, 0]);
+  assert.deepEqual(names(), ['a.glb']);
+  gate.resolve();
+  await upgrade;
+  assert.deepEqual(names(), ['b.glb']);
+  await stream.update([4.2, 0, 0]);
+  assert.deepEqual(names(), ['b.glb']);
+  await stream.update([4.5, 0, 0]);
+  assert.deepEqual(names(), ['a.glb']);
+  stream.dispose();
+  assert.deepEqual(released, ['a.glb', 'b.glb', 'a.glb']);
+});
+test('coarse coverage wins over detail and broken upgrades fall back to base', async () => {
+  const big = new File(['123456'], 'b.glb');
+  const third = new File(['1234'], 'c.glb');
+  const tile = { ...tiles[0], details: [{ file: 'b.glb', range: 3 }] };
+  const pages = await scanTiles([
+    files[0],
+    big,
+    third,
+    manifest([tile, { ...tiles[1], file: 'c.glb' }]),
+  ]);
+  const scene = new Scene();
+  let attempts = 0;
+  const stream = new ScanStream(
+    scene,
+    { prepareModel: async () => () => {} },
+    pages,
+    () => {},
+    8,
+    async (f) => {
+      if (f === big) {
+        attempts++;
+        throw Error('damaged');
+      }
+      return { entities: [{ name: f.name }] };
+    },
+  );
+  await stream.update([0, 0, 0]);
+  assert.equal(stream.bytes, 8);
+  assert.equal(attempts, 0);
+  await stream.update([-2.5, 0, 0]);
+  assert.equal(attempts, 1);
+  assert.equal(stream.bytes, 4);
+  assert.equal(scene.entities.size, 1);
+  assert.match(stream.error, /damaged/);
+  await assert.rejects(
+    scanTiles([
+      ...files,
+      manifest([{ ...tile, details: [{ file: 'b.glb', range: 9 }] }]),
+    ]),
+  );
+});
