@@ -246,6 +246,7 @@ function walker(scene) {
   function part(color, geometry = mesh) {
     const id = scene.add({
       mesh: geometry,
+      animated:true,
       material: {
         baseColorFactor: [...color, 1],
         skin: color === skin ? 0.58 : 0,

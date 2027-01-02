@@ -1,3 +1,4 @@
+import {volumeFog} from './volume-fog.js';
 import {lensFrame} from './cinematic.js';
 import {invertMat4} from './math3d.js';
 import { exposureScale } from './camera-response.js';
@@ -416,22 +417,7 @@ void main() {
     color = mix(color, foamCol, foam * 0.72);
 
     if(uShaftFog && shadowsEnabled){
-      vec3 delta=worldPosition-eye;
-      float stepM=length(delta)/6.;
-      float trans=1.;
-      float litFog=0.;
-      for(int i=0;i<6;i++){
-        vec3 p=eye+delta*((float(i)+.5)/6.);
-        vec3 q=(lightVP1*vec4(p,1.)).xyz*.5+.5;
-        float lit=1.;
-        if(all(greaterThan(q,vec3(0.))) && all(lessThan(q,vec3(1.))))
-          lit=step(q.z-.0006,textureLod(shadowMap1,q.xy,0.).r);
-        float opacity=1.-exp(-uFogDensity*stepM*exp(-.08*max(p.y,0.)));
-        litFog+=trans*opacity*lit;
-        trans*=1.-opacity;
-      }
-      float phase=.64/(12.56637*pow(1.36-1.2*clamp(dot(-V,L),-1.,1.),1.5));
-      color=color*trans+uSkyHorizon*(1.-trans)*.7+effLightColor*litFog*phase;
+    ${volumeFog(false)}
     }else color = applyAerialFog(color, worldPosition, eye);
     float edgeFade = smoothstep(420.0, 950.0, dist);
     color = mix(color, mix(uSkyHorizon, uSkyZenith, 0.08), edgeFade);
@@ -581,22 +567,7 @@ void main() {
   color += indirect * effLightColor * albedo * (1.0 - metal) / PI;
   if (uApplyFog) {
     if(uShaftFog && shadowsEnabled){
-      vec3 delta=worldPosition-eye;
-      float stepM=length(delta)/6.;
-      float trans=1.;
-      float litFog=0.;
-      for(int i=0;i<6;i++){
-        vec3 p=eye+delta*((float(i)+.5)/6.);
-        vec3 q=(lightVP1*vec4(p,1.)).xyz*.5+.5;
-        float lit=1.;
-        if(all(greaterThan(q,vec3(0.))) && all(lessThan(q,vec3(1.))))
-          lit=step(q.z-.0006,textureLod(shadowMap1,q.xy,0.).r);
-        float opacity=1.-exp(-uFogDensity*stepM*exp(-.08*max(p.y,0.)));
-        litFog+=trans*opacity*lit;
-        trans*=1.-opacity;
-      }
-      float phase=.64/(12.56637*pow(1.36-1.2*clamp(dot(-V,L),-1.,1.),1.5));
-      color=color*trans+uSkyHorizon*(1.-trans)*.7+effLightColor*litFog*phase;
+    ${volumeFog(false)}
     }else color = applyAerialFog(color, worldPosition, eye);
   }
   // A fully opaque motion marker replaces the background even with blending.

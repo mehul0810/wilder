@@ -1,7 +1,8 @@
 import { ceilingLights, loungeCenter, loungeHalf } from './interior-light.js';
 // A small CPU radiosity solve shared by both backends. Pack center, half
-// extents and 32 diffuse samples and six directional lobes into 40 vec4s.
-export const darkGrid = new Float32Array(40 * 4);
+// extents, up to 48 diffuse samples, six directional lobes and the
+// bounds of two additional trilinear cells. Keep the first 40 slots stable.
+export const darkGrid = new Float32Array(60 * 4);
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const delta = (a, b) => a.map((v, i) => b[i] - v);
 export function occluded(origin, ray, boxes) {
@@ -69,13 +70,32 @@ export function probeGrid(center, half, patches, boxes = [], room = null) {
       samples.push(weights(point, null, patches, boxes));
     }
   }
+  const cells = room?.cells ?? [];
+  if (cells.length > 2) throw RangeError('Two secondary probe cells supported');
   const data = darkGrid.slice();
+  for (const [i, cell] of cells.entries()) {
+    if (
+      cell.center?.length !== 3 ||
+      cell.half?.length !== 3 ||
+      !cell.center.every(Number.isFinite) ||
+      !cell.half.every((x) => Number.isFinite(x) && x > 0)
+    )
+      throw RangeError('Invalid probe cell');
+    data.set(cell.center, 4 * (56 + i * 2));
+    data.set(cell.half, 4 * (57 + i * 2));
+    for (let corner = 0; corner < 8; corner++) {
+      const point = cell.center.map(
+        (v, k) => v + cell.half[k] * (corner & (1 << k) ? 0.8 : -0.8),
+      );
+      samples.push(weights(point, null, patches, boxes));
+    }
+  }
   data.set(center);
   data.set(half, 4);
   let key = '';
   return {
     data,
-    count: room ? 32 : 24,
+    count: (room ? 32 : 24) + 8 * cells.length,
     solves: 0,
     sample(light, color, firstBounce = true, occluders = [], lamps = true) {
       const signature = JSON.stringify([
@@ -88,7 +108,7 @@ export function probeGrid(center, half, patches, boxes = [], room = null) {
       if (signature === key) return data;
       key = signature;
       this.solves++;
-      data.fill(0, 8);
+      data.fill(0, 8, 56 * 4);
       const ray = light.map((v) => v * 100);
       let outgoing = patches.map((p) => {
         const direct =
@@ -185,14 +205,46 @@ export function pavilionGrid() {
       { min: [12.9, 0.3, -10.5], max: [13, 3.32, -1.5] },
       { min: [-3, 0.3, -10.51], max: [13, 3.32, -10.4] },
     ],
-    { center: loungeCenter, half: loungeHalf },
+    {
+      center: loungeCenter,
+      half: loungeHalf,
+      cells: [
+        // Rear room stops at the walnut wall. East gallery starts beyond
+        // the cross wall so its corners cannot sample the west floor.
+        { center: [0.85, 1.81, -9.06], half: [3.79, 1.515, 1.35] },
+        { center: [8.89, 1.81, -6], half: [4.02, 1.515, 4.42] },
+      ],
+    },
   );
+}
+// Use the same eight-corner order for each secondary cell on both APIs.
+// A zero half extent disables unused cells. No blending through solid walls.
+function cellLookup(gpu) {
+  const v = gpu ? 'vec3f' : 'vec3';
+  const decl = gpu ? 'let' : v;
+  return [0, 1]
+    .map((i) => {
+      const b = 56 + i * 2,
+        j = 40 + i * 8;
+      return `{
+      ${decl} offset=world-probes[${b}].xyz;
+      ${decl} extent=probes[${b + 1}].xyz;
+      if(${gpu ? 'all(abs(offset)<extent)' : 'all(lessThan(abs(offset),extent))'}){
+        ${decl} blend=clamp(offset/extent*.625+.5,${v}(0.),${v}(1.));
+        ${decl} a0=mix(mix(probes[${j}],probes[${j + 1}],blend.x),mix(probes[${j + 2}],probes[${j + 3}],blend.x),blend.y).rgb;
+        ${decl} a1=mix(mix(probes[${j + 4}],probes[${j + 5}],blend.x),mix(probes[${j + 6}],probes[${j + 7}],blend.x),blend.y).rgb;
+        return mix(a0,a1,blend.z);
+      }
+    }`;
+    })
+    .join('\n');
 }
 // Identical trilinear reconstruction, including a fade at the volume edges.
 export const gridGL = `
-uniform vec4 probes[40];
+uniform vec4 probes[60];
 vec3 probeLighting(vec3 world){
  if(probes[1].x<=0.)return vec3(0.);
+ ${cellLookup(false)}
  vec3 p=(world-probes[0].xyz)/probes[1].xyz;
  float edge=max(max(abs(p.x),abs(p.y)),abs(p.z));
  if(edge>=1.1)return vec3(0.);
@@ -206,9 +258,10 @@ vec3 probeLighting(vec3 world){
  return mix(low,high,f.z)*(1.-smoothstep(.94,1.1,edge));
 }`;
 export const gridGPU = `
-@group(0) @binding(2) var<uniform> probes:array<vec4f,40>;
+@group(0) @binding(2) var<uniform> probes:array<vec4f,60>;
 fn probeLighting(world:vec3f)->vec3f{
  if(probes[1].x<=0.){return vec3f(0.);}
+ ${cellLookup(true)}
  let p=(world-probes[0].xyz)/probes[1].xyz;
  let edge=max(max(abs(p.x),abs(p.y)),abs(p.z));
  if(edge>=1.1){return vec3f(0.);}

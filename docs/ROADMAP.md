@@ -1,4 +1,4 @@
-# Cedar Court v12 · four-phase implementation review
+# Cedar Court v13 · four-phase implementation review
 
 [Reality Lab](../reality.html) exercises a synthetic 100 × 100 m site. The table separates working features from remaining engineering and evidence. The scene is experimental. No physical-device performance or photographic match has been established.
 
@@ -8,18 +8,18 @@
 | --- | --- | --- |
 | 1. Glass | Gallery shows the furnished interior. WebGL2 samples opaque color and depth using IOR, thickness and tint. | Resolve overlapping layers, measure refraction against calibrated glass and handle off-screen objects. |
 | 2. Reflections | Glass traces up to 18 screen-space samples with environment fallback. Both backends can mirror the pool or the polished lounge table. A six-direction probe supplies low-frequency lounge reflections. | Support multiple visible planes and transparent reflected surfaces. |
-| 3. Temporal AA | Walking camera exercises jitter, reprojection and neighborhood clamping. WebGL2 tracks the previous skinned pose per vertex. WebGPU rejects history for marked moving surfaces. | WebGPU per-vertex motion and measured ghosting tests. |
+| 3. Temporal AA | Walking camera exercises jitter, reprojection and neighborhood clamping. Both backends track skinned vertex positions. WebGPU also tracks tagged rigid meshes. | Wind motion on WebGPU and measured ghosting tests. |
 | 4. Temporal upscaling | Temporal 1.5× shades at two thirds of each output dimension with full-size history, subpixel reprojection and variance clipping. WebGL2 falls back to FXAA on unsupported targets. | Test reconstruction quality and sustained cost on device at 4K output. |
-| 5. Indirect light | Two volumes with 32 total probes interpolate four diffuse bounces from 33 pavilion patches, with sun occlusion and emissive fixtures. Three disk lights add direct shading and approximate contact shadows. WebGL2 can source the first solar bounce from the reflective shadow map. | Automate scene extraction, improve leakage at partitions, support multiple volumes and compare to path-traced reference frames. |
+| 5. Indirect light | Four volumes with 48 diffuse probes interpolate four diffuse bounces from 33 pavilion patches, with sun occlusion and emissive fixtures. Three disk lights add direct shading and approximate contact shadows. WebGL2 can source the first solar bounce from the reflective shadow map. | Automate scene extraction, improve leakage at partitions, automate volume placement and compare to path-traced reference frames. |
 | 6. Materials | Lounge fabric and travertine use filtered procedural finishes. Scalar glTF extension inputs drive glass, clearcoat, sheen and anisotropic highlight approximations. | Extension textures, directional tangent-space anisotropy and calibrated skin scattering. |
 
 ## 2. GPU scaling
 
 | Priority | Available now | Remaining work |
 | --- | --- | --- |
-| 7. Backend coverage | [WebGPU comparison](../reality.html?backend=webgpu) shares the virtual detail cache, spatial probes, animation, weather state and clearcoat. | Match WebGL2 refraction, deformation vectors, solar flux capture and particles. Test more browsers. |
-| 8. Geometry streaming | Projected error and frustum tests select procedural facade clusters. Selected geometry is batched by lot within a 144 KiB payload budget. Local GLB tiles stream by proximity with up to six authored detail replacements and a coarse coverage budget. | Build offline hierarchies for imported meshes, add GPU selection and smooth transitions. |
-| 9. Texture streaming | A GPU page table maps three levels of facade detail into 64 reusable tiles. Missing pages fall back to coarser levels and then the base map. | GPU sample feedback, compressed file-backed tiles, filtering across levels and large asset tests. |
+| 7. Backend coverage | [WebGPU comparison](../reality.html?backend=webgpu) shares the virtual detail cache, spatial probes, animation, weather state and clearcoat. | Match WebGL2 refraction, solar flux capture and particles. Test more browsers. |
+| 8. Geometry streaming | Projected error and frustum tests select procedural facade clusters. WebGPU compacts instances of up to four shared meshes. WebGL2 batches by lot. CPU selection budgets 144 KiB. Local GLB tiles stream by proximity with up to six authored detail replacements and a coarse coverage budget. | Build offline hierarchies for imported meshes, add GPU selection and smooth transitions. |
+| 9. Texture streaming | A GPU page table maps three levels of facade detail into 64 reusable tiles. WebGPU generates procedural texels in compute. Missing pages fall back to coarser levels and then the base map. | GPU sample feedback, compressed file-backed tiles, filtering across levels and large asset tests. |
 | 10. Visibility | WebGPU compute compacts balcony posts and vegetation for indirect draws. Static building bounds enter the spatial index. | Hierarchical depth occlusion and measured savings on dense scenes. |
 | 11. Resource budgets | Reports distinguish the base lot estimate, cluster payloads and detail atlas. Context recovery rebuilds each cache. | Measure CPU staging, driver padding, shadows, history and peak device memory. |
 
@@ -103,3 +103,12 @@ With a worker, the streamer predicts up to two seconds of travel, capped at one 
 Both backends offer temporal AA and 1.5× reconstruction. In Linux Chromium 156 with SwiftShader, WebGPU processed 163 × 91 input at 244 × 137 output and recovered from device loss with the selected mode intact. WebGL2 exercised a skinned glTF with temporal AA and streamed a gzip-compressed GLB. The lounge probe now blends toward the mean of all six faces as roughness rises. This avoids changing the rough component abruptly when a reflected direction crosses a coordinate axis.
 
 The [device protocol](REALITY.md#collect-device-evidence) covers fixed 1080p, 1440p and 4K outputs. Collect physical adapter runs and matched reference frames before making performance or fidelity claims. Remaining work includes WebGPU deformation vectors, dynamic multi-room light transport, texture memory accounting and larger scan traversals.
+
+
+### v13 animation, lighting and streaming checks
+
+Linux Chromium 156 with SwiftShader exercised 244 × 137 output and 163 × 91 temporal input. Both backends showed pixel changes for the East gallery indirect-light toggle and District drive fog. WebGPU readback confirmed prior vertex coordinates and depth rejection. All 64 procedural tiles matched the CPU implementation within one 8-bit code value. See the [reproduction steps](REALITY.md#repeatable-graphics-recovery-test).
+
+For the seven facade clusters selected by the District drive start fixture at 44° vertical FOV, estimated buffer payload fell from 33,600 bytes to 5,284 bytes with WebGPU instancing. The fixture counts geometry and instance data. It excludes transient allocations and driver overhead. This is a memory estimate, and hardware frame time remains unmeasured.
+
+Next priorities include physical-device profiling at fixed output sizes, temporal error measurements against reference sequences, GPU texture demand feedback and automatic probe placement for imported interiors.

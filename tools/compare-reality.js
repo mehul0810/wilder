@@ -21,7 +21,7 @@ function readRun(path) {
     intervals,
   } = report;
   const { gpu, software, shadowSize, hdr } = renderer;
-  const v12 = scene === 'cedar-v12';
+  const v12 = scene === 'cedar-v13' || scene === 'cedar-v12';
   const layers = v12 || scene === 'cedar-v11';
   const cinema = layers || scene === 'cedar-v10';
   const calibrated = cinema || scene === 'cedar-v9';
@@ -67,7 +67,9 @@ function readRun(path) {
     (lounge && typeof report.lamps !== 'boolean') ||
     (virtual &&
       (typeof report.detail?.enabled !== 'boolean' ||
-        ![0, calibrated ? 32 : 24].includes(report.detail.probes) ||
+        ![0, scene === 'cedar-v13' ? 48 : calibrated ? 32 : 24].includes(
+          report.detail.probes,
+        ) ||
         report.detail.probes !== renderer.probes ||
         ![
           'peakClusters',
@@ -125,6 +127,7 @@ function readRun(path) {
       'cedar-v10',
       'cedar-v11',
       'cedar-v12',
+      'cedar-v13',
     ].includes(scene) ||
     (scene !== 'cedar-v1' && typeof report.planarWater !== 'boolean') ||
     ((current || scene === 'cedar-v4') &&

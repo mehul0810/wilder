@@ -1,3 +1,4 @@
+import { GpuMotion } from './gpu-motion.js';
 import { invertMat4, multiplyMat4 } from './math3d.js';
 import { jitterProjection } from './temporal.js';
 
@@ -9,6 +10,7 @@ struct Frame { reprojection:mat4x4f, planes:vec4f }
 @group(0) @binding(1) var depth:texture_depth_2d;
 @group(0) @binding(2) var history:texture_2d<f32>;
 @group(0) @binding(3) var linearFilter:sampler;
+@group(0) @binding(5) var motion:texture_2d<f32>;
 @group(0) @binding(4) var<uniform> frame:Frame;
 @vertex fn quad(@builtin(vertex_index) i:u32)->@builtin(position) vec4f{
   return vec4f(select(-1.,3.,i==1u),select(-1.,3.,i==2u),0.,1.);
@@ -22,14 +24,22 @@ fn channels(c:vec3f)->vec3f{
   let pixel=vec2i(uv*size);
   let color=textureSampleLevel(raw,linearFilter,uv,0.).rgb;
   let z=textureLoad(depth,pixel,0);
-  if(z>=1. || textureLoad(raw,pixel,0).a!=1.){return vec4f(color,0.);}
+  let marker=textureLoad(raw,pixel,0).a;
+  let animated=marker>=1.375;
+  if(z>=1. || (!animated && marker!=1.)){return vec4f(color,0.);}
   let metres=frame.planes.x/(1.-z*(1.-frame.planes.x/frame.planes.y));
   let current=vec4f(color,metres);
   if(frame.planes.z==0.){return current;}
   // Wilder uses GL projection matrices. The mesh vertex shader remaps
   // clip Z to WebGPU's [0,1] range and framebuffer Y increases downwards.
   let clip=vec4f(uv*vec2f(2.,-2.)+vec2f(-1.,1.),2.*z-1.,1.);
-  let prior=frame.reprojection*clip*metres;
+  var prior=frame.reprojection*clip*metres;
+  if(animated){
+    prior=textureLoad(motion,pixel,0);
+    let offset=uv-(vec2f(pixel)+.5)/size;
+    prior.x+=offset.x*2.*prior.w;
+    prior.y-=offset.y*2.*prior.w;
+  }
   if(prior.w<=0. || abs(prior.z)>prior.w){return current;}
   let oldUV=prior.xy/prior.w*vec2f(.5,-.5)+.5;
   if(any(oldUV<vec2f(0.)) || any(oldUV>vec2f(1.))){return current;}
@@ -77,6 +87,14 @@ export class GpuTemporal {
     });
     this.textures = [target(width, height), target(width, height)];
     this.views = this.textures.map((t) => t.createView());
+    this.raw = raw;
+    this.depth = depth;
+    this.sampler = sampler;
+    this.bind(raw);
+    this.reset();
+  }
+  bind(motion) {
+    const { device, raw, depth, sampler } = this;
     this.groups = this.views.map((_, i) =>
       device.createBindGroup({
         layout: this.pipeline.getBindGroupLayout(0),
@@ -86,12 +104,24 @@ export class GpuTemporal {
           this.views[1 - i],
           sampler,
           { buffer: this.buffer },
+          motion,
         ].map((resource, binding) => ({ resource, binding })),
       }),
     );
-    this.reset();
+  }
+  drawMotion(enc, vp, items, frame, width, height) {
+    if (!items.length) {
+      this.motion?.reset();
+      return 0;
+    }
+    if (!this.motion) {
+      this.motion = new GpuMotion(this.device, frame, width, height);
+      this.bind(this.motion.view);
+    }
+    return this.motion.render(enc, this.depth, vp, items);
   }
   reset() {
+    this.motion?.reset();
     this.frame = 0;
     this.previous = null;
   }
@@ -118,6 +148,7 @@ export class GpuTemporal {
     return i;
   }
   destroy() {
+    this.motion?.destroy();
     this.buffer.destroy();
     for (const texture of this.textures) texture.destroy();
   }

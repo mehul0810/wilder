@@ -87,3 +87,18 @@ test('WebGL2 retains the last skinned vertex stream across repeated passes and r
   assert.equal(deleted.length, 4);
   assert.equal(renderer.bufferList.size, 0);
 });
+
+test('motion vectors follow the last rendered revision, never an unrelated pose', async () => {
+  const { poseBuffer } = await import('./gpu-motion.js');
+  const mesh = {
+    revision: 7,
+    previousRevision: 4,
+    pos: 'now',
+    previousPos: 'then',
+  };
+  assert.equal(poseBuffer(mesh, null), null);
+  assert.equal(poseBuffer(mesh, { mesh: {}, revision: 7 }), null);
+  assert.equal(poseBuffer(mesh, { mesh, revision: 7 }), 'now');
+  assert.equal(poseBuffer(mesh, { mesh, revision: 4 }), 'then');
+  assert.equal(poseBuffer(mesh, { mesh, revision: 5 }), null);
+});

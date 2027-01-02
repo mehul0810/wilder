@@ -28,6 +28,7 @@ const views = [
   [[0.18, 1.49, -1.9], [0.06, 1.51, -6.36], 20],
   [[-1.44, 1.1, -3.23], [0.29, 0.93, -4.94], 41],
   [[-16.7, 1.2, 6], [-11.7, 0.91, 6], 32],
+  [[11.8, 1.55, -9.2], [6.1, 1.45, -2.2], 24],
 ];
 const scene = new Scene(),
   camera = {},
@@ -198,6 +199,7 @@ function draw() {
     ...(gpu
       ? [
           renderer.renderStats.drawCalls + ' GPU draws',
+          renderer.renderStats.motionDraws + ' motion draws',
           renderer.renderStats.internalSize.join('×') +
             (renderer.renderStats.temporal
               ? ' → temporal ' + renderer.renderStats.historyFrames
@@ -387,7 +389,7 @@ async function measure() {
     if (aborted) throw Error('Measurement cancelled.');
     const stats = pacingStats(intervals);
     const report = {
-      scene: 'cedar-v12',
+      scene: 'cedar-v13',
       polish: $('polish').checked,
       objects: $('objects').checked,
       shutter: $('shutter').checked,

@@ -1,3 +1,5 @@
+import {volumeFog} from './volume-fog.js';
+import {GpuTiles} from './gpu-tiles.js';
 import {lensFrame} from './cinematic.js';
 import { PoolCapture } from './gpu-mirror.js';
 import { exposureScale } from './camera-response.js';
@@ -190,22 +192,7 @@ fn fs(in : VSOut) -> @location(0) vec4<f32> {
     col = mix(col,sky,select(fresnel,0.,frame.skyHorizon.w==1.))+lit*frame.lightColor.rgb*pow(max(dot(reflect(-v,n),L),0.),180.);
   }
   if(frame.skyHorizon.w>=0. && frame.skyZenith.w>0.){
-    let stepM=length(delta)/6.;
-    var trans=1.;
-    var litFog=0.;
-    for(var i=0;i<6;i++){
-      let p=frame.eye.xyz-delta*((f32(i)+.5)/6.);
-      let q=(lightVP[1]*vec4f(p,1.)).xyz*vec3f(.5,-.5,.5)+.5;
-      var visible=1.;
-      if(all(q>vec3f(0.)) && all(q<vec3f(1.))){
-        visible=textureSampleCompareLevel(shadowDepth,shadowSampler,q.xy,1,q.z-.0006);
-      }
-      let opacity=1.-exp(-frame.weather.z*stepM*exp(-.08*max(p.y,0.)));
-      litFog+=trans*opacity*visible;
-      trans*=1.-opacity;
-    }
-    let phase=.64/(12.56637*pow(1.36-1.2*clamp(dot(-V,L),-1.,1.),1.5));
-    col=col*trans+frame.skyHorizon.rgb*(1.-trans)*.7+frame.lightColor.rgb*litFog*phase;
+    ${volumeFog(true)}
   }else{col = mix(frame.skyHorizon.rgb,col,exp(-length(delta)*frame.weather.z));}
   if(frame.skyHorizon.w==2. && obj.surface.z==6. && N.y>.995){
     return vec4f(col,.75);
@@ -226,6 +213,7 @@ export class WebGPURenderer {
     atmosphere = null,
   } = {}) {
     this.name = 'webgpu';
+    this.indirectFacades=true;
     this.far=far;
     this.planarWater=planarWater;
     this.softShadows = softShadows;
@@ -454,12 +442,20 @@ export class WebGPURenderer {
       buffers.color,
     ])
       b.destroy();
+    buffers.previousPos?.destroy();
     this.meshCache.delete(mesh);
   }
 
   uploadMesh(mesh) {
     let data = this.meshCache.get(mesh);
     if(data && data.revision!==mesh.revision){
+      if(mesh.skinned && this.post.temporal){
+        data.previousPos??=this.device.createBuffer({
+          size:mesh.positions.byteLength,usage:GPUBufferUsage.VERTEX|GPUBufferUsage.COPY_DST
+        });
+        [data.pos,data.previousPos]=[data.previousPos,data.pos];
+        data.previousRevision=data.revision;
+      }
       this.device.queue.writeBuffer(data.pos,0,mesh.positions);
       this.device.queue.writeBuffer(data.norm,0,mesh.normals);
       data.revision=mesh.revision;
@@ -516,12 +512,16 @@ export class WebGPURenderer {
     return data;
   }
 
-  bindAtlas(atlas){
+  bindAtlas(atlas,enc){
     const device=this.device
     if(!this.atlasTexture || this.atlasActive!==!!atlas){
       this.atlasTexture?.destroy()
       this.atlasActive=!!atlas
-      this.atlasTexture=device.createTexture({size:atlas?[atlasWidth,atlasHeight]:[1,1],format:'rgba8unorm',usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST})
+      this.atlasTexture=device.createTexture({size:atlas?[atlasWidth,atlasHeight]:[1,1],format:'rgba8unorm',usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST|(atlas?GPUTextureUsage.STORAGE_BINDING:0)})
+      if(atlas){
+        this.tiles??=new GpuTiles(device);
+        this.tiles.bind(this.atlasTexture);
+      }
       const group=buffer=>device.createBindGroup({
         layout:this.pipeline.getBindGroupLayout(0),
         entries:[{binding:0,resource:{buffer}},{binding:1,resource:this.atlasTexture.createView()},{binding:2,resource:{buffer:this.probeBuffer}},{binding:3,resource:{buffer:this.roomBuffer}}]
@@ -529,7 +529,7 @@ export class WebGPURenderer {
       this.frameBind=group(this.frameBuffer);
       this.pool.bind=group(this.pool.frame);
     }
-    atlas?.flush((x,y,w,h,data)=>device.queue.writeTexture({texture:this.atlasTexture,origin:[x,y,0]},data,{bytesPerRow:w*4},[w,h]))
+    this.renderStats.generatedTiles=atlas?this.tiles.update(enc,atlas):0;
   }
 
   render(scene, _alpha, metrics) {
@@ -553,7 +553,7 @@ export class WebGPURenderer {
     const vp=multiplyMat4(projection,view);
     const region=this.pool.plan(scene.tableMirror ?? (this.planarWater && scene.waterBounds),vp,c.position,this.depthTex.width,this.depthTex.height);
     this.post.bindMirror(region ? this.pool.view : null);
-    this.bindAtlas(scene.virtualAtlas)
+
     const probe=this.indirectLight&&scene.probe
     this.renderStats.probes=probe ? probe.count : 0
     dev.queue.writeBuffer(this.roomBuffer,0,scene.room??emptyRoom)
@@ -578,8 +578,10 @@ export class WebGPURenderer {
     dev.queue.writeBuffer(this.frameBuffer, 0, frameData);
 
     const enc = dev.createCommandEncoder();
+    this.bindAtlas(scene.virtualAtlas,enc);
     for (const [e, obj] of this.objects) {
       if (scene.entities.get(e.id) === e) continue;
+      obj.motionBuffer?.destroy();
       obj.buffer.destroy();
       this.objects.delete(e);
     }
@@ -624,6 +626,8 @@ export class WebGPURenderer {
       }
       return candidates;
     };
+    const animated = e => !e.instances && !e.material.transmission && !e.material.water &&
+      (e.mesh.skinned || e.animated || e.motionGroup);
     const draw = (pass, e, shadow = true) => {
       const m = this.uploadMesh(e.mesh);
       const batch = this.batches.get(e);
@@ -656,9 +660,13 @@ export class WebGPURenderer {
         obj.data.set(model);
         obj.data.set(e.material.baseColorFactor ?? [1, 1, 1, 1], 16);
         // Alpha 1 is static. Reactive surfaces use 1.25, water 0, and
-        // motion groups 2..9. Only static pixels accumulate history.
+        // animated 1.375 and blur groups 2..9 use the motion texture.
         const reactive=e.motionGroup || e.material.transmission || e.material.windAmp || e.mesh.revision!=null;
-        obj.data[20] = e.material.water ? 1 : e.motionGroup<=c.velocities?.length ? -e.motionGroup : reactive ? -.25 : 0;
+        const group = animated(e) && e.motionGroup > 0 && e.motionGroup <= c.velocities?.length;
+        obj.data[20] = e.material.water ? 1
+          : group ? -e.motionGroup
+          : animated(e) ? -.375
+          : reactive ? -.25 : 0;
         obj.data[22] = scene.virtualAtlas && e.material.facadeId!=null? -1-e.material.facadeId : surfaceMode(e.material);
         obj.data[21] = obj.data[22] === 1 ? this.atmosphere.waterLevel ?? 0 : e.material.windAmp ?? 0;
         const mat = e.material;
@@ -730,13 +738,16 @@ export class WebGPURenderer {
     pass.setBindGroup(3, this.shadows.bind);
 
     pass.setBlendConstant([1, 1, 1, 1]);
-    const glass = [];
+    const glass = [], motionItems=[];
     let draws = 0;
     let tris = 0;
     for (const e of visible) {
       if (!e.mesh || !e.material || e.instances?.length === 0) continue;
       if (e.material.transmission > 0) glass.push(e);
-      else draw(pass, e, false);
+      else {
+        draw(pass,e,false);
+        if(this.post.temporal && animated(e))motionItems.push({obj:this.objects.get(e),mesh:this.meshCache.get(e.mesh)});
+      }
       draws++;
       if (!e.instances) tris += e.mesh.indices.length / 3;
     }
@@ -768,6 +779,7 @@ export class WebGPURenderer {
       (detail.auto
         ? detail.detailFactor >= 0.7
         : detail.mode !== 'performance');
+    this.renderStats.motionDraws=this.post.temporal?.drawMotion(enc,vp,motionItems,this.frameBuffer,this.depthTex.width,this.depthTex.height)??0;
     const historyIndex=this.post.temporal?.resolve(enc,vp,near,far,this.depthTex.width<this.canvas.width);
     this.renderStats.historyFrames=this.post.temporal?.frame??0;
     this.post.compose(
@@ -786,7 +798,7 @@ export class WebGPURenderer {
     dev.queue.submit([enc.finish()]);
     if (timing) this.timer.collect();
     this.renderStats.instances = candidates;
-    this.renderStats.drawCalls = draws + this.renderStats.reflectionDraws + shadowDraws + (bloom ? 3 : 2) + Number(!!this.post.temporal);
+    this.renderStats.drawCalls = draws + this.renderStats.reflectionDraws + shadowDraws + (bloom ? 3 : 2) + Number(!!this.post.temporal) + this.renderStats.motionDraws;
     this.renderStats.triangles = Math.round(tris);
   }
 

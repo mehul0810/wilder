@@ -90,7 +90,7 @@ export class TileCache {
       while (used.has(slot)) slot++;
       this.slots.set(request.key, slot);
       this.table[request.key * 4] = slot + 1;
-      this.dirty.set(slot++, tilePixels(request));
+      this.dirty.set(slot++, request);
       this.uploads++;
       this.changed = true;
     }
@@ -98,13 +98,13 @@ export class TileCache {
   }
   flush(write) {
     if (!this.changed) return;
-    for (const [slot, data] of this.dirty)
+    for (const [slot, request] of this.dirty)
       write(
         (slot % columns) * pitch,
         header + Math.floor(slot / columns) * pitch,
         pitch,
         pitch,
-        data,
+        tilePixels(request),
       );
     write(0, 0, width, header, this.table);
     this.dirty.clear();

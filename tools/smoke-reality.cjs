@@ -63,6 +63,8 @@ async function main() {
     if (layers || process.argv.includes('--cinema')) {
       for (const [view, id, setting] of layers
         ? [
+            ['East gallery', 'bounce', true],
+            ['District drive', 'shaftFog', true],
             ['Table detail', 'polish', true],
             ['Traffic', 'objects', true],
           ]
@@ -98,7 +100,7 @@ async function main() {
             let sum = 0;
             for (let i = 0; i < on.length; i++) sum += Math.abs(on[i] - off[i]);
             if (id === 'lens') control.value = '0';
-            else control.checked = id === 'reflection';
+            else control.checked = id === 'reflection' || id === 'bounce';
             return {
               sum,
               status: document.querySelector('#status').textContent,
@@ -126,6 +128,11 @@ async function main() {
           assert.match(
             await page.innerText('#status'),
             /→ temporal ([2-9]|[1-9]\d+)/,
+          );
+        if (gpu)
+          assert.match(
+            await page.innerText('#status'),
+            /[1-9][0-9]* motion draws/,
           );
         await page.selectOption('#resolve', 'off');
         await ready();
@@ -266,7 +273,7 @@ async function main() {
     await ready();
     assert.match(
       await page.innerText('#status'),
-      /[1-9]\d* clusters · [1-9]\d* tiles · 32 probes/,
+      /[1-9]\d* clusters · [1-9]\d* tiles · 48 probes/,
     );
     await page.uncheck('#detail');
     assert.match(await page.innerText('#status'), /0 clusters · 0 tiles/);

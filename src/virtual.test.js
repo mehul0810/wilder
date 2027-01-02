@@ -131,8 +131,9 @@ test('grid caches diffuse transport and accounts for blockers and emission', () 
       .every((v) => v === 0),
   );
   const indoor = pavilionGrid();
-  const dark = indoor.sample(sun, [0, 0, 0], false).slice(8);
-  assert.equal(dark.length, 38 * 4);
+  const dark = indoor.sample(sun, [0, 0, 0], false).slice(8, 56 * 4);
+  assert.equal(dark.length, 54 * 4);
+  assert.equal(indoor.count, 48);
   assert.ok(dark.slice(120).some((v) => v > 0));
   assert.ok(dark.slice(96, 120).some((v) => v > 0));
   assert.ok(dark.every((v) => Number.isFinite(v) && v >= 0));
@@ -143,10 +144,10 @@ test('grid caches diffuse transport and accounts for blockers and emission', () 
   assert.ok(
     indoor
       .sample(sun, [0, 0, 0], false, [], false)
-      .slice(8)
+      .slice(8, 56 * 4)
       .every((v) => v === 0),
   );
-  const lit = indoor.sample([-0.55, 0.16, 0.82], white, false).slice(8);
+  const lit = indoor.sample([-0.55, 0.16, 0.82], white, false).slice(8, 56 * 4);
   assert.ok(lit.some((v, i) => v > dark[i]));
 });
 
@@ -168,4 +169,84 @@ test('only analytic disks bypass direct emission in the probe grid', () => {
     assert.ok(sample(true, solar, true).every((v) => v === 0));
     assert.ok(sample(false, solar, false).some((v) => v > 0));
   }
+});
+
+test('indirect facades preserve selected bay transforms and share local geometry', () => {
+  const scene = new Scene();
+  const released = new Set();
+  const pages = new GeometryPages(scene, {
+    indirectFacades: true,
+    releaseMesh: (m) => released.add(m),
+  });
+  const fine = selectDetail(
+    lots,
+    { ...districtCamera(0), fov: 44 },
+    3840,
+    2160,
+  );
+  pages.update(fine);
+  const expected = [...fine.selected.values()].flat();
+  assert.ok(pages.batches.size <= 4);
+  assert.equal(pages.pages.size, expected.length);
+  assert.ok(pages.bytes < fine.bytes);
+  assert.equal(fine.bytes, 33600);
+  assert.equal(pages.bytes, 5284);
+  const records = [];
+  for (const { mesh, instances } of scene.entities.values()) {
+    for (let i = 0; i < instances.length; i += 8) {
+      records.push([...instances.slice(i, i + 3), mesh.indices.length]);
+      assert.deepEqual([...instances.slice(i + 3, i + 8)], [1, 0, 1, 1, 1]);
+    }
+  }
+  assert.deepEqual(
+    records.sort(),
+    expected
+      .map((c) => [
+        Math.fround(c.x),
+        Math.fround(c.y),
+        Math.fround(c.z),
+        c.level === 2 ? 144 : 36,
+      ])
+      .sort(),
+  );
+  const uploads = pages.uploads;
+  pages.update(fine);
+  assert.equal(pages.uploads, uploads);
+  pages.update({ selected: new Map() });
+  assert.equal(released.size, uploads);
+  assert.equal(scene.entities.size, 0);
+  assert.equal(pages.bytes, 0);
+});
+
+test('secondary GI cells retain bounds and isolate diffuse light across a partition', () => {
+  const room = {
+    center: [-1, 1, 0],
+    half: [0.8, 0.9, 0.8],
+    cells: [
+      { center: [-1, 1, 0], half: [0.8, 0.9, 0.8] },
+      { center: [1, 1, 0], half: [0.8, 0.9, 0.8] },
+    ],
+  };
+  const patch = {
+    p: [-1, 0, 0],
+    n: [0, 1, 0],
+    area: 4,
+    color: [1, 0.5, 0.2],
+    exposure: 1,
+  };
+  const grid = probeGrid(
+    [0, 1, 0],
+    [2, 1, 1],
+    [patch],
+    [{ min: [-0.1, 0, -1], max: [0.1, 2, 1] }],
+    room,
+  );
+  const data = grid.sample([0, 1, 0], [1, 1, 1]);
+  assert.ok(data.slice(40 * 4, 48 * 4).some((v) => v > 0));
+  assert.ok(data.slice(48 * 4, 56 * 4).every((v) => v === 0));
+  const bounds = data.slice(56 * 4);
+  grid.sample([0, 1, 0], [0, 0, 0]);
+  assert.deepEqual(data.slice(56 * 4), bounds);
+  assert.equal(data[58 * 4], 1);
+  assert.ok(data.slice(40 * 4, 56 * 4).every((v) => v === 0));
 });

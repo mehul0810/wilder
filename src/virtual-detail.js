@@ -134,7 +134,48 @@ export class GeometryPages {
     this.pages = new Map();
     this.uploads = 0;
   }
+  // Reuse one local-space mesh per orientation and refinement level.
+  // WebGPU compacts these records independently for the main, mirror and
+  // shadow views. Keep CPU selection as the residency budget authority.
+  updateInstances(selected) {
+    const groups = new Map();
+    for (const clusters of selected.values())
+      for (const c of clusters) {
+        const key = c.side * c.level;
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(c);
+      }
+    this.pages.clear();
+    this.bytes = 0;
+    for (const [id, batch] of this.batches) {
+      if (!groups.has(id)) this.release(id, batch);
+    }
+    for (const [key, clusters] of groups) {
+      clusters.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+      const signature = clusters.map((c) => c.key).join(',');
+      const previous = this.batches.get(key);
+      const { side, level } = clusters[0];
+      const mesh = previous?.mesh ?? build({ x: 0, y: 0, z: 0, side, level });
+      for (const c of clusters) this.pages.set(c.key + '/' + level, mesh);
+      // Include both input and compacted streams, arguments and radius.
+      this.bytes +=
+        (mesh.positions.length / 3) * 44 +
+        mesh.indices.byteLength +
+        clusters.length * 64 +
+        36;
+      if (previous?.signature === signature) continue;
+      const instances = new Float32Array(clusters.length * 8);
+      clusters.forEach(({ x, y, z }, i) =>
+        instances.set([x, y, z, 1, 0, 1, 1, 1], 8 * i),
+      );
+      if (previous) this.scene.remove(previous.entity);
+      const entity = this.scene.add({ mesh, material: finish, instances });
+      this.batches.set(key, { entity, mesh, signature });
+      this.uploads++;
+    }
+  }
   update({ selected, bytes }) {
+    if (this.renderer.indirectFacades) return this.updateInstances(selected);
     const keep = new Set();
     for (const [id, batch] of this.batches) {
       if (!selected.has(id)) this.release(id, batch);
